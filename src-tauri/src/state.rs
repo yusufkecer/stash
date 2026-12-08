@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
@@ -14,6 +16,14 @@ pub const DEFAULT_NOTE_HEIGHT: f64 = 370.0;
 pub const MAX_TABS_PER_NOTE: usize = 3;
 pub const HUB_THEME_SETTING_KEY: &str = "hub_theme";
 pub const APP_LOCALE_SETTING_KEY: &str = "app_locale";
+pub const GEOMETRY_DEBOUNCE_MS: u64 = 300;
+
+#[derive(Debug, Clone, Copy)]
+pub struct PendingGeometry {
+    pub pos: Option<(f64, f64)>,
+    pub size: Option<(f64, f64)>,
+    pub deadline: Instant,
+}
 
 const PALETTE_CYCLE: &[&str] = &[
     "graphite", "amber", "sage", "sky", "lavender", "rose", "pearl", "midnight",
@@ -25,6 +35,7 @@ pub struct AppState {
     pub backups_dir: PathBuf,
     pub is_exiting: AtomicBool,
     pub hide_generation: AtomicU64,
+    pub pending_geometry: Arc<(Mutex<HashMap<String, PendingGeometry>>, Condvar)>,
     cascade_index: Mutex<u32>,
 }
 
@@ -36,7 +47,89 @@ impl AppState {
             backups_dir,
             is_exiting: AtomicBool::new(false),
             hide_generation: AtomicU64::new(0),
+            pending_geometry: Arc::new((Mutex::new(HashMap::new()), Condvar::new())),
             cascade_index: Mutex::new(0),
+        }
+    }
+
+    pub fn schedule_window_position(&self, note_id: &str, x: f64, y: f64) {
+        let (lock, cvar) = &*self.pending_geometry;
+        let mut map = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let deadline = Instant::now() + Duration::from_millis(GEOMETRY_DEBOUNCE_MS);
+        map.entry(note_id.to_string())
+            .and_modify(|entry| {
+                entry.pos = Some((x, y));
+                entry.deadline = deadline;
+            })
+            .or_insert(PendingGeometry {
+                pos: Some((x, y)),
+                size: None,
+                deadline,
+            });
+        cvar.notify_one();
+    }
+
+    pub fn schedule_window_size(&self, note_id: &str, width: f64, height: f64) {
+        let (lock, cvar) = &*self.pending_geometry;
+        let mut map = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let deadline = Instant::now() + Duration::from_millis(GEOMETRY_DEBOUNCE_MS);
+        map.entry(note_id.to_string())
+            .and_modify(|entry| {
+                entry.size = Some((width, height));
+                entry.deadline = deadline;
+            })
+            .or_insert(PendingGeometry {
+                pos: None,
+                size: Some((width, height)),
+                deadline,
+            });
+        cvar.notify_one();
+    }
+
+    /// Immediately persists and clears any debounced Move/Resize entry for `note_id`.
+    pub fn flush_window_geometry(&self, note_id: &str) {
+        let pending = {
+            let (lock, _) = &*self.pending_geometry;
+            let mut map = lock.lock().unwrap_or_else(|p| p.into_inner());
+            map.remove(note_id)
+        };
+        if let Some(geom) = pending {
+            let _ = self.db.flush_window_geometry(note_id, geom.pos, geom.size);
+        }
+    }
+
+    /// Immediately persists and clears all debounced Move/Resize entries across all notes.
+    pub fn flush_all_window_geometry(&self) {
+        let drained: Vec<(String, PendingGeometry)> = {
+            let (lock, _) = &*self.pending_geometry;
+            let mut map = lock.lock().unwrap_or_else(|p| p.into_inner());
+            map.drain().collect()
+        };
+        for (note_id, geom) in drained {
+            let _ = self.db.flush_window_geometry(&note_id, geom.pos, geom.size);
+        }
+    }
+
+    /// Flushes entries whose debounce deadline has elapsed. Used by the single background worker.
+    pub fn flush_due_window_geometry(&self, now: Instant) {
+        let due: Vec<(String, PendingGeometry)> = {
+            let (lock, _) = &*self.pending_geometry;
+            let mut map = lock.lock().unwrap_or_else(|p| p.into_inner());
+            let due_keys: Vec<String> = map
+                .iter()
+                .filter(|(_, g)| g.deadline <= now)
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut out = Vec::with_capacity(due_keys.len());
+            for k in due_keys {
+                if let Some(v) = map.remove(&k) {
+                    out.push((k, v));
+                }
+            }
+            out
+        };
+        for (note_id, geom) in due {
+            let _ = self.db.flush_window_geometry(&note_id, geom.pos, geom.size);
         }
     }
 
@@ -225,6 +318,59 @@ mod tests {
         assert!(n2.window.y > n1.window.y);
         assert_ne!(n1.color, n2.color);
         assert_eq!(state.db.count_notes().unwrap(), 3);
+
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_dir_all(&attach_dir);
+        let _ = std::fs::remove_dir_all(&backups_dir);
+    }
+
+    #[test]
+    fn debounced_geometry_uses_last_write_wins_and_respects_collapse_and_dock_flags() {
+        let db_path = std::env::temp_dir().join(format!("stash-geom-{}.sqlite", Uuid::new_v4()));
+        let attach_dir = std::env::temp_dir().join(format!("stash-geom-att-{}", Uuid::new_v4()));
+        let backups_dir = std::env::temp_dir().join(format!("stash-geom-bak-{}", Uuid::new_v4()));
+        let db = Database::init(&db_path).expect("init db");
+        let state = AppState::new(db, attach_dir.clone(), backups_dir.clone());
+
+        let mut note = state.create_note(Default::default()).expect("create note");
+
+        // Rapid move + resize updates -> last value wins, nothing written before flush
+        state.schedule_window_position(&note.id, 200.0, 210.0);
+        state.schedule_window_position(&note.id, 350.0, 420.0);
+        state.schedule_window_size(&note.id, 400.0, 500.0);
+        state.schedule_window_size(&note.id, 460.0, 520.0);
+
+        let before_flush = state.db.get_note(&note.id).unwrap().unwrap();
+        assert_ne!(before_flush.window.x, 350.0);
+
+        // Flush immediately -> latest position & size persisted
+        state.flush_window_geometry(&note.id);
+        let after_flush = state.db.get_note(&note.id).unwrap().unwrap();
+        assert_eq!(after_flush.window.x, 350.0);
+        assert_eq!(after_flush.window.y, 420.0);
+        assert_eq!(after_flush.window.width, 460.0);
+        assert_eq!(after_flush.window.height, 520.0);
+
+        // Collapsed & undocked -> resize updates width ONLY, preserves height
+        note = after_flush;
+        note.window.is_collapsed = true;
+        state.db.update_window_state(&note.id, &note.window).unwrap();
+        state.schedule_window_size(&note.id, 500.0, 44.0);
+        state.flush_all_window_geometry();
+        let after_collapse = state.db.get_note(&note.id).unwrap().unwrap();
+        assert_eq!(after_collapse.window.width, 500.0);
+        assert_eq!(after_collapse.window.height, 520.0);
+
+        // Docked -> resize skips both width and height
+        let mut docked = after_collapse;
+        docked.window.is_collapsed = false;
+        docked.window.dock_side = Some(crate::models::DockSide::Right);
+        state.db.update_window_state(&docked.id, &docked.window).unwrap();
+        state.schedule_window_size(&docked.id, 42.0, 196.0);
+        state.flush_window_geometry(&docked.id);
+        let after_dock = state.db.get_note(&docked.id).unwrap().unwrap();
+        assert_eq!(after_dock.window.width, 500.0);
+        assert_eq!(after_dock.window.height, 520.0);
 
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_dir_all(&attach_dir);

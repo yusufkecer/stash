@@ -300,4 +300,15 @@ describe("stashApi — Tauri Rust IPC command contract", () => {
     expect(toDisplayAssetUrl("asset://localhost/a.png")).toBe("asset://localhost/a.png");
     expect(convertFileSrcMock).not.toHaveBeenCalled();
   });
+
+  it("returns lightweight NoteSummary entries without HTML content in listNoteSummaries", async () => {
+    const summaries = await stashApi.listNoteSummaries();
+    expect(summaries.length).toBeGreaterThanOrEqual(1);
+    const welcome = summaries.find((n) => n.id === "welcome-preview");
+    expect(welcome).toBeDefined();
+    expect(welcome?.tab_count).toBe(2);
+    expect(welcome?.checklist_done).toBe(1);
+    expect(welcome?.checklist_total).toBe(3);
+    expect("content" in (welcome?.tabs[0] ?? {})).toBe(false);
+  });
 });

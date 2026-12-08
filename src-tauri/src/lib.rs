@@ -107,6 +107,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_note,
             commands::list_notes,
+            commands::list_note_summaries,
             commands::list_tags,
             commands::create_note,
             commands::open_note,
@@ -158,6 +159,7 @@ pub fn run() {
 
             tray::setup_tray(app)?;
             shortcuts::setup_shortcuts(app);
+            windows::start_geometry_flush_loop(app.handle().clone());
             reminders::start_reminder_loop(app.handle().clone());
             backups::start_backup_loop(app.handle().clone());
 
@@ -168,14 +170,21 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Stash başlatılırken hata oluştu");
 
-    app.run(|app_handle, event| {
-        if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { api, code, .. } => {
             if code.is_none() {
                 // Keep Stash alive in the System Tray when the last window closes
                 api.prevent_exit();
             } else if let Some(state) = app_handle.try_state::<AppState>() {
                 state.is_exiting.store(true, Ordering::SeqCst);
+                state.flush_all_window_geometry();
             }
         }
+        tauri::RunEvent::Exit => {
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                state.flush_all_window_geometry();
+            }
+        }
+        _ => {}
     });
 }

@@ -16,7 +16,7 @@ import { getMessages, type AppLocale } from "@/lib/i18n";
 import { stashApi } from "@/lib/tauri";
 import { getNoteTemplates, type NoteTemplate } from "@/lib/templates";
 import { getTheme, type NoteTheme } from "@/lib/themes";
-import type { NoteRecord } from "@/lib/types";
+import type { NoteSummary } from "@/lib/types";
 
 export interface PaletteCustomAction {
   id: string;
@@ -68,7 +68,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const t = getMessages(locale);
   const [query, setQuery] = useState("");
-  const [notes, setNotes] = useState<NoteRecord[]>([]);
+  const [notes, setNotes] = useState<NoteSummary[]>([]);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -96,7 +96,7 @@ export function CommandPalette({
     setSelectedIdx(0);
     let active = true;
     stashApi
-      .listNotes()
+      .listNoteSummaries()
       .then((all) => {
         if (!active) return;
         setNotes(all.filter((n) => !n.deleted_at));

@@ -103,6 +103,185 @@ pub struct NoteTab {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteTabSummary {
+    pub id: String,
+    pub title: String,
+    pub plain_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteSummary {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub title_color: Option<String>,
+    pub color: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub is_archived: bool,
+    pub deleted_at: Option<String>,
+    pub reminder_at: Option<String>,
+    pub reminder_notified: bool,
+    pub active_tab_id: String,
+    pub tab_count: usize,
+    pub tabs: Vec<NoteTabSummary>,
+    pub checklist_done: usize,
+    pub checklist_total: usize,
+    pub created_at: String,
+    pub updated_at: String,
+    pub window: NoteWindowState,
+}
+
+/// Counts completed and total TipTap task items in an HTML document string.
+/// Matches `src/lib/checklist.ts::countChecklistProgress`: only real `<li ... data-type="taskItem" ...>`
+/// opening tags are counted, `data-checked="true|false"` is read from within that same opening tag,
+/// and matching is ASCII case-insensitive (ignoring literal text inside `<pre><code>`).
+pub fn count_checklist_progress(html: &str) -> (usize, usize) {
+    if html.is_empty() {
+        return (0, 0);
+    }
+
+    let bytes = html.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut done = 0usize;
+    let mut total = 0usize;
+
+    while i + 3 < len {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+
+        // Match `<li` followed by ASCII whitespace or `>` (case-insensitive)
+        let is_li = bytes[i + 1].eq_ignore_ascii_case(&b'l')
+            && bytes[i + 2].eq_ignore_ascii_case(&b'i')
+            && (bytes[i + 3].is_ascii_whitespace() || bytes[i + 3] == b'>');
+
+        if !is_li {
+            i += 1;
+            continue;
+        }
+
+        // Locate the closing `>` of this opening tag, respecting single/double-quoted attribute values
+        let tag_start = i + 3;
+        let mut j = tag_start;
+        let mut quote: Option<u8> = None;
+        while j < len {
+            let b = bytes[j];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = Some(b);
+            } else if b == b'>' {
+                break;
+            }
+            j += 1;
+        }
+
+        if j >= len {
+            break;
+        }
+
+        let attrs = &html[tag_start..j];
+        if let Some(is_checked) = parse_task_item_attrs(attrs) {
+            total += 1;
+            if is_checked {
+                done += 1;
+            }
+        }
+
+        i = j + 1;
+    }
+
+    (done, total)
+}
+
+fn parse_task_item_attrs(attrs: &str) -> Option<bool> {
+    let bytes = attrs.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut is_task_item = false;
+    let mut checked: Option<bool> = None;
+
+    while i < len {
+        // Skip whitespace
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+
+        // Read attribute name
+        let name_start = i;
+        while i < len
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let name = &attrs[name_start..i];
+
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+
+        if i < len && bytes[i] == b'=' {
+            i += 1;
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= len {
+                break;
+            }
+            let val = if bytes[i] == b'"' || bytes[i] == b'\'' {
+                let q = bytes[i];
+                i += 1;
+                let v_start = i;
+                while i < len && bytes[i] != q {
+                    i += 1;
+                }
+                let slice = &attrs[v_start..i];
+                if i < len {
+                    i += 1;
+                }
+                Some(slice)
+            } else {
+                // Unquoted attribute value — skip (TS regex requires quoted `["']...["']`)
+                while i < len && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                None
+            };
+
+            if let Some(v) = val {
+                if name.eq_ignore_ascii_case("data-type") && v.eq_ignore_ascii_case("taskitem") {
+                    is_task_item = true;
+                } else if name.eq_ignore_ascii_case("data-checked") {
+                    if v.eq_ignore_ascii_case("true") {
+                        checked = Some(true);
+                    } else if v.eq_ignore_ascii_case("false") {
+                        checked = Some(false);
+                    }
+                }
+            }
+        } else if i == name_start {
+            i += 1;
+        }
+    }
+
+    if is_task_item {
+        checked
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NoteRecord {
     pub id: String,
     pub title: String,
@@ -183,6 +362,24 @@ mod tests {
         let earlier = normalize_iso("2026-12-08T21:00:00+03:00");
         let later = normalize_iso("2026-12-08T18:00:01Z");
         assert!(earlier < later);
+    }
+
+    #[test]
+    fn count_checklist_progress_matches_ts_semantics_and_ignores_code_blocks() {
+        let html = concat!(
+            "<ul data-type=\"taskList\">",
+            "<li data-type=\"taskItem\" data-checked=\"true\"><p>A</p></li>",
+            "<li data-type=\"taskItem\" data-checked=\"false\"><p>B</p></li>",
+            "<LI DATA-TYPE='taskItem' DATA-CHECKED='TRUE'><p>C</p></LI>",
+            "</ul>",
+            "<pre><code>&lt;div data-checked=\"true\"&gt;not a task&lt;/div&gt;</code></pre>"
+        );
+        assert_eq!(count_checklist_progress(html), (2, 3));
+        assert_eq!(
+            count_checklist_progress("<pre><code>data-checked=\"true\"</code></pre>"),
+            (0, 0)
+        );
+        assert_eq!(count_checklist_progress("<p>Sadece metin</p>"), (0, 0));
     }
 
     #[test]

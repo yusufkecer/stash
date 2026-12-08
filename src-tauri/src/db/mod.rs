@@ -5,7 +5,8 @@ use std::sync::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::{
-    normalize_iso, DockSide, NoteRecord, NoteTab, NoteWindowState, WindowBounds,
+    count_checklist_progress, normalize_iso, DockSide, NoteRecord, NoteSummary, NoteTab,
+    NoteTabSummary, NoteWindowState, WindowBounds,
 };
 
 pub struct Database {
@@ -358,6 +359,23 @@ impl Database {
         Ok(set.into_iter().collect())
     }
 
+    /// Returns the raw HTML `content` of every tab across all notes (active, archived, and trashed)
+    /// so attachment garbage collection never deletes an image still referenced anywhere in the DB.
+    pub fn list_all_tab_contents(&self) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT content FROM note_tabs WHERE content != ''")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        let mut contents = Vec::new();
+        for row in rows {
+            contents.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(contents)
+    }
+
     pub fn set_note_reminder(
         &self,
         note_id: &str,
@@ -526,6 +544,55 @@ impl Database {
         Ok(())
     }
 
+    /// Lightweight geometry flush that avoids reading note bodies/tabs.
+    /// Position is persisted when provided; size checks only `dock_side` and `is_collapsed`:
+    /// - undocked & expanded: writes width + height
+    /// - undocked & collapsed: writes width only
+    /// - docked: ignores size writes
+    pub fn flush_window_geometry(
+        &self,
+        note_id: &str,
+        pos: Option<(f64, f64)>,
+        size: Option<(f64, f64)>,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        if let Some((x, y)) = pos {
+            conn.execute(
+                "UPDATE note_windows SET x = ?2, y = ?3 WHERE note_id = ?1",
+                params![note_id, x, y],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if let Some((width, height)) = size {
+            let flags: Option<(Option<String>, i32)> = conn
+                .query_row(
+                    "SELECT dock_side, is_collapsed FROM note_windows WHERE note_id = ?1",
+                    params![note_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+
+            if let Some((dock_raw, is_collapsed)) = flags {
+                let dock_side = dock_raw.as_deref().and_then(DockSide::from_str);
+                if dock_side.is_none() && is_collapsed == 0 {
+                    conn.execute(
+                        "UPDATE note_windows SET width = ?2, height = ?3 WHERE note_id = ?1",
+                        params![note_id, width, height],
+                    )
+                    .map_err(|e| e.to_string())?;
+                } else if is_collapsed != 0 && dock_side.is_none() {
+                    conn.execute(
+                        "UPDATE note_windows SET width = ?2 WHERE note_id = ?1",
+                        params![note_id, width],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_window_open(&self, note_id: &str, is_open: bool) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -664,6 +731,109 @@ impl Database {
         }
 
         Ok(notes)
+    }
+
+    /// Lightweight summary query for Hub and Command Palette: computes checklist counts
+    /// in Rust from `note_tabs.content` and drops HTML bodies before crossing IPC.
+    pub fn list_note_summaries(&self) -> Result<Vec<NoteSummary>, String> {
+        let conn = self.conn.lock().unwrap();
+
+        let mut tabs_by_note: HashMap<String, Vec<NoteTabSummary>> = HashMap::new();
+        let mut checklist_by_note: HashMap<String, (usize, usize)> = HashMap::new();
+        {
+            let mut tab_stmt = conn
+                .prepare(
+                    "
+                    SELECT id, note_id, title, content, plain_text
+                    FROM note_tabs
+                    ORDER BY position ASC
+                    ",
+                )
+                .map_err(|e| e.to_string())?;
+
+            let rows = tab_stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+
+            for row in rows {
+                let (id, note_id, title, content, plain_text) = row.map_err(|e| e.to_string())?;
+                let (done, total) = count_checklist_progress(&content);
+                if total > 0 {
+                    let entry = checklist_by_note.entry(note_id.clone()).or_insert((0, 0));
+                    entry.0 += done;
+                    entry.1 += total;
+                }
+                tabs_by_note
+                    .entry(note_id)
+                    .or_default()
+                    .push(NoteTabSummary {
+                        id,
+                        title,
+                        plain_text,
+                    });
+            }
+        }
+
+        let mut stmt = conn
+            .prepare(
+                "
+                SELECT
+                    n.id, n.title, n.title_color, n.color, n.tags, n.is_archived, n.deleted_at,
+                    n.reminder_at, n.reminder_notified, n.active_tab_id,
+                    n.created_at, n.updated_at,
+                    w.x, w.y, w.width, w.height,
+                    w.is_pinned, w.is_open, w.is_collapsed, w.is_locked,
+                    w.dock_side, w.opacity, w.font_scale,
+                    w.pre_collapse_height,
+                    w.pre_dock_x, w.pre_dock_y, w.pre_dock_width, w.pre_dock_height
+                FROM notes n
+                JOIN note_windows w ON w.note_id = n.id
+                ORDER BY n.updated_at DESC
+                ",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map([], |r| Ok(Self::map_note_row(r)))
+            .map_err(|e| e.to_string())?;
+
+        let mut summaries = Vec::new();
+        for row in rows {
+            let note = row.map_err(|e| e.to_string())?;
+            let tabs = tabs_by_note.remove(&note.id).unwrap_or_default();
+            let tab_count = tabs.len();
+            let (checklist_done, checklist_total) =
+                checklist_by_note.remove(&note.id).unwrap_or((0, 0));
+            summaries.push(NoteSummary {
+                id: note.id,
+                title: note.title,
+                title_color: note.title_color,
+                color: note.color,
+                tags: note.tags,
+                is_archived: note.is_archived,
+                deleted_at: note.deleted_at,
+                reminder_at: note.reminder_at,
+                reminder_notified: note.reminder_notified,
+                active_tab_id: note.active_tab_id,
+                tab_count,
+                tabs,
+                checklist_done,
+                checklist_total,
+                created_at: note.created_at,
+                updated_at: note.updated_at,
+                window: note.window,
+            });
+        }
+
+        Ok(summaries)
     }
 
     pub fn due_reminders(&self, now_iso: &str) -> Result<Vec<(String, String)>, String> {
@@ -1051,6 +1221,34 @@ mod tests {
             db.get_setting("default_color").unwrap(),
             Some("midnight".to_string())
         );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn list_note_summaries_computes_checklist_counts_and_omits_html() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+
+        let mut note = sample_note("sum1", "Özet Not", "2026-12-08T12:00:00.000Z");
+        note.tabs[0].content = concat!(
+            "<ul data-type=\"taskList\">",
+            "<li data-type=\"taskItem\" data-checked=\"true\"><p>Done</p></li>",
+            "<li data-type=\"taskItem\" data-checked=\"false\"><p>Open</p></li>",
+            "</ul>"
+        )
+        .to_string();
+        note.tabs[0].plain_text = "Done Open".to_string();
+        note.tags = vec!["iş".to_string()];
+        db.upsert_note(&note).unwrap();
+
+        let summaries = db.list_note_summaries().unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].tab_count, 1);
+        assert_eq!(summaries[0].tabs[0].plain_text, "Done Open");
+        assert_eq!(summaries[0].checklist_done, 1);
+        assert_eq!(summaries[0].checklist_total, 2);
+        assert_eq!(summaries[0].tags, vec!["iş".to_string()]);
 
         let _ = std::fs::remove_file(&path);
     }

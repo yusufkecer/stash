@@ -41,16 +41,54 @@ pub fn apply_window_vibrancy(window: &WebviewWindow) {
 }
 
 pub fn emit_note_updated(app: &AppHandle, note: &NoteRecord) {
-    let _ = app.emit("note:updated", note);
+    let _ = app.emit_to(note_window_label(&note.id), "note:updated", note);
     let _ = app.emit("notes:changed", ());
 }
 
 pub fn emit_note_updated_only(app: &AppHandle, note: &NoteRecord) {
-    let _ = app.emit("note:updated", note);
+    let _ = app.emit_to(note_window_label(&note.id), "note:updated", note);
 }
 
 pub fn emit_notes_changed(app: &AppHandle) {
     let _ = app.emit("notes:changed", ());
+}
+
+/// Starts a single lightweight background thread that flushes debounced Move/Resize
+/// geometry updates (~300ms after the last event) without spawning per-event threads.
+pub fn start_geometry_flush_loop(app: AppHandle) {
+    let pending = {
+        let state = app.state::<AppState>();
+        state.pending_geometry.clone()
+    };
+
+    std::thread::spawn(move || {
+        let (lock, cvar) = &*pending;
+        loop {
+            let should_flush = {
+                let mut map = lock.lock().unwrap_or_else(|p| p.into_inner());
+                while map.is_empty() {
+                    map = cvar.wait(map).unwrap_or_else(|p| p.into_inner());
+                }
+                let earliest = map.values().map(|g| g.deadline).min();
+                let now = std::time::Instant::now();
+                match earliest {
+                    Some(dl) if dl > now => {
+                        let _ = cvar
+                            .wait_timeout(map, dl.saturating_duration_since(now))
+                            .unwrap_or_else(|p| p.into_inner());
+                        false
+                    }
+                    _ => true,
+                }
+            };
+
+            if should_flush {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.flush_due_window_geometry(std::time::Instant::now());
+                }
+            }
+        }
+    });
 }
 
 /// Ensures a hidden-until-painted window is revealed even if frontend bootstrap takes longer
@@ -195,7 +233,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
                 let ly = pos.y as f64 / scale;
 
                 let state = app_handle.state::<AppState>();
-                let _ = state.db.update_window_position(&tracked_id, lx, ly);
+                state.schedule_window_position(&tracked_id, lx, ly);
             }
         }
         WindowEvent::Resized(size) => {
@@ -211,13 +249,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
                 let lh = size.height as f64 / scale;
 
                 let state = app_handle.state::<AppState>();
-                if let Ok(Some(record)) = state.db.get_note(&tracked_id) {
-                    if record.window.dock_side.is_none() && !record.window.is_collapsed {
-                        let _ = state.db.update_window_size(&tracked_id, lw, Some(lh));
-                    } else if record.window.is_collapsed && record.window.dock_side.is_none() {
-                        let _ = state.db.update_window_size(&tracked_id, lw, None);
-                    }
-                }
+                state.schedule_window_size(&tracked_id, lw, lh);
             }
         }
         WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
@@ -240,8 +272,10 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             }
         }
         WindowEvent::Destroyed => {
-            // Preserve `is_open = true` during app exit / OS reboot so notes reopen automatically.
+            // Flush any pending Move/Resize before closing or exiting so last geometry is never lost.
             let state = app_handle.state::<AppState>();
+            state.flush_window_geometry(&tracked_id);
+            // Preserve `is_open = true` during app exit / OS reboot so notes reopen automatically.
             if state.is_exiting.load(Ordering::SeqCst) {
                 return;
             }
@@ -287,6 +321,7 @@ pub fn create_and_open_note(app: &AppHandle) -> Result<NoteRecord, String> {
 
 pub fn set_note_pinned(app: &AppHandle, note_id: &str, pinned: bool) -> Result<NoteRecord, String> {
     let state = app.state::<AppState>();
+    state.flush_window_geometry(note_id);
     let mut record = state
         .db
         .get_note(note_id)?
@@ -306,6 +341,7 @@ pub fn set_note_pinned(app: &AppHandle, note_id: &str, pinned: bool) -> Result<N
 
 pub fn set_note_locked(app: &AppHandle, note_id: &str, locked: bool) -> Result<NoteRecord, String> {
     let state = app.state::<AppState>();
+    state.flush_window_geometry(note_id);
     let mut record = state
         .db
         .get_note(note_id)?
@@ -326,6 +362,7 @@ pub fn set_note_collapsed(
     let label = note_window_label(note_id);
     let win = app.get_webview_window(&label);
     let state = app.state::<AppState>();
+    state.flush_window_geometry(note_id);
 
     let mut record = state
         .db
@@ -433,6 +470,7 @@ pub fn set_note_docked(
         .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
 
     let state = app.state::<AppState>();
+    state.flush_window_geometry(note_id);
     let mut record = state
         .db
         .get_note(note_id)?
@@ -520,6 +558,7 @@ pub fn set_note_docked(
 
 pub fn close_note_window(app: &AppHandle, note_id: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
+    state.flush_window_geometry(note_id);
     let _ = state.db.set_window_open(note_id, false);
 
     if let Some(win) = app.get_webview_window(&note_window_label(note_id)) {
@@ -579,6 +618,7 @@ pub fn apply_bulk_note_style(
     font_scale: Option<f64>,
 ) -> Result<usize, String> {
     let state = app.state::<AppState>();
+    state.flush_all_window_geometry();
     let notes = state.db.list_notes()?;
     let mut updated_count = 0usize;
 
@@ -629,6 +669,7 @@ fn find_monitor_rect_for_note(app: &AppHandle, note: &NoteRecord, win: Option<&W
 
 pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<usize, String> {
     let state = app.state::<AppState>();
+    state.flush_all_window_geometry();
     let notes: Vec<NoteRecord> = state
         .db
         .list_notes()?
@@ -782,6 +823,7 @@ pub fn open_hub_window(app: &AppHandle) -> Result<(), String> {
 
 pub fn archive_note(app: &AppHandle, note_id: &str, archived: bool) -> Result<NoteRecord, String> {
     let state = app.state::<AppState>();
+    state.flush_window_geometry(note_id);
     let mut record = state
         .db
         .get_note(note_id)?
@@ -806,6 +848,7 @@ pub fn archive_note(app: &AppHandle, note_id: &str, archived: bool) -> Result<No
 
 pub fn trash_note(app: &AppHandle, note_id: &str) -> Result<NoteRecord, String> {
     let state = app.state::<AppState>();
+    state.flush_window_geometry(note_id);
     let mut record = state
         .db
         .get_note(note_id)?

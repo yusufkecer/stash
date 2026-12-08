@@ -237,6 +237,7 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
 
   it("renders checklist progress badge, opens Ctrl+F search and Ctrl+K palette, and uses lightweight listTags", async () => {
     const listNotesSpy = vi.spyOn(stashApi, "listNotes");
+    const listSummariesSpy = vi.spyOn(stashApi, "listNoteSummaries");
     const listTagsSpy = vi.spyOn(stashApi, "listTags");
     const user = userEvent.setup();
 
@@ -246,8 +247,9 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     // Welcome note has 1 checked and 2 unchecked tasks -> 1/3 progress badge
     expect(screen.getByTestId("checklist-progress")).toHaveTextContent("1/3");
 
-    // NoteApp should NEVER eagerly call listNotes() on mount
+    // NoteApp should NEVER eagerly call listNotes() or listNoteSummaries() on mount
     expect(listNotesSpy).not.toHaveBeenCalled();
+    expect(listSummariesSpy).not.toHaveBeenCalled();
 
     // Opening tag input triggers lightweight listTags() instead of listNotes()
     await user.click(screen.getByTitle("Etiket ekle"));
@@ -255,6 +257,7 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
       expect(listTagsSpy).toHaveBeenCalledTimes(1);
     });
     expect(listNotesSpy).not.toHaveBeenCalled();
+    expect(listSummariesSpy).not.toHaveBeenCalled();
 
     // Ctrl+F toggles in-note search bar
     fireEvent.keyDown(window, { key: "f", ctrlKey: true });
@@ -262,15 +265,20 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
       await screen.findByPlaceholderText("Not içinde ara...")
     ).toBeInTheDocument();
 
-    // Ctrl+K opens Command Palette
+    // Ctrl+K opens Command Palette (uses lightweight listNoteSummaries, never listNotes)
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(
       await screen.findByPlaceholderText(
         "Not, #etiket, şablon veya komut ara..."
       )
     ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(listSummariesSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(listNotesSpy).not.toHaveBeenCalled();
 
     listNotesSpy.mockRestore();
+    listSummariesSpy.mockRestore();
     listTagsSpy.mockRestore();
   });
 });

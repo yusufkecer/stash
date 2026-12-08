@@ -43,6 +43,32 @@ export interface NoteTab {
   updated_at: string;
 }
 
+export interface NoteTabSummary {
+  id: string;
+  title: string;
+  plain_text: string;
+}
+
+export interface NoteSummary {
+  id: string;
+  title: string;
+  title_color?: string | null;
+  color: ThemeId | string;
+  tags?: string[];
+  is_archived: boolean;
+  deleted_at: string | null;
+  reminder_at: string | null;
+  reminder_notified: boolean;
+  active_tab_id: string;
+  tab_count: number;
+  tabs: NoteTabSummary[];
+  checklist_done: number;
+  checklist_total: number;
+  created_at: string;
+  updated_at: string;
+  window: NoteWindowState;
+}
+
 export interface NoteRecord {
   id: string;
   title: string;

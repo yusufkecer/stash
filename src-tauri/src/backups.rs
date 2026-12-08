@@ -6,6 +6,7 @@ use chrono::Utc;
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
+use crate::attachments;
 use crate::db::Database;
 use crate::state::AppState;
 
@@ -100,6 +101,7 @@ pub fn start_backup_loop(app: AppHandle) {
                 if let Err(err) = run_daily_backup(&state.db, &state.backups_dir) {
                     eprintln!("Otomatik yedekleme hatası: {err}");
                 }
+                let _ = attachments::cleanup_orphan_attachments(&state.db, &state.attachments_dir);
             }
             std::thread::sleep(Duration::from_secs(12 * 60 * 60));
         }

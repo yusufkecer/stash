@@ -10,8 +10,8 @@ use crate::attachments;
 use crate::backups;
 use crate::clipboard;
 use crate::models::{
-    normalize_iso, normalize_tags, utc_now_iso, CreateNoteInput, DockSide, NoteRecord, NoteTab,
-    SaveImageInput, UpdateStyleInput, UpdateTabContentInput,
+    normalize_iso, normalize_tags, utc_now_iso, CreateNoteInput, DockSide, NoteRecord, NoteSummary,
+    NoteTab, SaveImageInput, UpdateStyleInput, UpdateTabContentInput,
 };
 use crate::state::{
     AppState, APP_LOCALE_SETTING_KEY, HUB_THEME_SETTING_KEY, MAX_TABS_PER_NOTE,
@@ -158,6 +158,11 @@ pub fn list_notes(state: State<'_, AppState>) -> Result<Vec<NoteRecord>, String>
 }
 
 #[tauri::command]
+pub fn list_note_summaries(state: State<'_, AppState>) -> Result<Vec<NoteSummary>, String> {
+    state.db.list_note_summaries()
+}
+
+#[tauri::command]
 pub fn list_tags(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     state.db.list_tags()
 }
@@ -180,6 +185,7 @@ pub async fn open_note(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<NoteRecord, String> {
+    state.flush_window_geometry(&id);
     let mut record = state
         .db
         .get_note(&id)?
@@ -242,6 +248,7 @@ pub fn add_note_tab(
     note_id: String,
     title: Option<String>,
 ) -> Result<NoteRecord, String> {
+    state.flush_window_geometry(&note_id);
     let mut record = state
         .db
         .get_note(&note_id)?
@@ -285,6 +292,7 @@ pub fn rename_note_tab(
     tab_id: String,
     title: String,
 ) -> Result<NoteRecord, String> {
+    state.flush_window_geometry(&note_id);
     let mut record = state
         .db
         .get_note(&note_id)?
@@ -316,6 +324,7 @@ pub fn delete_note_tab(
     note_id: String,
     tab_id: String,
 ) -> Result<NoteRecord, String> {
+    state.flush_window_geometry(&note_id);
     let mut record = state
         .db
         .get_note(&note_id)?
@@ -349,6 +358,7 @@ pub fn set_active_tab(
     note_id: String,
     tab_id: String,
 ) -> Result<NoteRecord, String> {
+    state.flush_window_geometry(&note_id);
     let mut record = state
         .db
         .get_note(&note_id)?
@@ -368,6 +378,7 @@ pub fn update_note_style(
     state: State<'_, AppState>,
     input: UpdateStyleInput,
 ) -> Result<NoteRecord, String> {
+    state.flush_window_geometry(&input.id);
     let mut record = state
         .db
         .get_note(&input.id)?
@@ -531,6 +542,7 @@ pub fn restore_note_from_trash(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<NoteRecord, String> {
+    state.flush_window_geometry(&id);
     let mut record = state
         .db
         .get_note(&id)?

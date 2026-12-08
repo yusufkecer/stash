@@ -70,6 +70,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
             "quit" => {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.is_exiting.store(true, Ordering::SeqCst);
+                    state.flush_all_window_geometry();
                 }
                 app.exit(0);
             }

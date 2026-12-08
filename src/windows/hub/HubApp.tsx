@@ -30,7 +30,6 @@ import {
 } from "lucide-react";
 
 import { CommandPalette } from "@/components/command/CommandPalette";
-import { countNoteChecklistProgress } from "@/lib/checklist";
 import {
   getThemeLabel,
   useAppLocale,
@@ -40,7 +39,7 @@ import {
 import { stashApi } from "@/lib/tauri";
 import { getNoteTemplates, type NoteTemplate } from "@/lib/templates";
 import { getTheme, THEME_LIST } from "@/lib/themes";
-import type { DockSide, NoteRecord, ThemeId } from "@/lib/types";
+import type { DockSide, NoteSummary, ThemeId } from "@/lib/types";
 
 type HubSection = "active" | "archive" | "trash";
 
@@ -66,7 +65,7 @@ function formatRelativeTime(
   });
 }
 
-function getPreviewText(note: NoteRecord, emptyLabel: string): string {
+function getPreviewText(note: NoteSummary, emptyLabel: string): string {
   const activeTab =
     note.tabs.find((tab) => tab.id === note.active_tab_id) ?? note.tabs[0];
   if (activeTab?.plain_text.trim()) {
@@ -80,7 +79,7 @@ function getPreviewText(note: NoteRecord, emptyLabel: string): string {
 
 export function HubApp() {
   const { locale, t, setLocale } = useAppLocale();
-  const [notes, setNotes] = useState<NoteRecord[]>([]);
+  const [notes, setNotes] = useState<NoteSummary[]>([]);
   const [query, setQuery] = useState("");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [section, setSection] = useState<HubSection>("active");
@@ -102,6 +101,7 @@ export function HubApp() {
   const toastTimerRef = useRef<number | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
   const bulkOpacityTimerRef = useRef<number | null>(null);
+  const refreshDebounceRef = useRef<number | null>(null);
 
   const hubTheme = getTheme(hubColor);
 
@@ -121,12 +121,22 @@ export function HubApp() {
 
   const refreshNotes = useCallback(async () => {
     try {
-      const data = await stashApi.listNotes();
+      const data = await stashApi.listNoteSummaries();
       setNotes(data);
     } catch (err) {
       console.error("Notlar yüklenemedi:", err);
     }
   }, []);
+
+  const scheduleRefreshNotes = useCallback(() => {
+    if (refreshDebounceRef.current) {
+      window.clearTimeout(refreshDebounceRef.current);
+    }
+    refreshDebounceRef.current = window.setTimeout(() => {
+      refreshDebounceRef.current = null;
+      void refreshNotes();
+    }, 300);
+  }, [refreshNotes]);
 
   useEffect(() => {
     void refreshNotes();
@@ -149,7 +159,7 @@ export function HubApp() {
     let unlisten: (() => void) | undefined;
     stashApi
       .onNotesChanged(() => {
-        void refreshNotes();
+        scheduleRefreshNotes();
       })
       .then((fn) => {
         if (!active) fn();
@@ -164,8 +174,11 @@ export function HubApp() {
       if (bulkOpacityTimerRef.current) {
         window.clearTimeout(bulkOpacityTimerRef.current);
       }
+      if (refreshDebounceRef.current) {
+        window.clearTimeout(refreshDebounceRef.current);
+      }
     };
-  }, [refreshNotes]);
+  }, [refreshNotes, scheduleRefreshNotes]);
 
   // Close theme picker on outside click / Escape
   useEffect(() => {
@@ -1017,7 +1030,6 @@ export function HubApp() {
             {filtered.map((item) => {
               const cardTheme = getTheme(item.color);
               const preview = getPreviewText(item, t.emptyNotePreview);
-              const checklistProgress = countNoteChecklistProgress(item);
               const hasReminder = Boolean(
                 item.reminder_at && !item.reminder_notified
               );
@@ -1053,31 +1065,31 @@ export function HubApp() {
                         className="flex shrink-0 items-center gap-1.5"
                         style={{ color: hubTheme.muted }}
                       >
-                        {checklistProgress.total > 0 && (
+                        {item.checklist_total > 0 && (
                           <span
                             title={t.tasksTooltip(
-                              checklistProgress.done,
-                              checklistProgress.total
+                              item.checklist_done,
+                              item.checklist_total
                             )}
                             className="inline-flex items-center gap-0.5 tabular-nums text-[10px] font-medium"
                             style={{
                               color:
-                                checklistProgress.done === checklistProgress.total
+                                item.checklist_done === item.checklist_total
                                   ? "#10B981"
                                   : hubTheme.muted,
                             }}
                           >
                             <CheckSquare size={10} />
-                            {checklistProgress.done}/{checklistProgress.total}
+                            {item.checklist_done}/{item.checklist_total}
                           </span>
                         )}
-                        {item.tabs.length > 1 && (
+                        {item.tab_count > 1 && (
                           <span
-                            title={t.tabsTooltip(item.tabs.length)}
+                            title={t.tabsTooltip(item.tab_count)}
                             className="inline-flex items-center gap-0.5 text-[10px]"
                           >
                             <Layers size={10} />
-                            {item.tabs.length}
+                            {item.tab_count}
                           </span>
                         )}
                         {hasReminder && (

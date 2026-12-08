@@ -2,11 +2,13 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
+import { countNoteChecklistProgress } from "./checklist";
 import type {
   CreateNoteInput,
   DockSide,
   DroppedFileItem,
   NoteRecord,
+  NoteSummary,
 } from "./types";
 
 declare global {
@@ -218,6 +220,38 @@ export const stashApi = {
   async listNotes(): Promise<NoteRecord[]> {
     if (!isTauriRuntime()) return loadMockNotes();
     return invoke<NoteRecord[]>("list_notes");
+  },
+
+  async listNoteSummaries(): Promise<NoteSummary[]> {
+    if (!isTauriRuntime()) {
+      return loadMockNotes().map((n) => {
+        const progress = countNoteChecklistProgress(n);
+        return {
+          id: n.id,
+          title: n.title,
+          title_color: n.title_color,
+          color: n.color,
+          tags: n.tags,
+          is_archived: n.is_archived,
+          deleted_at: n.deleted_at,
+          reminder_at: n.reminder_at,
+          reminder_notified: n.reminder_notified,
+          active_tab_id: n.active_tab_id,
+          tab_count: n.tabs.length,
+          tabs: n.tabs.map((tab) => ({
+            id: tab.id,
+            title: tab.title,
+            plain_text: tab.plain_text,
+          })),
+          checklist_done: progress.done,
+          checklist_total: progress.total,
+          created_at: n.created_at,
+          updated_at: n.updated_at,
+          window: n.window,
+        };
+      });
+    }
+    return invoke<NoteSummary[]>("list_note_summaries");
   },
 
   async listTags(): Promise<string[]> {
@@ -836,7 +870,9 @@ export const stashApi = {
     handler: (note: NoteRecord) => void
   ): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
-    return listen<NoteRecord>("note:updated", (event) => handler(event.payload));
+    return getCurrentWindow().listen<NoteRecord>("note:updated", (event) =>
+      handler(event.payload)
+    );
   },
 
   async onNotesChanged(handler: () => void): Promise<UnlistenFn> {
