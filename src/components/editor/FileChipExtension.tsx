@@ -12,25 +12,68 @@ import {
   Folder,
 } from "lucide-react";
 
+import { getMessages } from "@/lib/i18n";
 import { stashApi } from "@/lib/tauri";
 
 const EXECUTABLE_EXTENSIONS = new Set([
-  "exe",
+  "ade",
+  "adp",
+  "application",
+  "appref-ms",
+  "appx",
   "bat",
+  "chm",
   "cmd",
   "com",
-  "msi",
-  "ps1",
-  "vbs",
-  "vbe",
+  "cpl",
+  "diagcab",
+  "exe",
+  "gadget",
+  "hta",
+  "inf",
+  "ins",
+  "iso",
+  "isp",
+  "jar",
   "js",
   "jse",
-  "wsf",
-  "scr",
-  "hta",
-  "jar",
+  "library-ms",
   "lnk",
+  "msc",
+  "msh",
+  "msh1",
+  "msh2",
+  "mshxml",
+  "msi",
+  "msix",
+  "msp",
+  "mst",
+  "pif",
+  "ps1",
+  "ps1xml",
+  "ps2",
+  "psc1",
+  "psd1",
+  "psm1",
+  "py",
+  "pyw",
   "reg",
+  "scf",
+  "scr",
+  "searchconnector-ms",
+  "settingcontent-ms",
+  "shb",
+  "shs",
+  "url",
+  "vb",
+  "vbe",
+  "vbs",
+  "vhd",
+  "vhdx",
+  "vxd",
+  "wsc",
+  "wsf",
+  "wsh",
 ]);
 
 /**
@@ -45,7 +88,13 @@ export function deriveDisplayNameFromPath(rawPath: string): string {
 }
 
 export function isExecutablePath(path: string): boolean {
-  const ext = deriveDisplayNameFromPath(path).split(".").pop()?.toLowerCase() ?? "";
+  const base = deriveDisplayNameFromPath(path);
+  // Strip NTFS alternate data stream suffixes (e.g. `payload.exe::$DATA`) and Win32 trailing dots/spaces
+  const withoutAds = base.split(":")[0] ?? base;
+  const cleaned = withoutAds.replace(/[. ]+$/, "");
+  const dotIdx = cleaned.lastIndexOf(".");
+  if (dotIdx < 0) return false;
+  const ext = cleaned.slice(dotIdx + 1).toLowerCase();
   return EXECUTABLE_EXTENSIONS.has(ext);
 }
 
@@ -90,13 +139,14 @@ function FileChipView({ node }: NodeViewProps) {
     e.preventDefault();
     e.stopPropagation();
     if (!path.trim()) return;
+    let allowExecutable = false;
     if (!isDir && isExecutablePath(path)) {
-      const ok = window.confirm(
-        `Bu çalıştırılabilir dosyayı açmak istediğinden emin misin?\n\n${path}`
-      );
+      const loc = document.documentElement.lang === "en" ? "en" : "tr";
+      const ok = window.confirm(getMessages(loc).confirmExecutable(path));
       if (!ok) return;
+      allowExecutable = true;
     }
-    void stashApi.openExternalPath(path);
+    void stashApi.openExternalPath(path, allowExecutable);
   };
 
   return (

@@ -177,6 +177,17 @@
   color: inherit;
 }
 
+.stash-search-match {
+  background-color: rgba(250, 204, 21, 0.34);
+  border-radius: 3px;
+}
+
+.stash-search-active {
+  background-color: rgba(245, 158, 11, 0.72);
+  color: #111827;
+  border-radius: 3px;
+}
+
 /* Interactive Nested Checklists (matches TipTap v3 live NodeView `ul[data-type="taskList"] > li`) */
 .stash-editor ul[data-type="taskList"] {
   list-style: none;

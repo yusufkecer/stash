@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { BellOff, Clock } from "lucide-react";
 
+import { getMessages, type AppLocale } from "@/lib/i18n";
 import type { NoteTheme } from "@/lib/themes";
 
 interface ReminderPopoverProps {
   theme: NoteTheme;
+  locale?: AppLocale;
   reminderAt: string | null;
   onSetReminder: (iso: string | null) => void;
   onClose: () => void;
@@ -19,10 +21,12 @@ function toLocalDatetimeInputValue(date: Date): string {
 
 export function ReminderPopover({
   theme,
+  locale = "tr",
   reminderAt,
   onSetReminder,
   onClose,
 }: ReminderPopoverProps) {
+  const t = getMessages(locale);
   const ref = useRef<HTMLDivElement>(null);
   const [customValue, setCustomValue] = useState(() => {
     const initial = reminderAt
@@ -86,7 +90,7 @@ export function ReminderPopover({
         style={{ color: theme.muted }}
       >
         <Clock size={12} />
-        Hatırlatıcı
+        {t.reminderTitle}
       </div>
 
       <div className="mb-2.5 grid grid-cols-2 gap-1.5 text-xs">
@@ -96,7 +100,7 @@ export function ReminderPopover({
           className="cursor-pointer rounded-lg py-1.5 font-medium transition-colors"
           style={{ backgroundColor: theme.hoverBg }}
         >
-          15 dk sonra
+          {t.in15Min}
         </button>
         <button
           type="button"
@@ -104,7 +108,7 @@ export function ReminderPopover({
           className="cursor-pointer rounded-lg py-1.5 font-medium transition-colors"
           style={{ backgroundColor: theme.hoverBg }}
         >
-          1 saat sonra
+          {t.in1Hour}
         </button>
         <button
           type="button"
@@ -112,7 +116,7 @@ export function ReminderPopover({
           className="cursor-pointer rounded-lg py-1.5 font-medium transition-colors"
           style={{ backgroundColor: theme.hoverBg }}
         >
-          3 saat sonra
+          {locale === "en" ? "In 3 hours" : "3 saat sonra"}
         </button>
         <button
           type="button"
@@ -120,7 +124,7 @@ export function ReminderPopover({
           className="cursor-pointer rounded-lg py-1.5 font-medium transition-colors"
           style={{ backgroundColor: theme.hoverBg }}
         >
-          Yarın 09:00
+          {t.tomorrow9}
         </button>
       </div>
 
@@ -144,7 +148,7 @@ export function ReminderPopover({
             className="flex-1 cursor-pointer rounded-lg py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90"
             style={{ backgroundColor: theme.accent }}
           >
-            Ayarla
+            {t.save}
           </button>
           {reminderAt && (
             <button
@@ -153,7 +157,7 @@ export function ReminderPopover({
                 onSetReminder(null);
                 onClose();
               }}
-              title="Hatırlatıcıyı Kaldır"
+              title={t.clearReminder}
               className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-red-500 transition-colors hover:bg-red-500/15"
             >
               <BellOff size={13} />

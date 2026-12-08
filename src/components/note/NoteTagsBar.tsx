@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Hash, Plus, X } from "lucide-react";
 
+import { getMessages, type AppLocale } from "@/lib/i18n";
+import { normalizeTagClient } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
 
 interface NoteTagsBarProps {
   theme: NoteTheme;
+  locale?: AppLocale;
   tags: string[];
   suggestions: string[];
   isLocked: boolean;
@@ -16,6 +19,7 @@ interface NoteTagsBarProps {
 
 export function NoteTagsBar({
   theme,
+  locale = "tr",
   tags,
   suggestions,
   isLocked,
@@ -24,6 +28,7 @@ export function NoteTagsBar({
   onStopAdding,
   onUpdateTags,
 }: NoteTagsBarProps) {
+  const t = getMessages(locale);
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -36,10 +41,10 @@ export function NoteTagsBar({
   }, [isAdding]);
 
   const filteredSuggestions = useMemo(() => {
-    const q = draft.trim().replace(/^#+/, "").toLowerCase();
+    const q = normalizeTagClient(draft);
     return suggestions
       .filter((s) => !tags.includes(s))
-      .filter((s) => (!q ? true : s.toLowerCase().includes(q)))
+      .filter((s) => (!q ? true : s.toLocaleLowerCase("tr-TR").includes(q)))
       .slice(0, 5);
   }, [suggestions, tags, draft]);
 
@@ -48,13 +53,13 @@ export function NoteTagsBar({
   }
 
   const addTag = (raw: string) => {
-    const cleaned = raw
-      .trim()
-      .replace(/^#+/, "")
-      .trim()
-      .replace(/İ/g, "i")
-      .toLowerCase();
-    if (!cleaned || tags.includes(cleaned) || tags.length >= 10) {
+    const cleaned = normalizeTagClient(raw);
+    if (
+      !cleaned ||
+      Array.from(cleaned).length > 28 ||
+      tags.includes(cleaned) ||
+      tags.length >= 10
+    ) {
       setDraft("");
       return;
     }
@@ -84,7 +89,7 @@ export function NoteTagsBar({
             <button
               type="button"
               onClick={() => removeTag(tag)}
-              title={`#${tag} etiketini kaldır`}
+              title={t.removeTagTooltip(tag)}
               className="ml-0.5 cursor-pointer opacity-60 transition-opacity hover:opacity-100"
             >
               <X size={9} />
@@ -97,12 +102,12 @@ export function NoteTagsBar({
         <button
           type="button"
           onClick={onStartAdding}
-          title="Etiket ekle"
+          title={locale === "en" ? "Add new tag" : "Etiket ekle"}
           className="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-[10.5px] opacity-60 transition-opacity hover:opacity-100"
           style={{ color: theme.muted }}
         >
           <Plus size={10} />
-          etiket
+          {t.tagButtonLabel}
         </button>
       )}
 
@@ -120,7 +125,8 @@ export function NoteTagsBar({
               ref={inputRef}
               type="text"
               value={draft}
-              placeholder="etiket..."
+              maxLength={28}
+              placeholder={t.tagInputPlaceholder}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === ",") {

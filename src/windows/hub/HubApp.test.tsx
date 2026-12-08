@@ -213,4 +213,74 @@ describe("HubApp — notes library, search, archive, trash, autostart and backup
     await user.click(screen.getByRole("button", { name: "Tümü" }));
     expect(screen.getByText("Stash'e Hoş Geldin")).toBeInTheDocument();
   });
+
+  it("clears tag filter when switching to Trash so untagged trashed notes stay visible", async () => {
+    const user = userEvent.setup();
+    const tagged = await stashApi.createNote({
+      title: "Etiketli Aktif",
+      tags: ["iş"],
+    });
+    const trashedUntagged = await stashApi.createNote({
+      title: "Çöpteki Etiketsiz Not",
+    });
+    await stashApi.moveToTrash(trashedUntagged.id);
+
+    render(<HubApp />);
+    expect(await screen.findByText(tagged.title)).toBeInTheDocument();
+
+    // Select #iş filter in Active, then switch to Trash
+    await user.click(screen.getByRole("button", { name: "iş" }));
+    await user.click(screen.getByRole("button", { name: /Çöp \(1\)/ }));
+
+    // Untagged trashed note MUST be visible in Trash
+    expect(await screen.findByText("Çöpteki Etiketsiz Not")).toBeInTheDocument();
+  });
+
+  it("creates notes from ready-made templates and opens Ctrl+K Command Palette", async () => {
+    const user = userEvent.setup();
+    render(<HubApp />);
+    await screen.findByText("Stash'e Hoş Geldin");
+
+    // Open template dropdown and pick "Günlük Plan"
+    await user.click(
+      screen.getByTitle("Şablondan veya panodan yeni not oluştur")
+    );
+    await user.click(screen.getByText("Günlük Plan"));
+
+    expect(
+      await screen.findByText(/Günlük Plan —/)
+    ).toBeInTheDocument();
+    // Checklist progress pill (0/3) renders on the new template card
+    expect(screen.getByText("0/3")).toBeInTheDocument();
+
+    // Open Ctrl+K Command Palette
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const paletteInput = await screen.findByPlaceholderText(
+      "Not, #etiket, şablon veya komut ara..."
+    );
+    expect(paletteInput).toBeInTheDocument();
+    await user.type(paletteInput, "Toplantı");
+    expect(screen.getByText("Toplantı Notu")).toBeInTheDocument();
+  });
+
+  it("switches UI language live between Turkish (TR) and English (EN)", async () => {
+    const user = userEvent.setup();
+    render(<HubApp />);
+    await screen.findByText("Stash'e Hoş Geldin");
+
+    // Default Turkish
+    expect(screen.getByRole("button", { name: "Yeni Not" })).toBeInTheDocument();
+
+    // Switch to English
+    await user.click(screen.getByRole("button", { name: "en" }));
+    expect(await screen.findByRole("button", { name: "New Note" })).toBeInTheDocument();
+    expect(
+      screen.getByPlaceholderText("Search all notes & tabs... (Ctrl+F)")
+    ).toBeInTheDocument();
+    expect(await stashApi.getAppLocale()).toBe("en");
+
+    // Switch back to Turkish
+    await user.click(screen.getByRole("button", { name: "tr" }));
+    expect(await screen.findByRole("button", { name: "Yeni Not" })).toBeInTheDocument();
+  });
 });

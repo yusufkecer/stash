@@ -159,4 +159,151 @@ describe("NoteEditor — instant formatting mark transitions", () => {
     fireEvent.mouseDown(screen.getByRole("button", { name: "Notu Sil" }));
     expect(onTrashNote).toHaveBeenCalledTimes(1);
   });
+
+  it("still allows copying content when the note is locked (read-only)", async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    render(
+      <NoteEditor
+        tabId="t1"
+        noteTitle="SSH Komutu"
+        initialContent="<p>ssh root@server</p>"
+        theme={getTheme("graphite")}
+        fontScale={1}
+        isLocked={true}
+        showFormatBar={true}
+        onChange={vi.fn()}
+      />
+    );
+
+    // Formatting buttons hidden, Copy button still available
+    expect(screen.queryByTitle("Kalın (Ctrl+B)")).not.toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByTitle("İçeriği Kopyala"));
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith("SSH Komutu\n\nssh root@server");
+    });
+  });
+
+  it("refreshes editor content when externalRevision increments (e.g. JSON import of open note)", async () => {
+    const { rerender } = render(
+      <NoteEditor
+        tabId="t1"
+        externalRevision={0}
+        initialContent="<p>Eski içerik</p>"
+        theme={getTheme("pearl")}
+        fontScale={1}
+        isLocked={false}
+        showFormatBar={false}
+        onChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Eski içerik")).toBeInTheDocument();
+
+    rerender(
+      <NoteEditor
+        tabId="t1"
+        externalRevision={1}
+        initialContent="<p>İçe aktarılan yeni içerik</p>"
+        theme={getTheme("pearl")}
+        fontScale={1}
+        isLocked={false}
+        showFormatBar={false}
+        onChange={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("İçe aktarılan yeni içerik")).toBeInTheDocument();
+    });
+  });
+
+  it("clears only completed checklist tasks and supports in-note search counter", async () => {
+    const onChange = vi.fn();
+    const taskHtml =
+      '<ul data-type="taskList">' +
+      '<li data-type="taskItem" data-checked="true"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Biten görev</p></div></li>' +
+      '<li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p>Açık görev ve görev</p></div></li>' +
+      "</ul>";
+
+    const { container } = render(
+      <NoteEditor
+        tabId="t1"
+        initialContent={taskHtml}
+        theme={getTheme("amber")}
+        fontScale={1}
+        isLocked={false}
+        showFormatBar={true}
+        completedTasksCount={1}
+        isSearchOpen={true}
+        onCloseSearch={vi.fn()}
+        onChange={onChange}
+      />
+    );
+
+    // Search finds 3 occurrences of "görev" and applies inline highlight decorations
+    const searchInput = screen.getByPlaceholderText("Not içinde ara...");
+    fireEvent.change(searchInput, { target: { value: "görev" } });
+    expect(await screen.findByText("1/3")).toBeInTheDocument();
+    expect(container.querySelector(".stash-search-active")).toBeInTheDocument();
+
+    // Clear Completed Tasks removes only the checked task and live-updates search count to 1/2
+    fireEvent.mouseDown(screen.getByTitle("İçeriği Temizle veya Notu Sil"));
+    fireEvent.mouseDown(
+      screen.getByRole("button", { name: "Tamamlananları Temizle (1)" })
+    );
+
+    await waitFor(() => {
+      expect(container.textContent).not.toContain("Biten görev");
+      expect(container.textContent).toContain("Açık görev ve görev");
+      expect(screen.getByText("1/2")).toBeInTheDocument();
+    });
+  });
+
+  it("searches across inline marks and preserves unchecked nested subtasks when clearing completed items", async () => {
+    const nestedHtml =
+      "<p><strong>Ctrl + V</strong> ile ekran görüntüsü</p>" +
+      '<ul data-type="taskList">' +
+      '<li data-type="taskItem" data-checked="true"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Üst görev</p>' +
+      '<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p>Açık alt görev</p></div></li></ul>' +
+      "</div></li>" +
+      '<li data-type="taskItem" data-checked="true"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Tamamen bitmiş görev</p></div></li>' +
+      "</ul>";
+
+    render(
+      <NoteEditor
+        tabId="t1"
+        initialContent={nestedHtml}
+        theme={getTheme("amber")}
+        fontScale={1}
+        isLocked={false}
+        showFormatBar={true}
+        completedTasksCount={2}
+        isSearchOpen={true}
+        onCloseSearch={vi.fn()}
+        onChange={vi.fn()}
+      />
+    );
+
+    // Cross-mark search ("Ctrl + V ile") must find the match spanning <strong> and plain text
+    const searchInput = screen.getByPlaceholderText("Not içinde ara...");
+    fireEvent.change(searchInput, { target: { value: "Ctrl + V ile" } });
+    expect(await screen.findByText("1/1")).toBeInTheDocument();
+
+    // Clear Completed Tasks must delete "Tamamen bitmiş görev" while protecting "Üst görev" -> "Açık alt görev"
+    fireEvent.mouseDown(screen.getByTitle("İçeriği Temizle veya Notu Sil"));
+    fireEvent.mouseDown(
+      screen.getByRole("button", { name: "Tamamlananları Temizle (2)" })
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Tamamen bitmiş görev")).not.toBeInTheDocument();
+      expect(screen.getByText("Üst görev")).toBeInTheDocument();
+      expect(screen.getByText("Açık alt görev")).toBeInTheDocument();
+    });
+  });
 });

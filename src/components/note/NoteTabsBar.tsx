@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { Plus, X } from "lucide-react";
 
+import { getMessages, type AppLocale } from "@/lib/i18n";
 import type { NoteTheme } from "@/lib/themes";
 import type { NoteTab } from "@/lib/types";
 
 interface NoteTabsBarProps {
   theme: NoteTheme;
+  locale?: AppLocale;
   tabs: NoteTab[];
   activeTabId: string;
   isLocked: boolean;
@@ -17,6 +19,7 @@ interface NoteTabsBarProps {
 
 export function NoteTabsBar({
   theme,
+  locale = "tr",
   tabs,
   activeTabId,
   isLocked,
@@ -25,6 +28,7 @@ export function NoteTabsBar({
   onRenameTab,
   onDeleteTab,
 }: NoteTabsBarProps) {
+  const t = getMessages(locale);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
 
@@ -65,7 +69,7 @@ export function NoteTabsBar({
               backgroundColor: active ? theme.activeBg : "transparent",
               color: active ? theme.text : theme.muted,
             }}
-            title="Yeniden adlandırmak için çift tıkla"
+            title={t.tabRenameHint}
           >
             {isEditing ? (
               <input
@@ -93,7 +97,7 @@ export function NoteTabsBar({
                   e.stopPropagation();
                   onDeleteTab(tab.id);
                 }}
-                title="Sekmeyi Kapat"
+                title={t.closeTabTooltip}
                 className="flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded opacity-0 transition-opacity hover:bg-black/10 group-hover:opacity-75"
               >
                 <X size={10} />
@@ -107,7 +111,7 @@ export function NoteTabsBar({
         <button
           type="button"
           onClick={onAddTab}
-          title="Yeni Sekme Ekle (En fazla 3)"
+          title={t.addPageTooltip}
           className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-md transition-colors"
           style={{ color: theme.muted }}
           onMouseEnter={(e) => {

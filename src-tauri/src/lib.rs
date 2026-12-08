@@ -1,4 +1,6 @@
 mod attachments;
+mod backups;
+mod clipboard;
 mod commands;
 mod db;
 mod models;
@@ -8,6 +10,7 @@ mod state;
 mod tray;
 mod windows;
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use tauri::Manager;
@@ -16,9 +19,84 @@ use tauri_plugin_autostart::MacosLauncher;
 use db::Database;
 use state::AppState;
 
+/// Resolves `%APPDATA%/Stash` and performs a one-time non-destructive migration
+/// from the legacy `%APPDATA%/com.stash.stickynotes` directory if present.
+fn resolve_and_migrate_data_dir(app: &tauri::App) -> Result<PathBuf, String> {
+    let legacy_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Uygulama veri klasörü alınamadı: {e}"))?;
+
+    let stash_dir = app
+        .path()
+        .data_dir()
+        .map(|base| base.join("Stash"))
+        .unwrap_or_else(|_| legacy_dir.clone());
+
+    std::fs::create_dir_all(&stash_dir)
+        .map_err(|e| format!("Stash veri klasörü oluşturulamadı: {e}"))?;
+
+    migrate_legacy_data_if_needed(&legacy_dir, &stash_dir);
+    Ok(stash_dir)
+}
+
+fn migrate_legacy_data_if_needed(legacy_dir: &Path, target_dir: &Path) {
+    if legacy_dir == target_dir {
+        return;
+    }
+    let legacy_db = legacy_dir.join("stash.db");
+    let target_db = target_dir.join("stash.db");
+    if !legacy_db.exists() || target_db.exists() {
+        return;
+    }
+
+    for suffix in ["stash.db", "stash.db-wal"] {
+        let src = legacy_dir.join(suffix);
+        if src.is_file() {
+            let _ = std::fs::copy(&src, target_dir.join(suffix));
+        }
+    }
+
+    let legacy_attachments = legacy_dir.join("attachments");
+    if legacy_attachments.is_dir() {
+        let target_attachments = target_dir.join("attachments");
+        let _ = std::fs::create_dir_all(&target_attachments);
+        if let Ok(entries) = std::fs::read_dir(&legacy_attachments) {
+            for entry in entries.flatten() {
+                let src = entry.path();
+                if src.is_file() {
+                    if let Some(name) = src.file_name() {
+                        let dst = target_attachments.join(name);
+                        if !dst.exists() {
+                            let _ = std::fs::copy(&src, dst);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let handle = app.clone();
+            std::thread::spawn(move || {
+                let mut focused_any = false;
+                for (label, win) in handle.webview_windows() {
+                    if label.starts_with("note-") || label == "hub" {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                        focused_any = true;
+                    }
+                }
+                if !focused_any {
+                    let _ = windows::show_all_notes(&handle);
+                }
+            });
+        }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
@@ -29,6 +107,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_note,
             commands::list_notes,
+            commands::list_tags,
             commands::create_note,
             commands::open_note,
             commands::update_tab_content,
@@ -40,6 +119,8 @@ pub fn run() {
             commands::update_note_tags,
             commands::get_hub_theme,
             commands::set_hub_theme,
+            commands::get_app_locale,
+            commands::set_app_locale,
             commands::apply_bulk_note_style,
             commands::dock_all_notes,
             commands::set_note_pinned,
@@ -64,20 +145,21 @@ pub fn run() {
             commands::show_all_notes,
             commands::hide_all_notes,
             commands::open_hub,
+            commands::capture_clipboard_note,
+            commands::open_backups_folder,
         ])
         .setup(|app| {
-            let app_dir = app
-                .path()
-                .app_data_dir()
-                .map_err(|e| format!("Uygulama veri klasörü alınamadı: {e}"))?;
+            let app_dir = resolve_and_migrate_data_dir(app)?;
 
             let database = Database::init(&app_dir.join("stash.db"))?;
             let attachments_dir = app_dir.join("attachments");
-            app.manage(AppState::new(database, attachments_dir));
+            let backups_dir = app_dir.join("backups");
+            app.manage(AppState::new(database, attachments_dir, backups_dir));
 
             tray::setup_tray(app)?;
             shortcuts::setup_shortcuts(app);
             reminders::start_reminder_loop(app.handle().clone());
+            backups::start_backup_loop(app.handle().clone());
 
             let _ = windows::restore_open_windows(app.handle());
 

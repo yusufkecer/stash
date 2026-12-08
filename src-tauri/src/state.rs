@@ -1,16 +1,19 @@
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Mutex;
 
 use uuid::Uuid;
 
 use crate::db::Database;
-use crate::models::{utc_now_iso, CreateNoteInput, NoteRecord, NoteTab, NoteWindowState};
+use crate::models::{
+    normalize_tags, utc_now_iso, CreateNoteInput, NoteRecord, NoteTab, NoteWindowState,
+};
 
 pub const DEFAULT_NOTE_WIDTH: f64 = 340.0;
 pub const DEFAULT_NOTE_HEIGHT: f64 = 370.0;
 pub const MAX_TABS_PER_NOTE: usize = 3;
 pub const HUB_THEME_SETTING_KEY: &str = "hub_theme";
+pub const APP_LOCALE_SETTING_KEY: &str = "app_locale";
 
 const PALETTE_CYCLE: &[&str] = &[
     "graphite", "amber", "sage", "sky", "lavender", "rose", "pearl", "midnight",
@@ -19,16 +22,20 @@ const PALETTE_CYCLE: &[&str] = &[
 pub struct AppState {
     pub db: Database,
     pub attachments_dir: PathBuf,
+    pub backups_dir: PathBuf,
     pub is_exiting: AtomicBool,
+    pub hide_generation: AtomicU64,
     cascade_index: Mutex<u32>,
 }
 
 impl AppState {
-    pub fn new(db: Database, attachments_dir: PathBuf) -> Self {
+    pub fn new(db: Database, attachments_dir: PathBuf, backups_dir: PathBuf) -> Self {
         Self {
             db,
             attachments_dir,
+            backups_dir,
             is_exiting: AtomicBool::new(false),
+            hide_generation: AtomicU64::new(0),
             cascade_index: Mutex::new(0),
         }
     }
@@ -149,7 +156,7 @@ impl AppState {
             title: input.title.unwrap_or_default(),
             title_color: None,
             color,
-            tags: Vec::new(),
+            tags: normalize_tags(input.tags.unwrap_or_default()),
             is_archived: false,
             deleted_at: None,
             reminder_at: None,
@@ -196,14 +203,21 @@ mod tests {
     fn seed_and_create_notes_cascade_positions_and_persist() {
         let db_path = std::env::temp_dir().join(format!("stash-state-{}.sqlite", Uuid::new_v4()));
         let attach_dir = std::env::temp_dir().join(format!("stash-state-att-{}", Uuid::new_v4()));
+        let backups_dir = std::env::temp_dir().join(format!("stash-state-bak-{}", Uuid::new_v4()));
         let db = Database::init(&db_path).expect("init db");
-        let state = AppState::new(db, attach_dir.clone());
+        let state = AppState::new(db, attach_dir.clone(), backups_dir.clone());
 
         let welcome = state.seed_welcome_note().expect("seed welcome");
         assert_eq!(welcome.tabs.len(), 2);
         assert_eq!(welcome.active_tab_id, welcome.tabs[0].id);
 
-        let n1 = state.create_note(Default::default()).expect("create n1");
+        let n1 = state
+            .create_note(CreateNoteInput {
+                tags: Some(vec!["#Işık".to_string(), "ışık".to_string()]),
+                ..Default::default()
+            })
+            .expect("create n1");
+        assert_eq!(n1.tags, vec!["ışık".to_string()]);
         let n2 = state.create_note(Default::default()).expect("create n2");
 
         assert_ne!(n1.id, n2.id);
@@ -214,5 +228,6 @@ mod tests {
 
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_dir_all(&attach_dir);
+        let _ = std::fs::remove_dir_all(&backups_dir);
     }
 }

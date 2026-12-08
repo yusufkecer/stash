@@ -14,6 +14,32 @@ pub fn normalize_iso(input: &str) -> String {
         .unwrap_or_else(|_| input.to_string())
 }
 
+/// Normalizes note tags with Turkish-aware lowercasing (`İ` -> `i`, `I` -> `ı`),
+/// character-based length validation (max 28 chars), deduplication, and max 10 tags.
+pub fn normalize_tags(raw: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        let cleaned = item
+            .trim()
+            .trim_start_matches('#')
+            .trim()
+            .replace('İ', "i")
+            .replace('I', "ı")
+            .to_lowercase();
+        if cleaned.is_empty() || cleaned.chars().count() > 28 {
+            continue;
+        }
+        if seen.insert(cleaned.clone()) {
+            out.push(cleaned);
+        }
+        if out.len() >= 10 {
+            break;
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DockSide {
@@ -102,6 +128,8 @@ pub struct CreateNoteInput {
     pub content: Option<String>,
     pub plain_text: Option<String>,
     pub color: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

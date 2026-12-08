@@ -5,7 +5,10 @@ use uuid::Uuid;
 
 pub fn is_network_or_unc_path(path: &str) -> bool {
     let trimmed = path.trim();
-    trimmed.starts_with("\\\\") || trimmed.starts_with("//")
+    matches!(
+        trimmed.as_bytes(),
+        [b'\\' | b'/', b'\\' | b'/', ..]
+    )
 }
 
 pub fn save_pasted_image(

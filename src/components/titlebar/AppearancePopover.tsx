@@ -11,11 +11,13 @@ import {
   Trash2,
 } from "lucide-react";
 
+import { getMessages, getThemeLabel, type AppLocale } from "@/lib/i18n";
 import { THEME_LIST, type NoteTheme } from "@/lib/themes";
 import type { DockSide, ThemeId } from "@/lib/types";
 
 interface AppearancePopoverProps {
   theme: NoteTheme;
+  locale?: AppLocale;
   opacity: number;
   fontScale: number;
   dockSide: DockSide | null;
@@ -33,6 +35,7 @@ interface AppearancePopoverProps {
 
 export function AppearancePopover({
   theme,
+  locale = "tr",
   opacity,
   fontScale,
   dockSide,
@@ -47,6 +50,7 @@ export function AppearancePopover({
   onTrash,
   onClose,
 }: AppearancePopoverProps) {
+  const t = getMessages(locale);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -88,7 +92,7 @@ export function AppearancePopover({
           className="mb-2 text-[11px] font-medium uppercase tracking-wide"
           style={{ color: theme.muted }}
         >
-          Renk Teması
+          {t.colorTheme}
         </div>
         <div className="grid grid-cols-4 gap-2">
           {THEME_LIST.map((item) => {
@@ -97,7 +101,7 @@ export function AppearancePopover({
               <button
                 key={item.id}
                 type="button"
-                title={item.label}
+                title={getThemeLabel(item.id, locale)}
                 onClick={() => onSelectColor(item.id)}
                 className="flex h-7 w-full cursor-pointer items-center justify-center rounded-lg transition-transform duration-100 hover:scale-105"
                 style={{
@@ -131,7 +135,7 @@ export function AppearancePopover({
       >
         <div className="mb-1 flex items-center justify-between text-[11px]">
           <span className="font-medium" style={{ color: theme.muted }}>
-            Opaklık
+            {t.opacity}
           </span>
           <span className="tabular-nums font-medium">{opacityPct}%</span>
         </div>
@@ -159,7 +163,7 @@ export function AppearancePopover({
       >
         <div className="mb-1.5 flex items-center justify-between text-[11px]">
           <span className="font-medium" style={{ color: theme.muted }}>
-            Yazı Boyutu
+            {t.fontSize}
           </span>
           <span className="tabular-nums font-medium">{zoomPct}%</span>
         </div>
@@ -171,7 +175,7 @@ export function AppearancePopover({
             }
             className="flex h-6 flex-1 cursor-pointer items-center justify-center rounded-md transition-colors"
             style={{ backgroundColor: theme.hoverBg }}
-            title="Küçült"
+            title={t.decreaseFont}
           >
             <Minus size={12} />
           </button>
@@ -180,7 +184,7 @@ export function AppearancePopover({
             onClick={() => onChangeFontScale(1)}
             className="flex h-6 flex-1 cursor-pointer items-center justify-center rounded-md transition-colors"
             style={{ backgroundColor: theme.hoverBg }}
-            title="Sıfırla (100%)"
+            title={t.resetFont}
           >
             <RotateCcw size={11} />
           </button>
@@ -191,7 +195,7 @@ export function AppearancePopover({
             }
             className="flex h-6 flex-1 cursor-pointer items-center justify-center rounded-md transition-colors"
             style={{ backgroundColor: theme.hoverBg }}
-            title="Büyüt"
+            title={t.increaseFont}
           >
             <Plus size={12} />
           </button>
@@ -207,7 +211,7 @@ export function AppearancePopover({
           className="mb-1.5 text-[11px] font-medium"
           style={{ color: theme.muted }}
         >
-          Kenara Sabitle (Side Note)
+          {t.edgeDockTitle}
         </div>
         <div className="grid grid-cols-2 gap-1.5">
           <button
@@ -224,7 +228,7 @@ export function AppearancePopover({
             }}
           >
             <PanelLeft size={12} />
-            Sol
+            {locale === "en" ? "Left" : "Sol"}
           </button>
           <button
             type="button"
@@ -239,7 +243,7 @@ export function AppearancePopover({
               color: dockSide === "right" ? theme.accent : theme.text,
             }}
           >
-            Sağ
+            {locale === "en" ? "Right" : "Sağ"}
             <PanelRight size={12} />
           </button>
         </div>
@@ -267,7 +271,7 @@ export function AppearancePopover({
             }}
           >
             <FilePlus2 size={13} style={{ color: theme.accent }} />
-            Yeni Sekme Ekle ({tabCount}/3)
+            {t.addPageTab} ({tabCount}/3)
           </button>
         )}
 
@@ -282,7 +286,7 @@ export function AppearancePopover({
             style={{ backgroundColor: theme.hoverBg, color: theme.muted }}
           >
             <Archive size={12} />
-            Arşivle
+            {t.archive}
           </button>
           <button
             type="button"
@@ -294,7 +298,7 @@ export function AppearancePopover({
             style={{ backgroundColor: "rgba(239, 68, 68, 0.08)" }}
           >
             <Trash2 size={12} />
-            Sil
+            {t.trash}
           </button>
         </div>
       </div>

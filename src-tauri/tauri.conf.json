@@ -15,7 +15,7 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/**", "$RESOURCE/**"]
+        "scope": ["$DATA/Stash/**", "$APPDATA/**", "$RESOURCE/**"]
       }
     }
   },

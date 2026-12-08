@@ -45,8 +45,38 @@ pub fn emit_note_updated(app: &AppHandle, note: &NoteRecord) {
     let _ = app.emit("notes:changed", ());
 }
 
+pub fn emit_note_updated_only(app: &AppHandle, note: &NoteRecord) {
+    let _ = app.emit("note:updated", note);
+}
+
 pub fn emit_notes_changed(app: &AppHandle) {
     let _ = app.emit("notes:changed", ());
+}
+
+/// Ensures a hidden-until-painted window is revealed even if frontend bootstrap takes longer
+/// or encounters an unexpected error, while respecting `hide_all_notes` cancellations.
+fn schedule_reveal_fallback(app: &AppHandle, label: String, should_focus: bool) {
+    let hide_gen = app
+        .try_state::<AppState>()
+        .map(|s| s.hide_generation.load(Ordering::SeqCst))
+        .unwrap_or(0);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1600));
+        if let Some(state) = handle.try_state::<AppState>() {
+            if state.hide_generation.load(Ordering::SeqCst) != hide_gen {
+                return;
+            }
+        }
+        if let Some(win) = handle.get_webview_window(&label) {
+            if !win.is_visible().unwrap_or(true) {
+                let _ = win.show();
+                if should_focus {
+                    let _ = win.set_focus();
+                }
+            }
+        }
+    });
 }
 
 fn monitor_logical_rect(m: &Monitor) -> (f64, f64, f64, f64) {
@@ -135,6 +165,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         .min_inner_size(min_w, min_h)
         .decorations(false)
         .transparent(true)
+        .visible(false)
         .shadow(true)
         .skip_taskbar(true)
         .always_on_top(note.window.is_pinned || is_docked)
@@ -143,6 +174,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         .map_err(|e| format!("Not penceresi oluşturulamadı: {e}"))?;
 
     apply_window_vibrancy(&window);
+    schedule_reveal_fallback(app, label.clone(), true);
 
     let app_handle = app.clone();
     let tracked_id = note.id.clone();
@@ -523,6 +555,9 @@ pub fn show_all_notes(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn hide_all_notes(app: &AppHandle) -> Result<(), String> {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.hide_generation.fetch_add(1, Ordering::SeqCst);
+    }
     let labels: Vec<String> = app
         .webview_windows()
         .keys()
@@ -558,11 +593,38 @@ pub fn apply_bulk_note_style(
             note.window.font_scale = fs.clamp(0.75, 1.75);
         }
         state.db.update_window_state(&note.id, &note.window)?;
-        emit_note_updated(app, &note);
+        emit_note_updated_only(app, &note);
         updated_count += 1;
     }
 
+    if updated_count > 0 {
+        emit_notes_changed(app);
+    }
     Ok(updated_count)
+}
+
+fn find_monitor_rect_for_note(app: &AppHandle, note: &NoteRecord, win: Option<&WebviewWindow>) -> (f64, f64, f64, f64) {
+    if let Some(m) = win.and_then(|w| w.current_monitor().ok().flatten()) {
+        return monitor_logical_rect(&m);
+    }
+
+    let cx = note.window.x + note.window.width.max(MIN_NOTE_WIDTH) * 0.5;
+    let cy = note.window.y + note.window.height.max(MIN_NOTE_HEIGHT) * 0.5;
+    if let Ok(monitors) = app.available_monitors() {
+        if let Some(m) = monitors.into_iter().find(|m| {
+            let (mx, my, mw, mh) = monitor_logical_rect(m);
+            cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh
+        }) {
+            return monitor_logical_rect(&m);
+        }
+    }
+
+    app.primary_monitor()
+        .ok()
+        .flatten()
+        .as_ref()
+        .map(monitor_logical_rect)
+        .unwrap_or((0.0, 0.0, 1920.0, 1080.0))
 }
 
 pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<usize, String> {
@@ -574,103 +636,121 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
         .filter(|n| n.deleted_at.is_none() && !n.is_archived && n.window.is_open)
         .collect();
 
-    let monitor = app.primary_monitor().ok().flatten();
-    let (mx, my, mw, mh) = monitor
-        .as_ref()
-        .map(monitor_logical_rect)
-        .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
-
-    let mut count = 0usize;
-    for (idx, mut record) in notes.into_iter().enumerate() {
+    // Group open notes by their own monitor so secondary-display notes stay on their monitor
+    let mut groups: std::collections::BTreeMap<(i64, i64, i64, i64), Vec<NoteRecord>> =
+        std::collections::BTreeMap::new();
+    for record in notes {
         let label = note_window_label(&record.id);
         let win = app.get_webview_window(&label);
-
-        let (target_x, target_y, target_w, target_h) = match side {
-            Some(dock_side) => {
-                if record.window.dock_side.is_none() {
-                    let restored_h = if record.window.is_collapsed {
-                        record
-                            .window
-                            .pre_collapse_height
-                            .unwrap_or(record.window.height)
-                            .max(MIN_NOTE_HEIGHT)
-                    } else {
-                        record.window.height.max(MIN_NOTE_HEIGHT)
-                    };
-                    record.window.pre_dock_bounds = Some(WindowBounds {
-                        x: record.window.x,
-                        y: record.window.y,
-                        width: record.window.width.max(MIN_NOTE_WIDTH),
-                        height: restored_h,
-                    });
-                }
-
-                let dock_x = match dock_side {
-                    DockSide::Left => mx,
-                    DockSide::Right => (mx + mw - DOCK_WIDTH).max(mx),
-                };
-                // Stack docked tabs cleanly along the edge without overlapping
-                let step = DOCK_HEIGHT + 10.0;
-                let max_y = (my + mh - DOCK_HEIGHT - 48.0).max(my + 48.0);
-                let dock_y = (my + 48.0 + (idx as f64) * step).clamp(my + 48.0, max_y);
-
-                record.window.dock_side = Some(dock_side);
-                record.window.is_collapsed = false;
-                record.window.x = dock_x;
-                record.window.y = dock_y;
-
-                (dock_x, dock_y, DOCK_WIDTH, DOCK_HEIGHT)
-            }
-            None => {
-                if record.window.dock_side.is_none() {
-                    continue;
-                }
-                record.window.dock_side = None;
-                let bounds = record.window.pre_dock_bounds.take().unwrap_or(WindowBounds {
-                    x: mx + 120.0 + (idx as f64) * 32.0,
-                    y: my + 100.0 + (idx as f64) * 32.0,
-                    width: record.window.width.max(MIN_NOTE_WIDTH),
-                    height: record.window.height.max(MIN_NOTE_HEIGHT),
-                });
-                let (cx, cy) =
-                    clamp_bounds_to_monitor(app, bounds.x, bounds.y, bounds.width, bounds.height);
-                record.window.x = cx;
-                record.window.y = cy;
-                record.window.width = bounds.width;
-                record.window.height = bounds.height;
-                (cx, cy, bounds.width, bounds.height)
-            }
-        };
-
-        state.db.update_window_state(&record.id, &record.window)?;
-
-        if let Some(win) = win {
-            if side.is_some() {
-                let _ = win.set_resizable(false);
-                let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(DOCK_WIDTH, 120.0))));
-                let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
-                let _ = win.set_position(Position::Logical(LogicalPosition::new(
-                    target_x, target_y,
-                )));
-                let _ = win.set_always_on_top(true);
-            } else {
-                let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
-                    MIN_NOTE_WIDTH,
-                    MIN_NOTE_HEIGHT,
-                ))));
-                let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
-                let _ = win.set_position(Position::Logical(LogicalPosition::new(
-                    target_x, target_y,
-                )));
-                let _ = win.set_resizable(true);
-                let _ = win.set_always_on_top(record.window.is_pinned);
-            }
-        }
-
-        emit_note_updated(app, &record);
-        count += 1;
+        let (mx, my, mw, mh) = find_monitor_rect_for_note(app, &record, win.as_ref());
+        let key = (mx.round() as i64, my.round() as i64, mw.round() as i64, mh.round() as i64);
+        groups.entry(key).or_default().push(record);
     }
 
+    let mut count = 0usize;
+    for ((mx_i, my_i, mw_i, mh_i), group) in groups {
+        let (mx, my, mw, mh) = (mx_i as f64, my_i as f64, mw_i as f64, mh_i as f64);
+        let total_in_group = group.len();
+        let min_y = my + 48.0;
+        let max_y = (my + mh - DOCK_HEIGHT - 48.0).max(min_y);
+        let step = if total_in_group > 1 {
+            let natural = ((max_y - min_y) / (total_in_group - 1) as f64).min(DOCK_HEIGHT + 10.0);
+            natural.max(36.0)
+        } else {
+            DOCK_HEIGHT + 10.0
+        };
+
+        for (idx, mut record) in group.into_iter().enumerate() {
+            let label = note_window_label(&record.id);
+            let win = app.get_webview_window(&label);
+
+            let (target_x, target_y, target_w, target_h) = match side {
+                Some(dock_side) => {
+                    if record.window.dock_side.is_none() {
+                        let restored_h = if record.window.is_collapsed {
+                            record
+                                .window
+                                .pre_collapse_height
+                                .unwrap_or(record.window.height)
+                                .max(MIN_NOTE_HEIGHT)
+                        } else {
+                            record.window.height.max(MIN_NOTE_HEIGHT)
+                        };
+                        record.window.pre_dock_bounds = Some(WindowBounds {
+                            x: record.window.x,
+                            y: record.window.y,
+                            width: record.window.width.max(MIN_NOTE_WIDTH),
+                            height: restored_h,
+                        });
+                    }
+
+                    let dock_x = match dock_side {
+                        DockSide::Left => mx,
+                        DockSide::Right => (mx + mw - DOCK_WIDTH).max(mx),
+                    };
+                    let dock_y = (min_y + (idx as f64) * step).clamp(min_y, max_y);
+
+                    record.window.dock_side = Some(dock_side);
+                    record.window.is_collapsed = false;
+                    record.window.x = dock_x;
+                    record.window.y = dock_y;
+
+                    (dock_x, dock_y, DOCK_WIDTH, DOCK_HEIGHT)
+                }
+                None => {
+                    if record.window.dock_side.is_none() {
+                        continue;
+                    }
+                    record.window.dock_side = None;
+                    let bounds = record.window.pre_dock_bounds.take().unwrap_or(WindowBounds {
+                        x: mx + 120.0 + (idx as f64) * 32.0,
+                        y: my + 100.0 + (idx as f64) * 32.0,
+                        width: record.window.width.max(MIN_NOTE_WIDTH),
+                        height: record.window.height.max(MIN_NOTE_HEIGHT),
+                    });
+                    let (cx, cy) =
+                        clamp_bounds_to_monitor(app, bounds.x, bounds.y, bounds.width, bounds.height);
+                    record.window.x = cx;
+                    record.window.y = cy;
+                    record.window.width = bounds.width;
+                    record.window.height = bounds.height;
+                    (cx, cy, bounds.width, bounds.height)
+                }
+            };
+
+            state.db.update_window_state(&record.id, &record.window)?;
+
+            if let Some(win) = win {
+                if side.is_some() {
+                    let _ = win.set_resizable(false);
+                    let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(DOCK_WIDTH, 120.0))));
+                    let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
+                    let _ = win.set_position(Position::Logical(LogicalPosition::new(
+                        target_x, target_y,
+                    )));
+                    let _ = win.set_always_on_top(true);
+                } else {
+                    let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
+                        MIN_NOTE_WIDTH,
+                        MIN_NOTE_HEIGHT,
+                    ))));
+                    let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
+                    let _ = win.set_position(Position::Logical(LogicalPosition::new(
+                        target_x, target_y,
+                    )));
+                    let _ = win.set_resizable(true);
+                    let _ = win.set_always_on_top(record.window.is_pinned);
+                }
+            }
+
+            emit_note_updated_only(app, &record);
+            count += 1;
+        }
+    }
+
+    if count > 0 {
+        emit_notes_changed(app);
+    }
     Ok(count)
 }
 
@@ -689,12 +769,14 @@ pub fn open_hub_window(app: &AppHandle) -> Result<(), String> {
         .center()
         .decorations(false)
         .transparent(true)
+        .visible(false)
         .shadow(true)
         .resizable(true)
         .build()
         .map_err(|e| format!("Hub penceresi açılamadı: {e}"))?;
 
     apply_window_vibrancy(&window);
+    schedule_reveal_fallback(app, "hub".to_string(), true);
     Ok(())
 }
 

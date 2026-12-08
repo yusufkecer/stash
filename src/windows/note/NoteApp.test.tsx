@@ -234,4 +234,43 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
       expect(saved.tags).toEqual(["proje"]);
     });
   });
+
+  it("renders checklist progress badge, opens Ctrl+F search and Ctrl+K palette, and uses lightweight listTags", async () => {
+    const listNotesSpy = vi.spyOn(stashApi, "listNotes");
+    const listTagsSpy = vi.spyOn(stashApi, "listTags");
+    const user = userEvent.setup();
+
+    render(<NoteApp />);
+    await screen.findByPlaceholderText("Başlık...");
+
+    // Welcome note has 1 checked and 2 unchecked tasks -> 1/3 progress badge
+    expect(screen.getByTestId("checklist-progress")).toHaveTextContent("1/3");
+
+    // NoteApp should NEVER eagerly call listNotes() on mount
+    expect(listNotesSpy).not.toHaveBeenCalled();
+
+    // Opening tag input triggers lightweight listTags() instead of listNotes()
+    await user.click(screen.getByTitle("Etiket ekle"));
+    await waitFor(() => {
+      expect(listTagsSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(listNotesSpy).not.toHaveBeenCalled();
+
+    // Ctrl+F toggles in-note search bar
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    expect(
+      await screen.findByPlaceholderText("Not içinde ara...")
+    ).toBeInTheDocument();
+
+    // Ctrl+K opens Command Palette
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(
+      await screen.findByPlaceholderText(
+        "Not, #etiket, şablon veya komut ara..."
+      )
+    ).toBeInTheDocument();
+
+    listNotesSpy.mockRestore();
+    listTagsSpy.mockRestore();
+  });
 });

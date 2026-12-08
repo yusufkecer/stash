@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bell, Lock, X } from "lucide-react";
+import { Bell, CheckSquare, Lock, X } from "lucide-react";
 
+import {
+  CommandPalette,
+  type PaletteCustomAction,
+} from "@/components/command/CommandPalette";
 import { NoteEditor } from "@/components/editor/NoteEditor";
 import { NoteTabsBar } from "@/components/note/NoteTabsBar";
 import { NoteTagsBar } from "@/components/note/NoteTagsBar";
 import { AppearancePopover } from "@/components/titlebar/AppearancePopover";
 import { NoteTitlebar } from "@/components/titlebar/NoteTitlebar";
 import { ReminderPopover } from "@/components/titlebar/ReminderPopover";
-import { stashApi } from "@/lib/tauri";
+import { countChecklistProgress } from "@/lib/checklist";
+import { useAppLocale, type AppLocale } from "@/lib/i18n";
+import { hydrateLocalAssets, stashApi } from "@/lib/tauri";
 import { getTheme } from "@/lib/themes";
 import type { DockSide, NoteRecord, ThemeId } from "@/lib/types";
 import { SideNoteTab } from "./SideNoteTab";
@@ -17,7 +23,7 @@ function getNoteIdFromUrl(): string {
   return params.get("id") ?? "welcome-preview";
 }
 
-function formatReminderLabel(iso: string): string {
+function formatReminderLabel(iso: string, locale: AppLocale, todayWord: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   const now = new Date();
@@ -26,12 +32,13 @@ function formatReminderLabel(iso: string): string {
     d.getMonth() === now.getMonth() &&
     d.getFullYear() === now.getFullYear();
 
-  const time = d.toLocaleTimeString("tr-TR", {
+  const bcp = locale === "en" ? "en-US" : "tr-TR";
+  const time = d.toLocaleTimeString(bcp, {
     hour: "2-digit",
     minute: "2-digit",
   });
-  if (isToday) return `Bugün ${time}`;
-  return `${d.toLocaleDateString("tr-TR", {
+  if (isToday) return `${todayWord} ${time}`;
+  return `${d.toLocaleDateString(bcp, {
     day: "numeric",
     month: "short",
   })} ${time}`;
@@ -46,8 +53,10 @@ interface PendingSave {
 }
 
 export function NoteApp() {
+  const { locale, t, setLocale } = useAppLocale();
   const noteIdRef = useRef<string>(getNoteIdFromUrl());
   const [note, setNote] = useState<NoteRecord | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [isHovered, setIsHovered] = useState(false);
   const [isTitleFocused, setIsTitleFocused] = useState(false);
@@ -55,12 +64,20 @@ export function NoteApp() {
   const [allKnownTags, setAllKnownTags] = useState<string[]>([]);
   const [isAppearanceOpen, setIsAppearanceOpen] = useState(false);
   const [isReminderOpen, setIsReminderOpen] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isPaletteOpen, setIsPaletteOpen] = useState(false);
+  const [externalRevision, setExternalRevision] = useState(0);
   const [zoomToast, setZoomToast] = useState<number | null>(null);
 
+  const revealedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const opacityTimerRef = useRef<number | null>(null);
   const zoomToastTimerRef = useRef<number | null>(null);
   const pendingSaveRef = useRef<PendingSave | null>(null);
+  const pendingTabSwitchRef = useRef<string | null>(null);
+  const lastSyncedTabRef = useRef<{ tabId: string; content: string } | null>(
+    null
+  );
   const latestBodyRef = useRef<{
     tabId: string;
     content: string;
@@ -70,38 +87,76 @@ export function NoteApp() {
 
   /**
    * Merge an incoming backend NoteRecord without clobbering unsaved local
-   * body/title edits that haven't been flushed to SQLite yet.
+   * body/title edits, in-flight tab switches, or cursor/undo history on metadata updates.
    */
   const mergeServerNote = useCallback((incoming: NoteRecord) => {
     const pending = pendingSaveRef.current;
     const recentLocalEdit = Date.now() - lastLocalEditRef.current < 800;
     const latestBody = latestBodyRef.current;
+    const lockedTabId = pendingTabSwitchRef.current;
+
+    const effectiveActiveTabId =
+      lockedTabId && incoming.tabs.some((tab) => tab.id === lockedTabId)
+        ? lockedTabId
+        : incoming.active_tab_id;
 
     if (!pending && !recentLocalEdit) {
-      setNote(incoming);
+      const serverActiveTab =
+        incoming.tabs.find((tab) => tab.id === effectiveActiveTabId) ??
+        incoming.tabs[0];
+      const prevSynced = lastSyncedTabRef.current;
+      const incomingHydrated = serverActiveTab
+        ? hydrateLocalAssets(serverActiveTab.content)
+        : "";
+      const contentActuallyChanged =
+        Boolean(serverActiveTab) &&
+        (!prevSynced ||
+          prevSynced.tabId !== serverActiveTab.id ||
+          prevSynced.content !== incomingHydrated);
+
+      if (serverActiveTab) {
+        lastSyncedTabRef.current = {
+          tabId: serverActiveTab.id,
+          content: incomingHydrated,
+        };
+        latestBodyRef.current = {
+          tabId: serverActiveTab.id,
+          content: incomingHydrated,
+          plainText: serverActiveTab.plain_text,
+        };
+      } else {
+        lastSyncedTabRef.current = null;
+        latestBodyRef.current = null;
+      }
+
+      setNote({ ...incoming, active_tab_id: effectiveActiveTabId });
       setTitle(incoming.title);
+      if (contentActuallyChanged) {
+        setExternalRevision((r) => r + 1);
+      }
       return;
     }
 
     setNote({
       ...incoming,
+      active_tab_id: effectiveActiveTabId,
       title: pending ? pending.title : incoming.title,
-      tabs: incoming.tabs.map((t) => {
-        if (pending && t.id === pending.tabId) {
+      tabs: incoming.tabs.map((tab) => {
+        if (pending && tab.id === pending.tabId) {
           return {
-            ...t,
+            ...tab,
             content: pending.content,
             plain_text: pending.plainText,
           };
         }
-        if (latestBody && t.id === latestBody.tabId) {
+        if (latestBody && tab.id === latestBody.tabId) {
           return {
-            ...t,
+            ...tab,
             content: latestBody.content,
             plain_text: latestBody.plainText,
           };
         }
-        return t;
+        return tab;
       }),
     });
   }, []);
@@ -137,45 +192,35 @@ export function NoteApp() {
       .then((loaded) => {
         if (!active) return;
         noteIdRef.current = loaded.id;
+        const firstActive =
+          loaded.tabs.find((tab) => tab.id === loaded.active_tab_id) ??
+          loaded.tabs[0];
+        if (firstActive) {
+          lastSyncedTabRef.current = {
+            tabId: firstActive.id,
+            content: hydrateLocalAssets(firstActive.content),
+          };
+        }
+        setLoadError(null);
         setNote(loaded);
         setTitle(loaded.title);
       })
       .catch((err) => {
         console.error("Not yüklenemedi:", err);
+        if (!active) return;
+        setLoadError(err instanceof Error ? err.message : "Not yüklenemedi");
+        void stashApi.revealCurrentWindow();
       });
 
-    // Collect previously used tags across all notes for autocomplete suggestions
-    const refreshTagSuggestions = () => {
-      stashApi
-        .listNotes()
-        .then((all) => {
-          if (!active) return;
-          const set = new Set<string>();
-          for (const item of all) {
-            for (const t of item.tags ?? []) set.add(t);
-          }
-          setAllKnownTags(Array.from(set).sort());
-        })
-        .catch(() => {});
-    };
-    refreshTagSuggestions();
-
     let unlisten: (() => void) | undefined;
-    let unlistenList: (() => void) | undefined;
     stashApi
       .onNoteUpdated((updated) => {
         if (updated.id !== noteIdRef.current) return;
         mergeServerNote(updated);
       })
       .then((fn) => {
-        unlisten = fn;
-      });
-    stashApi
-      .onNotesChanged(() => {
-        refreshTagSuggestions();
-      })
-      .then((fn) => {
-        unlistenList = fn;
+        if (!active) fn();
+        else unlisten = fn;
       });
 
     const handleBeforeUnload = () => {
@@ -186,7 +231,6 @@ export function NoteApp() {
     return () => {
       active = false;
       unlisten?.();
-      unlistenList?.();
       window.removeEventListener("beforeunload", handleBeforeUnload);
       void flushPendingSave();
       if (opacityTimerRef.current) window.clearTimeout(opacityTimerRef.current);
@@ -195,6 +239,32 @@ export function NoteApp() {
       }
     };
   }, [flushPendingSave, mergeServerNote]);
+
+  // Reveal the native window only after React commits the styled note surface (double-rAF, zero white flash)
+  useEffect(() => {
+    if (!note || revealedRef.current) return;
+    revealedRef.current = true;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        void stashApi.revealCurrentWindow();
+      });
+    });
+  }, [note]);
+
+  // Load lightweight tag suggestions on-demand only when the user opens tag input
+  useEffect(() => {
+    if (!isAddingTag) return;
+    let active = true;
+    stashApi
+      .listTags()
+      .then((tags) => {
+        if (active) setAllKnownTags(tags);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAddingTag]);
 
   const activeTab = useMemo(() => {
     if (!note || note.tabs.length === 0) return null;
@@ -270,7 +340,17 @@ export function NoteApp() {
     const onKeyDown = (e: KeyboardEvent) => {
       const current = noteRef.current;
       if (!current) return;
-      if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "n") {
+      if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (!current.window.is_collapsed && !current.window.dock_side) {
+          setIsPaletteOpen((o) => !o);
+        }
+      } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        if (!current.window.is_collapsed && !current.window.dock_side) {
+          setIsSearchOpen((o) => !o);
+        }
+      } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
         void stashApi.createNote();
       } else if (e.ctrlKey && e.key.toLowerCase() === "l") {
@@ -281,6 +361,8 @@ export function NoteApp() {
       } else if (e.ctrlKey && e.key.toLowerCase() === "m") {
         e.preventDefault();
         if (current.window.dock_side) return;
+        setIsPaletteOpen(false);
+        setIsSearchOpen(false);
         void flushPendingSave().then(() =>
           stashApi
             .setCollapsed(current.id, !current.window.is_collapsed)
@@ -294,6 +376,50 @@ export function NoteApp() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [flushPendingSave, handleFontScaleChange, mergeServerNote]);
+
+  if (loadError) {
+    return (
+      <div className="flex h-full w-full flex-col overflow-hidden rounded-xl border border-white/10 bg-[#1B1D24]/95 text-[#F3F4F6]">
+        <div
+          onMouseDown={(e) => {
+            if (e.button !== 0 || (e.target as HTMLElement).closest("button")) {
+              return;
+            }
+            void stashApi.startWindowDragging();
+          }}
+          className="flex h-9 shrink-0 items-center justify-between border-b border-white/10 px-3 text-xs select-none"
+        >
+          <span className="font-semibold">Stash</span>
+          <button
+            type="button"
+            onClick={() => void stashApi.closeCurrentWindow()}
+            className="cursor-pointer rounded px-2 py-0.5 text-white/70 hover:bg-white/10 hover:text-white"
+          >
+            ✕
+          </button>
+        </div>
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-5 text-center">
+          <p className="text-xs text-white/75">{loadError}</p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="cursor-pointer rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+            >
+              {locale === "en" ? "Reload" : "Yeniden Dene"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void stashApi.closeCurrentWindow()}
+              className="cursor-pointer rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-white/80 hover:bg-white/10"
+            >
+              {t.close}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!note || !activeTab) {
     return null;
@@ -314,11 +440,12 @@ export function NoteApp() {
     return (
       <SideNoteTab
         theme={theme}
+        locale={locale}
         title={title}
         opacity={opacity}
         side={dock_side}
         onUndock={() => {
-          void stashApi.setDocked(note.id, null).then(setNote);
+          void stashApi.setDocked(note.id, null).then(mergeServerNote);
         }}
       />
     );
@@ -356,6 +483,8 @@ export function NoteApp() {
   };
 
   const handleDock = async (side: DockSide) => {
+    setIsPaletteOpen(false);
+    setIsSearchOpen(false);
     await flushPendingSave();
     const updated = await stashApi.setDocked(note.id, side);
     setNote(updated);
@@ -368,17 +497,44 @@ export function NoteApp() {
 
   const handleSelectTab = async (tabId: string) => {
     if (tabId === activeTab.id) return;
-    await flushPendingSave();
-    latestBodyRef.current = null;
-    const updated = await stashApi.setActiveTab(note.id, tabId);
-    setNote(updated);
+    pendingTabSwitchRef.current = tabId;
+    try {
+      await flushPendingSave();
+      latestBodyRef.current = null;
+      const updated = await stashApi.setActiveTab(note.id, tabId);
+      const nextTab = updated.tabs.find((tab) => tab.id === updated.active_tab_id);
+      if (nextTab) {
+        lastSyncedTabRef.current = {
+          tabId: nextTab.id,
+          content: hydrateLocalAssets(nextTab.content),
+        };
+      }
+      setNote(updated);
+    } finally {
+      if (pendingTabSwitchRef.current === tabId) {
+        pendingTabSwitchRef.current = null;
+      }
+    }
   };
 
   const handleAddTab = async () => {
     await flushPendingSave();
     latestBodyRef.current = null;
     const updated = await stashApi.addNoteTab(note.id);
+    pendingTabSwitchRef.current = updated.active_tab_id;
+    const nextTab = updated.tabs.find((tab) => tab.id === updated.active_tab_id);
+    if (nextTab) {
+      lastSyncedTabRef.current = {
+        tabId: nextTab.id,
+        content: hydrateLocalAssets(nextTab.content),
+      };
+    }
     setNote(updated);
+    window.setTimeout(() => {
+      if (pendingTabSwitchRef.current === updated.active_tab_id) {
+        pendingTabSwitchRef.current = null;
+      }
+    }, 350);
   };
 
   const handleRenameTab = (tabId: string, newTitle: string) => {
@@ -389,10 +545,64 @@ export function NoteApp() {
     await flushPendingSave();
     latestBodyRef.current = null;
     const updated = await stashApi.deleteNoteTab(note.id, tabId);
+    const nextTab = updated.tabs.find((tab) => tab.id === updated.active_tab_id);
+    if (nextTab) {
+      lastSyncedTabRef.current = {
+        tabId: nextTab.id,
+        content: hydrateLocalAssets(nextTab.content),
+      };
+    }
     setNote(updated);
   };
 
   const hasActiveReminder = Boolean(note.reminder_at && !note.reminder_notified);
+  const hydratedTabContent = hydrateLocalAssets(activeTab.content);
+  const checklistProgress = countChecklistProgress(hydratedTabContent);
+
+  const paletteActions: PaletteCustomAction[] = [
+    {
+      id: "in-note-search",
+      label: t.actInNoteSearch,
+      hint: "Ctrl+F",
+      keywords: "bul search ara find",
+      run: () => {
+        if (!is_collapsed) setIsSearchOpen(true);
+      },
+    },
+    {
+      id: "toggle-lock",
+      label: is_locked ? t.actUnlockNote : t.actLockNote,
+      hint: "Ctrl+L",
+      keywords: "kilit lock",
+      run: () =>
+        void stashApi.setLocked(note.id, !is_locked).then(mergeServerNote),
+    },
+    {
+      id: "toggle-pin",
+      label: is_pinned ? t.actUnpinNote : t.actPinNote,
+      keywords: "pin sabitle",
+      run: () =>
+        void stashApi.setPinned(note.id, !is_pinned).then(mergeServerNote),
+    },
+    {
+      id: "dock-right",
+      label: t.actDockRight,
+      keywords: "dock kenar",
+      run: () => void handleDock("right"),
+    },
+    ...((note.tags?.length ?? 0) < 10
+      ? [
+          {
+            id: "add-tag",
+            label: t.actAddTag,
+            keywords: "tag etiket #",
+            run: () => {
+              if (!is_locked && !is_collapsed) setIsAddingTag(true);
+            },
+          },
+        ]
+      : []),
+  ];
 
   return (
     <div
@@ -411,6 +621,7 @@ export function NoteApp() {
     >
       <NoteTitlebar
         theme={theme}
+        locale={locale}
         title={title}
         isHovered={isHovered}
         isPinned={is_pinned}
@@ -438,6 +649,8 @@ export function NoteApp() {
         onToggleCollapse={() => {
           setIsAppearanceOpen(false);
           setIsReminderOpen(false);
+          setIsPaletteOpen(false);
+          setIsSearchOpen(false);
           void flushPendingSave().then(() =>
             stashApi.setCollapsed(note.id, !is_collapsed).then(mergeServerNote)
           );
@@ -456,9 +669,10 @@ export function NoteApp() {
       {isReminderOpen && !is_collapsed && (
         <ReminderPopover
           theme={theme}
+          locale={locale}
           reminderAt={note.reminder_at}
           onSetReminder={(iso) => {
-            void stashApi.setReminder(note.id, iso).then(setNote);
+            void stashApi.setReminder(note.id, iso).then(mergeServerNote);
           }}
           onClose={() => setIsReminderOpen(false)}
         />
@@ -467,6 +681,7 @@ export function NoteApp() {
       {isAppearanceOpen && !is_collapsed && (
         <AppearancePopover
           theme={theme}
+          locale={locale}
           opacity={opacity}
           fontScale={font_scale}
           dockSide={dock_side}
@@ -493,6 +708,7 @@ export function NoteApp() {
       {!is_collapsed && (
         <NoteTabsBar
           theme={theme}
+          locale={locale}
           tabs={note.tabs}
           activeTabId={activeTab.id}
           isLocked={is_locked}
@@ -510,7 +726,7 @@ export function NoteApp() {
             type="text"
             value={title}
             readOnly={is_locked}
-            placeholder="Başlık..."
+            placeholder={t.titlePlaceholder}
             onFocus={() => setIsTitleFocused(true)}
             onBlur={() => setIsTitleFocused(false)}
             onChange={(e) => {
@@ -536,8 +752,10 @@ export function NoteApp() {
 
           <NoteEditor
             tabId={activeTab.id}
+            locale={locale}
+            externalRevision={externalRevision}
             noteTitle={title}
-            initialContent={activeTab.content}
+            initialContent={hydratedTabContent}
             theme={theme}
             fontScale={font_scale}
             isLocked={is_locked}
@@ -545,12 +763,23 @@ export function NoteApp() {
             isTitleFocused={isTitleFocused}
             titleColor={note.title_color ?? null}
             hasTags={(note.tags?.length ?? 0) > 0}
+            completedTasksCount={checklistProgress.done}
+            isSearchOpen={isSearchOpen}
+            onCloseSearch={() => setIsSearchOpen(false)}
             onChangeTitleColor={handleChangeTitleColor}
-            onToggleAddTag={() => setIsAddingTag((a) => !a)}
+            onToggleAddTag={
+              (note.tags?.length ?? 0) < 10
+                ? () => setIsAddingTag((a) => !a)
+                : undefined
+            }
             onTrashNote={() => {
               void flushPendingSave().then(() => stashApi.moveToTrash(note.id));
             }}
             onChange={(html, plainText) => {
+              lastSyncedTabRef.current = {
+                tabId: activeTab.id,
+                content: html,
+              };
               latestBodyRef.current = {
                 tabId: activeTab.id,
                 content: html,
@@ -560,10 +789,10 @@ export function NoteApp() {
                 prev
                   ? {
                       ...prev,
-                      tabs: prev.tabs.map((t) =>
-                        t.id === activeTab.id
-                          ? { ...t, content: html, plain_text: plainText }
-                          : t
+                      tabs: prev.tabs.map((tab) =>
+                        tab.id === activeTab.id
+                          ? { ...tab, content: html, plain_text: plainText }
+                          : tab
                       ),
                     }
                   : prev
@@ -574,6 +803,7 @@ export function NoteApp() {
 
           <NoteTagsBar
             theme={theme}
+            locale={locale}
             tags={note.tags ?? []}
             suggestions={allKnownTags}
             isLocked={is_locked}
@@ -583,10 +813,49 @@ export function NoteApp() {
             onUpdateTags={handleUpdateTags}
           />
 
-          {/* Quiet status strip: active reminder, lock badge, or temporary zoom badge */}
-          {(is_locked || hasActiveReminder || zoomToast !== null) && (
+          {/* Quiet status strip: checklist progress, active reminder, lock badge, or zoom toast */}
+          {(is_locked ||
+            hasActiveReminder ||
+            zoomToast !== null ||
+            checklistProgress.total > 0) && (
             <div className="mt-1.5 flex shrink-0 items-center justify-between gap-2 text-[11px] select-none">
               <div className="flex flex-wrap items-center gap-1.5">
+                {checklistProgress.total > 0 && (
+                  <span
+                    data-testid="checklist-progress"
+                    className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 tabular-nums font-medium"
+                    style={{
+                      backgroundColor:
+                        checklistProgress.done === checklistProgress.total
+                          ? "rgba(16, 185, 129, 0.14)"
+                          : theme.hoverBg,
+                      color:
+                        checklistProgress.done === checklistProgress.total
+                          ? "#10B981"
+                          : theme.muted,
+                    }}
+                  >
+                    <CheckSquare size={10} />
+                    <span>
+                      {checklistProgress.done}/{checklistProgress.total}
+                    </span>
+                    <span
+                      className="h-1 w-8 overflow-hidden rounded-full"
+                      style={{ backgroundColor: theme.border }}
+                    >
+                      <span
+                        className="block h-full rounded-full transition-all duration-200"
+                        style={{
+                          width: `${Math.round((checklistProgress.done / checklistProgress.total) * 100)}%`,
+                          backgroundColor:
+                            checklistProgress.done === checklistProgress.total
+                              ? "#10B981"
+                              : theme.accent,
+                        }}
+                      />
+                    </span>
+                  </span>
+                )}
                 {is_locked && (
                   <span
                     className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium"
@@ -596,7 +865,7 @@ export function NoteApp() {
                     }}
                   >
                     <Lock size={10} />
-                    Salt okunur
+                    {t.readOnly}
                   </span>
                 )}
                 {hasActiveReminder && note.reminder_at && (
@@ -608,12 +877,14 @@ export function NoteApp() {
                     }}
                   >
                     <Bell size={10} />
-                    {formatReminderLabel(note.reminder_at)}
+                    {formatReminderLabel(note.reminder_at, locale, t.today)}
                     <button
                       type="button"
-                      title="Hatırlatıcıyı Kaldır"
+                      title={t.removeReminderTooltip}
                       onClick={() =>
-                        void stashApi.setReminder(note.id, null).then(setNote)
+                        void stashApi
+                          .setReminder(note.id, null)
+                          .then(mergeServerNote)
                       }
                       className="ml-0.5 cursor-pointer opacity-70 hover:opacity-100"
                     >
@@ -638,6 +909,16 @@ export function NoteApp() {
           )}
         </main>
       )}
+
+      <CommandPalette
+        open={isPaletteOpen}
+        theme={theme}
+        locale={locale}
+        onChangeLocale={setLocale}
+        currentNoteId={note.id}
+        extraActions={paletteActions}
+        onClose={() => setIsPaletteOpen(false)}
+      />
     </div>
   );
 }

@@ -34,6 +34,74 @@ export function toDisplayAssetUrl(filePathOrDataUrl: string): string {
   return convertFileSrc(filePathOrDataUrl);
 }
 
+function isSafeLocalAttachmentPath(decoded: string): boolean {
+  const trimmed = decoded.trim();
+  if (!trimmed) return false;
+  if (/[<>"'\0]/.test(trimmed)) return false;
+  // Reject UNC or mixed-slash network paths (\\, //, \/, /\)
+  if (/^[/\\]{2}/.test(trimmed)) return false;
+  // Reject URI schemes (http:, https:, data:, javascript:, asset:, file:, etc.)
+  // while permitting Windows drive prefixes like C:\ or D:/
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^[a-z]:[/\\]/i.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Safely converts `<img src="stash-local://<encoded-path>">` attributes written by
+ * Rust clipboard capture into displayable asset URLs. Uses DOMParser so literal
+ * text/code mentioning `stash-local://` is never touched and raw HTML cannot be injected.
+ */
+export function hydrateLocalAssets(html: string): string {
+  if (!html || !html.includes("stash-local://")) return html;
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, "text/html");
+    let changed = false;
+    doc.querySelectorAll('img[src^="stash-local://"]').forEach((img) => {
+      const rawSrc = img.getAttribute("src") ?? "";
+      const encoded = rawSrc.slice("stash-local://".length);
+      let decoded = "";
+      try {
+        decoded = decodeURIComponent(encoded);
+      } catch {
+        img.removeAttribute("src");
+        changed = true;
+        return;
+      }
+      if (!isSafeLocalAttachmentPath(decoded)) {
+        img.removeAttribute("src");
+        changed = true;
+        return;
+      }
+      const resolved = isTauriRuntime() ? convertFileSrc(decoded) : decoded;
+      img.setAttribute("src", resolved);
+      changed = true;
+    });
+    return changed ? doc.body.innerHTML : html;
+  } catch {
+    return html;
+  }
+}
+
+export function normalizeTagClient(raw: string): string {
+  return raw.trim().replace(/^#+/, "").trim().toLocaleLowerCase("tr-TR");
+}
+
+export function normalizeTagListClient(rawList: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawList) {
+    const norm = normalizeTagClient(item);
+    if (!norm || Array.from(norm).length > 28 || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
 /* -------------------------------------------------------------------------- */
 /*  Browser Preview Fallback (for `npm run dev` preview without Rust binary)  */
 /* -------------------------------------------------------------------------- */
@@ -41,6 +109,8 @@ export function toDisplayAssetUrl(filePathOrDataUrl: string): string {
 const MOCK_KEY = "stash_phase2_mock_notes_v1";
 const MOCK_AUTOSTART_KEY = "stash_phase2_mock_autostart";
 const MOCK_HUB_THEME_KEY = "stash_phase2_mock_hub_theme";
+const MOCK_LOCALE_KEY = "stash_phase2_mock_locale";
+const mockLocaleListeners = new Set<(locale: "tr" | "en") => void>();
 
 function loadMockNotes(): NoteRecord[] {
   try {
@@ -150,6 +220,18 @@ export const stashApi = {
     return invoke<NoteRecord[]>("list_notes");
   },
 
+  async listTags(): Promise<string[]> {
+    if (!isTauriRuntime()) {
+      const set = new Set<string>();
+      for (const n of loadMockNotes()) {
+        if (n.deleted_at) continue;
+        for (const t of n.tags ?? []) set.add(t);
+      }
+      return Array.from(set).sort();
+    }
+    return invoke<string[]>("list_tags");
+  },
+
   async createNote(input?: CreateNoteInput): Promise<NoteRecord> {
     if (!isTauriRuntime()) {
       const notes = loadMockNotes();
@@ -160,7 +242,7 @@ export const stashApi = {
         id: noteId,
         title: input?.title ?? "",
         color: input?.color ?? "graphite",
-        tags: [],
+        tags: normalizeTagListClient(input?.tags ?? []),
         is_archived: false,
         deleted_at: null,
         reminder_at: null,
@@ -464,20 +546,7 @@ export const stashApi = {
 
   async updateNoteTags(id: string, tags: string[]): Promise<NoteRecord> {
     if (!isTauriRuntime()) {
-      const seen = new Set<string>();
-      const cleaned: string[] = [];
-      for (const raw of tags) {
-        const norm = raw
-          .trim()
-          .replace(/^#+/, "")
-          .trim()
-          .replace(/İ/g, "i")
-          .toLowerCase();
-        if (!norm || norm.length > 28 || seen.has(norm)) continue;
-        seen.add(norm);
-        cleaned.push(norm);
-        if (cleaned.length >= 10) break;
-      }
+      const cleaned = normalizeTagListClient(tags);
       return updateMockNote(id, (n) => ({
         ...n,
         tags: cleaned,
@@ -500,6 +569,25 @@ export const stashApi = {
       return color;
     }
     return invoke<string>("set_hub_theme", { color });
+  },
+
+  async getAppLocale(): Promise<"tr" | "en"> {
+    if (!isTauriRuntime()) {
+      const saved = localStorage.getItem(MOCK_LOCALE_KEY);
+      return saved === "en" ? "en" : "tr";
+    }
+    const res = await invoke<string>("get_app_locale");
+    return res === "en" ? "en" : "tr";
+  },
+
+  async setAppLocale(locale: "tr" | "en"): Promise<"tr" | "en"> {
+    if (!isTauriRuntime()) {
+      localStorage.setItem(MOCK_LOCALE_KEY, locale);
+      mockLocaleListeners.forEach((fn) => fn(locale));
+      return locale;
+    }
+    const res = await invoke<string>("set_app_locale", { locale });
+    return res === "en" ? "en" : "tr";
   },
 
   async applyBulkNoteStyle(payload: {
@@ -579,9 +667,9 @@ export const stashApi = {
     return toDisplayAssetUrl(copiedPath);
   },
 
-  async openExternalPath(path: string): Promise<void> {
+  async openExternalPath(path: string, allowExecutable = false): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke("open_external_path", { path });
+    await invoke("open_external_path", { path, allowExecutable });
   },
 
   async openExternalUrl(url: string): Promise<void> {
@@ -628,6 +716,7 @@ export const stashApi = {
       const map = new Map(existing.map((n) => [n.id, n]));
       let applied = 0;
       for (const note of parsed) {
+        const normalizedTags = normalizeTagListClient(note.tags ?? []);
         const current = map.get(note.id);
         if (current) {
           if (Date.parse(current.updated_at) >= Date.parse(note.updated_at)) {
@@ -635,6 +724,7 @@ export const stashApi = {
           }
           map.set(note.id, {
             ...note,
+            tags: normalizedTags,
             window: {
               ...current.window,
               is_open:
@@ -646,6 +736,7 @@ export const stashApi = {
         } else {
           map.set(note.id, {
             ...note,
+            tags: normalizedTags,
             window: { ...note.window, is_open: false },
           });
         }
@@ -690,6 +781,42 @@ export const stashApi = {
     await invoke("open_hub");
   },
 
+  async captureClipboardNote(): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      let text = "";
+      try {
+        text = await navigator.clipboard.readText();
+      } catch {
+        // ignore in jsdom / blocked browser context
+      }
+      return this.createNote({
+        title: text ? text.trim().split("\n")[0].slice(0, 42) : "Pano Notu",
+        content: text ? `<p>${text.replace(/</g, "&lt;")}</p>` : "",
+        plain_text: text,
+        tags: ["pano"],
+      });
+    }
+    return invoke<NoteRecord>("capture_clipboard_note");
+  },
+
+  async openBackupsFolder(): Promise<string> {
+    if (!isTauriRuntime()) {
+      return "%APPDATA%/Stash/backups";
+    }
+    return invoke<string>("open_backups_folder");
+  },
+
+  async revealCurrentWindow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      const win = getCurrentWindow();
+      await win.show();
+      await win.setFocus();
+    } catch {
+      // ignore if window already closed
+    }
+  },
+
   async startWindowDragging(): Promise<void> {
     if (!isTauriRuntime()) return;
     await getCurrentWindow().startDragging();
@@ -715,6 +842,20 @@ export const stashApi = {
   async onNotesChanged(handler: () => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return listen("notes:changed", () => handler());
+  },
+
+  async onLocaleChanged(
+    handler: (locale: "tr" | "en") => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      mockLocaleListeners.add(handler);
+      return () => {
+        mockLocaleListeners.delete(handler);
+      };
+    }
+    return listen<string>("settings:locale-changed", (event) => {
+      handler(event.payload === "en" ? "en" : "tr");
+    });
   },
 
   async onFilesDropped(

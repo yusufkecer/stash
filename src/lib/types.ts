@@ -65,6 +65,7 @@ export interface CreateNoteInput {
   content?: string;
   plain_text?: string;
   color?: ThemeId;
+  tags?: string[];
 }
 
 export interface DroppedFileItem {

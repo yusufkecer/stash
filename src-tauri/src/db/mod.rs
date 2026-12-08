@@ -332,6 +332,32 @@ impl Database {
         Ok(())
     }
 
+    /// Lightweight query returning deduplicated, sorted tags across all non-deleted notes
+    /// without reading note tab bodies.
+    pub fn list_tags(&self) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT tags FROM notes WHERE deleted_at IS NULL AND tags != '[]'")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+
+        let mut set = std::collections::BTreeSet::new();
+        for row in rows {
+            if let Ok(raw) = row {
+                if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&raw) {
+                    for tag in parsed {
+                        if !tag.is_empty() {
+                            set.insert(tag);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(set.into_iter().collect())
+    }
+
     pub fn set_note_reminder(
         &self,
         note_id: &str,

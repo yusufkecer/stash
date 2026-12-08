@@ -1,18 +1,111 @@
 use std::path::Path;
 
 use chrono::Utc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
 use crate::attachments;
+use crate::backups;
+use crate::clipboard;
 use crate::models::{
-    normalize_iso, utc_now_iso, CreateNoteInput, DockSide, NoteRecord, NoteTab, SaveImageInput,
-    UpdateStyleInput, UpdateTabContentInput,
+    normalize_iso, normalize_tags, utc_now_iso, CreateNoteInput, DockSide, NoteRecord, NoteTab,
+    SaveImageInput, UpdateStyleInput, UpdateTabContentInput,
 };
-use crate::state::{AppState, HUB_THEME_SETTING_KEY, MAX_TABS_PER_NOTE};
+use crate::state::{
+    AppState, APP_LOCALE_SETTING_KEY, HUB_THEME_SETTING_KEY, MAX_TABS_PER_NOTE,
+};
 use crate::windows;
+
+const DANGEROUS_EXECUTABLE_EXTENSIONS: &[&str] = &[
+    "ade",
+    "adp",
+    "application",
+    "appref-ms",
+    "appx",
+    "bat",
+    "chm",
+    "cmd",
+    "com",
+    "cpl",
+    "diagcab",
+    "exe",
+    "gadget",
+    "hta",
+    "inf",
+    "ins",
+    "iso",
+    "isp",
+    "jar",
+    "js",
+    "jse",
+    "library-ms",
+    "lnk",
+    "msc",
+    "msh",
+    "msh1",
+    "msh2",
+    "mshxml",
+    "msi",
+    "msix",
+    "msp",
+    "mst",
+    "pif",
+    "ps1",
+    "ps1xml",
+    "ps2",
+    "psc1",
+    "psd1",
+    "psm1",
+    "py",
+    "pyw",
+    "reg",
+    "scf",
+    "scr",
+    "searchconnector-ms",
+    "settingcontent-ms",
+    "shb",
+    "shs",
+    "url",
+    "vb",
+    "vbe",
+    "vbs",
+    "vhd",
+    "vhdx",
+    "vxd",
+    "wsc",
+    "wsf",
+    "wsh",
+];
+
+fn has_ntfs_ads_colon(trimmed: &str) -> bool {
+    // Allow drive letter colon at index 1 (e.g. `C:\...`), reject any subsequent colon (NTFS ADS)
+    let rest = if trimmed.as_bytes().get(1) == Some(&b':')
+        && trimmed.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic())
+    {
+        &trimmed[2..]
+    } else {
+        trimmed
+    };
+    rest.contains(':')
+}
+
+fn is_dangerous_executable_path(path: &Path) -> bool {
+    if path.is_dir() {
+        return false;
+    }
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    // Strip trailing dots/spaces that Win32 ignores when resolving filenames (e.g. `payload.exe.`)
+    let clean_name = file_name.trim_end_matches(['.', ' ']);
+    let Some(dot_idx) = clean_name.rfind('.') else {
+        return false;
+    };
+    let ext = clean_name[dot_idx + 1..].to_ascii_lowercase();
+    DANGEROUS_EXECUTABLE_EXTENSIONS.contains(&ext.as_str())
+}
 
 fn validate_external_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
@@ -27,7 +120,7 @@ fn validate_external_url(url: &str) -> Result<String, String> {
     }
 }
 
-fn validate_local_path(path: &str) -> Result<String, String> {
+fn validate_local_path(path: &str, allow_executable: bool) -> Result<String, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("Dosya yolu boş".to_string());
@@ -35,9 +128,18 @@ fn validate_local_path(path: &str) -> Result<String, String> {
     if attachments::is_network_or_unc_path(trimmed) {
         return Err("Güvenlik nedeniyle ağ (UNC) yolları açılamaz".to_string());
     }
+    if has_ntfs_ads_colon(trimmed) {
+        return Err("Güvenlik nedeniyle alternatif veri akışı (ADS) yolları açılamaz".to_string());
+    }
     let p = Path::new(trimmed);
     if !p.exists() {
         return Err("Dosya veya klasör bulunamadı".to_string());
+    }
+    let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if !allow_executable
+        && (is_dangerous_executable_path(p) || is_dangerous_executable_path(&resolved))
+    {
+        return Err("Çalıştırılabilir dosya için kullanıcı onayı gereklidir".to_string());
     }
     Ok(trimmed.to_string())
 }
@@ -53,6 +155,11 @@ pub fn get_note(state: State<'_, AppState>, id: String) -> Result<NoteRecord, St
 #[tauri::command]
 pub fn list_notes(state: State<'_, AppState>) -> Result<Vec<NoteRecord>, String> {
     state.db.list_notes()
+}
+
+#[tauri::command]
+pub fn list_tags(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    state.db.list_tags()
 }
 
 #[tauri::command]
@@ -295,29 +402,6 @@ pub fn update_note_style(
     Ok(record)
 }
 
-fn normalize_tags(raw: Vec<String>) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for item in raw {
-        let cleaned = item
-            .trim()
-            .trim_start_matches('#')
-            .trim()
-            .replace('İ', "i")
-            .to_lowercase();
-        if cleaned.is_empty() || cleaned.len() > 28 {
-            continue;
-        }
-        if seen.insert(cleaned.clone()) {
-            out.push(cleaned);
-        }
-        if out.len() >= 10 {
-            break;
-        }
-    }
-    out
-}
-
 #[tauri::command]
 pub fn update_note_tags(
     app: AppHandle,
@@ -355,6 +439,33 @@ pub fn set_hub_theme(state: State<'_, AppState>, color: String) -> Result<String
     }
     state.db.set_setting(HUB_THEME_SETTING_KEY, &trimmed)?;
     Ok(trimmed)
+}
+
+#[tauri::command]
+pub fn get_app_locale(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state
+        .db
+        .get_setting(APP_LOCALE_SETTING_KEY)?
+        .filter(|s| matches!(s.as_str(), "tr" | "en"))
+        .unwrap_or_else(|| "tr".to_string()))
+}
+
+#[tauri::command]
+pub fn set_app_locale(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    locale: String,
+) -> Result<String, String> {
+    let normalized = match locale.trim().to_ascii_lowercase().as_str() {
+        "en" => "en".to_string(),
+        "tr" => "tr".to_string(),
+        _ => return Err("Desteklenmeyen dil".to_string()),
+    };
+    state
+        .db
+        .set_setting(APP_LOCALE_SETTING_KEY, &normalized)?;
+    let _ = app.emit("settings:locale-changed", &normalized);
+    Ok(normalized)
 }
 
 #[tauri::command]
@@ -498,8 +609,12 @@ pub fn copy_dropped_image(
 }
 
 #[tauri::command]
-pub fn open_external_path(app: AppHandle, path: String) -> Result<(), String> {
-    let validated = validate_local_path(&path)?;
+pub fn open_external_path(
+    app: AppHandle,
+    path: String,
+    allow_executable: Option<bool>,
+) -> Result<(), String> {
+    let validated = validate_local_path(&path, allow_executable.unwrap_or(false))?;
     app.opener()
         .open_path(validated, None::<&str>)
         .map_err(|e| format!("Dosya açılamadı: {e}"))
@@ -582,6 +697,7 @@ pub fn import_notes_json(
         if note.id.trim().is_empty() {
             note.id = Uuid::new_v4().to_string();
         }
+        note.tags = normalize_tags(std::mem::take(&mut note.tags));
         if note.tabs.is_empty() {
             let tab_id = Uuid::new_v4().to_string();
             let now = utc_now_iso();
@@ -607,9 +723,11 @@ pub fn import_notes_json(
                 let _ = win.close();
             }
         }
-        windows::emit_note_updated(&app, note);
+        windows::emit_note_updated_only(&app, note);
     }
-    windows::emit_notes_changed(&app);
+    if count > 0 {
+        windows::emit_notes_changed(&app);
+    }
     Ok(count)
 }
 
@@ -650,6 +768,23 @@ pub async fn open_hub(app: AppHandle) -> Result<(), String> {
     windows::open_hub_window(&app)
 }
 
+#[tauri::command]
+pub async fn capture_clipboard_note(app: AppHandle) -> Result<NoteRecord, String> {
+    clipboard::capture_clipboard_to_note(&app)
+}
+
+#[tauri::command]
+pub fn open_backups_folder(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let _ = backups::run_daily_backup(&state.db, &state.backups_dir);
+    std::fs::create_dir_all(&state.backups_dir)
+        .map_err(|e| format!("Yedekleme klasörü oluşturulamadı: {e}"))?;
+    let path_str = state.backups_dir.to_string_lossy().to_string();
+    app.opener()
+        .open_path(path_str.clone(), None::<&str>)
+        .map_err(|e| format!("Yedek klasörü açılamadı: {e}"))?;
+    Ok(path_str)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -667,28 +802,53 @@ mod tests {
     }
 
     #[test]
-    fn local_path_validation_rejects_unc_and_missing_files() {
-        assert!(validate_local_path("\\\\evil\\share\\payload.exe").is_err());
-        assert!(validate_local_path("//evil/share/payload.exe").is_err());
-        assert!(validate_local_path("").is_err());
-        assert!(validate_local_path("C:\\nonexistent\\path\\file.txt").is_err());
+    fn local_path_validation_rejects_unc_ads_trailing_dots_and_unconfirmed_executables() {
+        assert!(validate_local_path("\\\\evil\\share\\payload.exe", false).is_err());
+        assert!(validate_local_path("//evil/share/payload.exe", false).is_err());
+        assert!(validate_local_path("\\/evil\\share\\payload.exe", false).is_err());
+        assert!(validate_local_path("/\\evil/share/payload.exe", false).is_err());
+        assert!(validate_local_path("C:\\Temp\\payload.exe::$DATA", false).is_err());
+        assert!(validate_local_path("", false).is_err());
+        assert!(validate_local_path("C:\\nonexistent\\path\\file.txt", false).is_err());
 
-        let temp_file = std::env::temp_dir().join(format!("stash-path-test-{}.txt", Uuid::new_v4()));
-        std::fs::write(&temp_file, b"ok").unwrap();
-        assert!(validate_local_path(&temp_file.to_string_lossy()).is_ok());
-        let _ = std::fs::remove_file(&temp_file);
+        // Trailing-dot & dotfile executable detection
+        assert!(is_dangerous_executable_path(Path::new("C:\\Downloads\\payload.exe.")));
+        assert!(is_dangerous_executable_path(Path::new("C:\\Temp\\.bat")));
+        assert!(is_dangerous_executable_path(Path::new("C:\\Downloads\\script.py")));
+        assert!(!is_dangerous_executable_path(Path::new("C:\\Downloads\\exe")));
+
+        let temp_txt = std::env::temp_dir().join(format!("stash-path-test-{}.txt", Uuid::new_v4()));
+        std::fs::write(&temp_txt, b"ok").unwrap();
+        assert!(validate_local_path(&temp_txt.to_string_lossy(), false).is_ok());
+        let _ = std::fs::remove_file(&temp_txt);
+
+        // Dangerous shell/executable extension requires explicit confirmation
+        let temp_cpl = std::env::temp_dir().join(format!("stash-path-test-{}.cpl", Uuid::new_v4()));
+        std::fs::write(&temp_cpl, b"fake").unwrap();
+        assert!(validate_local_path(&temp_cpl.to_string_lossy(), false).is_err());
+        assert!(validate_local_path(&temp_cpl.to_string_lossy(), true).is_ok());
+        let _ = std::fs::remove_file(&temp_cpl);
     }
 
     #[test]
-    fn normalize_tags_strips_hashes_deduplicates_and_caps_count() {
+    fn normalize_tags_handles_turkish_chars_and_char_length_limit() {
         let tags = normalize_tags(vec![
             " #İş ".to_string(),
             "iş".to_string(),
-            "#Kod".to_string(),
-            "kod".to_string(),
+            "#Işık".to_string(),
+            "ışık".to_string(),
+            "öğretmen-görüşmeleri-planı".to_string(), // 26 Turkish chars (>28 UTF-8 bytes) -> MUST be kept!
+            "çok-uzun-türkçe-etiket-karakter-sınırı".to_string(), // >28 chars -> dropped
             "   ".to_string(),
             "#".to_string(),
         ]);
-        assert_eq!(tags, vec!["iş".to_string(), "kod".to_string()]);
+        assert_eq!(
+            tags,
+            vec![
+                "iş".to_string(),
+                "ışık".to_string(),
+                "öğretmen-görüşmeleri-planı".to_string(),
+            ]
+        );
     }
 }

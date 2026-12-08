@@ -11,11 +11,13 @@ import {
   X,
 } from "lucide-react";
 
+import { getMessages, type AppLocale } from "@/lib/i18n";
 import { stashApi } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
 
 interface NoteTitlebarProps {
   theme: NoteTheme;
+  locale?: AppLocale;
   title: string;
   isHovered: boolean;
   isPinned: boolean;
@@ -36,6 +38,7 @@ interface NoteTitlebarProps {
 
 export function NoteTitlebar({
   theme,
+  locale = "tr",
   title,
   isHovered,
   isPinned,
@@ -53,6 +56,7 @@ export function NoteTitlebar({
   onToggleAppearance,
   onClose,
 }: NoteTitlebarProps) {
+  const t = getMessages(locale);
   const showControls =
     isHovered || isCollapsed || isAppearanceOpen || isReminderOpen;
 
@@ -106,7 +110,7 @@ export function NoteTitlebar({
             className="truncate pl-1 text-xs font-medium"
             style={{ color: theme.text }}
           >
-            {title.trim() || "Başlıksız Not"}
+            {title.trim() || t.untitledNote}
           </span>
         )}
 
@@ -122,7 +126,7 @@ export function NoteTitlebar({
             <button
               type="button"
               onClick={onNewNote}
-              title="Yeni Not (Ctrl+Shift+N)"
+              title={t.newNoteShortcut}
               className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
               style={btnStyle(false)}
               onMouseEnter={(e) => {
@@ -139,7 +143,7 @@ export function NoteTitlebar({
             <button
               type="button"
               onClick={onOpenHub}
-              title="Not Yöneticisi (Hub)"
+              title={t.openHub}
               className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
               style={btnStyle(false)}
               onMouseEnter={(e) => {
@@ -168,7 +172,7 @@ export function NoteTitlebar({
         <button
           type="button"
           onClick={onTogglePin}
-          title={isPinned ? "Üstte Sabitlemeyi Kaldır" : "Her Zaman Üstte Tut"}
+          title={isPinned ? t.unpin : t.pinOnTop}
           className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
           style={btnStyle(isPinned)}
           onMouseEnter={(e) => {
@@ -198,11 +202,7 @@ export function NoteTitlebar({
           <button
             type="button"
             onClick={onToggleLock}
-            title={
-              isLocked
-                ? "Kilidi Aç (Ctrl+L)"
-                : "Düzenlemeyi Kilitle (Ctrl+L)"
-            }
+            title={isLocked ? t.unlockNote : t.lockNote}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
             style={btnStyle(isLocked)}
             onMouseEnter={(e) => {
@@ -226,7 +226,7 @@ export function NoteTitlebar({
           <button
             type="button"
             onClick={onToggleReminder}
-            title="Hatırlatıcı Ayarla"
+            title={hasReminder ? t.reminderActive : t.setReminder}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
             style={btnStyle(hasReminder || isReminderOpen)}
             onMouseEnter={(e) => {
@@ -249,7 +249,7 @@ export function NoteTitlebar({
         <button
           type="button"
           onClick={onToggleCollapse}
-          title={isCollapsed ? "Genişlet (Ctrl+M)" : "Daralt (Ctrl+M)"}
+          title={isCollapsed ? t.expandNote : t.collapseNote}
           className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
           style={btnStyle(isCollapsed)}
           onMouseEnter={(e) => {
@@ -272,7 +272,7 @@ export function NoteTitlebar({
           <button
             type="button"
             onClick={onToggleAppearance}
-            title="Görünüm, Sekme, Kenara Sabitle & Arşiv"
+            title={t.appearanceMenu}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
             style={btnStyle(isAppearanceOpen)}
             onMouseEnter={(e) => {
@@ -295,7 +295,7 @@ export function NoteTitlebar({
         <button
           type="button"
           onClick={onClose}
-          title="Notu Gizle (Hub'dan geri açılabilir)"
+          title={t.closeNote}
           className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
           style={btnStyle(false)}
           onMouseEnter={(e) => {

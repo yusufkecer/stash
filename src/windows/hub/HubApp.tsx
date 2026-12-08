@@ -4,9 +4,13 @@ import {
   ArchiveRestore,
   Bell,
   Check,
+  CheckSquare,
+  ChevronDown,
+  ClipboardPaste,
   Download,
   Eye,
   EyeOff,
+  FolderArchive,
   Hash,
   Layers,
   Lock,
@@ -25,49 +29,65 @@ import {
   X,
 } from "lucide-react";
 
+import { CommandPalette } from "@/components/command/CommandPalette";
+import { countNoteChecklistProgress } from "@/lib/checklist";
+import {
+  getThemeLabel,
+  useAppLocale,
+  type AppLocale,
+  type Messages,
+} from "@/lib/i18n";
 import { stashApi } from "@/lib/tauri";
+import { getNoteTemplates, type NoteTemplate } from "@/lib/templates";
 import { getTheme, THEME_LIST } from "@/lib/themes";
 import type { DockSide, NoteRecord, ThemeId } from "@/lib/types";
 
 type HubSection = "active" | "archive" | "trash";
 
-function formatRelativeTime(iso: string): string {
+function formatRelativeTime(
+  iso: string,
+  locale: AppLocale,
+  t: Messages
+): string {
   const diffSec = Math.max(
     0,
     Math.floor((Date.now() - Date.parse(iso)) / 1000)
   );
-  if (diffSec < 60) return "Az önce";
+  if (diffSec < 60) return t.justNow;
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} dk önce`;
+  if (diffMin < 60) return t.minAgo(diffMin);
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr} sa önce`;
+  if (diffHr < 24) return t.hrAgo(diffHr);
   const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 7) return `${diffDay} gün önce`;
-  return new Date(iso).toLocaleDateString("tr-TR", {
+  if (diffDay < 7) return t.dayAgo(diffDay);
+  return new Date(iso).toLocaleDateString(locale === "en" ? "en-US" : "tr-TR", {
     day: "numeric",
     month: "short",
   });
 }
 
-function getPreviewText(note: NoteRecord): string {
+function getPreviewText(note: NoteRecord, emptyLabel: string): string {
   const activeTab =
-    note.tabs.find((t) => t.id === note.active_tab_id) ?? note.tabs[0];
+    note.tabs.find((tab) => tab.id === note.active_tab_id) ?? note.tabs[0];
   if (activeTab?.plain_text.trim()) {
     return activeTab.plain_text.trim();
   }
   for (const tab of note.tabs) {
     if (tab.plain_text.trim()) return tab.plain_text.trim();
   }
-  return "Boş not...";
+  return emptyLabel;
 }
 
 export function HubApp() {
+  const { locale, t, setLocale } = useAppLocale();
   const [notes, setNotes] = useState<NoteRecord[]>([]);
   const [query, setQuery] = useState("");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [section, setSection] = useState<HubSection>("active");
   const [hubColor, setHubColor] = useState<string>("midnight");
   const [isThemePickerOpen, setIsThemePickerOpen] = useState(false);
+  const [isTemplateMenuOpen, setIsTemplateMenuOpen] = useState(false);
+  const [isPaletteOpen, setIsPaletteOpen] = useState(false);
   const [bulkOpacity, setBulkOpacity] = useState<number>(0.93);
   const [bulkFontScale, setBulkFontScale] = useState<number>(1.0);
   const [autostart, setAutostart] = useState(false);
@@ -78,6 +98,7 @@ export function HubApp() {
   const searchRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const themePickerRef = useRef<HTMLDivElement>(null);
+  const templateMenuRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
   const bulkOpacityTimerRef = useRef<number | null>(null);
@@ -118,16 +139,25 @@ export function HubApp() {
       .then(setHubColor)
       .catch(() => {});
 
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        void stashApi.revealCurrentWindow();
+      });
+    });
+
+    let active = true;
     let unlisten: (() => void) | undefined;
     stashApi
       .onNotesChanged(() => {
         void refreshNotes();
       })
       .then((fn) => {
-        unlisten = fn;
+        if (!active) fn();
+        else unlisten = fn;
       });
 
     return () => {
+      active = false;
       unlisten?.();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
@@ -159,9 +189,34 @@ export function HubApp() {
     };
   }, [isThemePickerOpen]);
 
+  // Close template menu on outside click / Escape
+  useEffect(() => {
+    if (!isTemplateMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        templateMenuRef.current &&
+        !templateMenuRef.current.contains(e.target as Node)
+      ) {
+        setIsTemplateMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsTemplateMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isTemplateMenuOpen]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key.toLowerCase() === "f") {
+      if (e.ctrlKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setIsPaletteOpen((o) => !o);
+      } else if (e.ctrlKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
         searchRef.current?.focus();
       } else if (e.ctrlKey && e.key.toLowerCase() === "n") {
@@ -194,8 +249,14 @@ export function HubApp() {
     return Array.from(set).sort();
   }, [notes]);
 
+  useEffect(() => {
+    if (selectedTag && !allTags.includes(selectedTag)) {
+      setSelectedTag(null);
+    }
+  }, [selectedTag, allTags]);
+
   const filtered = useMemo(() => {
-    const q = query.trim().replace(/^#+/, "").toLowerCase();
+    const q = query.trim().replace(/^#+/, "").toLocaleLowerCase("tr-TR");
     return notes.filter((n) => {
       if (section === "active" && (n.is_archived || n.deleted_at)) return false;
       if (section === "archive" && (!n.is_archived || n.deleted_at)) {
@@ -203,18 +264,45 @@ export function HubApp() {
       }
       if (section === "trash" && !n.deleted_at) return false;
 
-      if (selectedTag && !(n.tags ?? []).includes(selectedTag)) return false;
+      if (
+        section !== "trash" &&
+        selectedTag &&
+        !(n.tags ?? []).includes(selectedTag)
+      ) {
+        return false;
+      }
 
       if (!q) return true;
-      if (n.title.toLowerCase().includes(q)) return true;
-      if ((n.tags ?? []).some((t) => t.toLowerCase().includes(q))) return true;
+      if (n.title.toLocaleLowerCase("tr-TR").includes(q)) return true;
+      if ((n.tags ?? []).some((t) => t.toLocaleLowerCase("tr-TR").includes(q))) {
+        return true;
+      }
       return n.tabs.some(
         (t) =>
-          t.title.toLowerCase().includes(q) ||
-          t.plain_text.toLowerCase().includes(q)
+          t.title.toLocaleLowerCase("tr-TR").includes(q) ||
+          t.plain_text.toLocaleLowerCase("tr-TR").includes(q)
       );
     });
   }, [notes, query, section, selectedTag]);
+
+  const templates = useMemo(() => getNoteTemplates(locale), [locale]);
+
+  const handleCreateFromTemplate = async (template: NoteTemplate) => {
+    setIsTemplateMenuOpen(false);
+    setSection("active");
+    await stashApi.createNote(template.build());
+    await refreshNotes();
+    showToast(t.toastTemplateCreated(template.name));
+  };
+
+  const handleOpenBackups = async () => {
+    try {
+      await stashApi.openBackupsFolder();
+      showToast(t.toastBackupsOpened);
+    } catch {
+      showToast(t.toastBackupsErr);
+    }
+  };
 
   const handleSelectHubTheme = async (color: ThemeId) => {
     setHubColor(color);
@@ -244,7 +332,7 @@ export function HubApp() {
       .applyBulkNoteStyle({ fontScale: clamped })
       .then((n) => {
         void refreshNotes();
-        showToast(`${n} notun yazı boyutu %${Math.round(clamped * 100)} yapıldı`);
+        showToast(t.toastBulkFont(n, Math.round(clamped * 100)));
       });
   };
 
@@ -252,9 +340,9 @@ export function HubApp() {
     void stashApi.dockAllNotes(side).then((n) => {
       void refreshNotes();
       setIsThemePickerOpen(false);
-      if (side === "left") showToast(`${n} açık not sol kenara sabitlendi`);
-      else if (side === "right") showToast(`${n} açık not sağ kenara sabitlendi`);
-      else showToast(`${n} sabitli not serbest bırakıldı`);
+      if (side === "left") showToast(t.toastBulkDockLeft(n));
+      else if (side === "right") showToast(t.toastBulkDockRight(n));
+      else showToast(t.toastBulkUndock(n));
     });
   };
 
@@ -262,22 +350,18 @@ export function HubApp() {
     try {
       const next = await stashApi.setAutostartEnabled(!autostart);
       setAutostart(next);
-      showToast(
-        next
-          ? "Windows açılışında otomatik başlatma açıldı"
-          : "Otomatik başlatma kapatıldı"
-      );
+      showToast(next ? t.toastAutostartOn : t.toastAutostartOff);
     } catch {
-      showToast("Autostart ayarı değiştirilemedi");
+      showToast(t.toastAutostartErr);
     }
   };
 
   const handleExport = async (format: "markdown" | "json") => {
     try {
       const target = await stashApi.exportNotes(format);
-      showToast(`Dışa aktarıldı: ${target}`);
+      showToast(t.toastExported(target));
     } catch {
-      showToast("Dışa aktarma başarısız oldu");
+      showToast(t.toastExportErr);
     }
   };
 
@@ -289,13 +373,9 @@ export function HubApp() {
       const text = await file.text();
       const count = await stashApi.importNotesJson(text);
       await refreshNotes();
-      showToast(
-        count > 0
-          ? `${count} not başarıyla içe aktarıldı`
-          : "Güncellenecek daha yeni not bulunamadı"
-      );
+      showToast(count > 0 ? t.toastImported(count) : t.toastImportUpToDate);
     } catch {
-      showToast("Geçersiz JSON yedek dosyası");
+      showToast(t.toastImportErr);
     }
   };
 
@@ -309,7 +389,7 @@ export function HubApp() {
     setConfirmEmptyTrash(false);
     void stashApi.emptyTrash().then((n) => {
       void refreshNotes();
-      showToast(`${n} not kalıcı olarak silindi`);
+      showToast(t.toastTrashEmptied(n));
     });
   };
 
@@ -323,7 +403,7 @@ export function HubApp() {
     setConfirmDeleteId(null);
     void stashApi.deletePermanently(id).then(() => {
       void refreshNotes();
-      showToast("Not kalıcı olarak silindi");
+      showToast(t.toastTrashEmptied(1));
     });
   };
 
@@ -380,17 +460,44 @@ export function HubApp() {
               color: hubTheme.muted,
             }}
           >
-            {counts.active} aktif
+            {counts.active} {locale === "en" ? "active" : "aktif"}
           </span>
         </div>
 
         <div className="flex items-center gap-1">
+          {/* Compact TR / EN Language Toggle */}
+          <div
+            role="group"
+            aria-label={t.languageLabel}
+            className="mr-0.5 flex items-center rounded-md p-0.5 text-[10.5px] font-semibold"
+            style={{
+              backgroundColor: controlBg,
+              border: `1px solid ${hubTheme.border}`,
+            }}
+          >
+            {(["tr", "en"] as const).map((code) => (
+              <button
+                key={code}
+                type="button"
+                onClick={() => void setLocale(code)}
+                className="cursor-pointer rounded px-1.5 py-0.5 uppercase transition-colors"
+                style={{
+                  backgroundColor:
+                    locale === code ? hubTheme.activeBg : "transparent",
+                  color: locale === code ? hubTheme.accent : hubTheme.muted,
+                }}
+              >
+                {code}
+              </button>
+            ))}
+          </div>
+
           {/* Hub Main Theme Picker */}
           <div ref={themePickerRef} className="relative">
             <button
               type="button"
               onClick={() => setIsThemePickerOpen((o) => !o)}
-              title="Yönetici Ana Teması"
+              title={t.hubThemeTitle}
               className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors"
               style={{
                 color: isThemePickerOpen ? hubTheme.accent : hubTheme.muted,
@@ -424,7 +531,7 @@ export function HubApp() {
                     className="mb-2 text-[11px] font-medium uppercase tracking-wide"
                     style={{ color: hubTheme.muted }}
                   >
-                    Yönetici Teması
+                    {t.hubMainColor}
                   </div>
                   <div className="grid grid-cols-4 gap-2">
                     {THEME_LIST.map((item) => {
@@ -433,7 +540,7 @@ export function HubApp() {
                         <button
                           key={item.id}
                           type="button"
-                          title={item.label}
+                          title={getThemeLabel(item.id, locale)}
                           onClick={() => void handleSelectHubTheme(item.id)}
                           className="flex h-7 w-full cursor-pointer items-center justify-center rounded-lg transition-transform duration-100 hover:scale-105"
                           style={{
@@ -467,7 +574,7 @@ export function HubApp() {
                 >
                   <div className="mb-1 flex items-center justify-between text-[11px]">
                     <span className="font-medium" style={{ color: hubTheme.muted }}>
-                      Toplu Opaklık
+                      {t.bulkOpacity}
                     </span>
                     <span className="tabular-nums font-medium">
                       {Math.round(bulkOpacity * 100)}%
@@ -475,7 +582,7 @@ export function HubApp() {
                   </div>
                   <input
                     type="range"
-                    aria-label="Toplu Opaklık"
+                    aria-label={t.bulkOpacity}
                     min={45}
                     max={100}
                     step={1}
@@ -500,7 +607,7 @@ export function HubApp() {
                 >
                   <div className="mb-1.5 flex items-center justify-between text-[11px]">
                     <span className="font-medium" style={{ color: hubTheme.muted }}>
-                      Toplu Yazı Boyutu
+                      {t.bulkFontSize}
                     </span>
                     <span className="tabular-nums font-medium">
                       {Math.round(bulkFontScale * 100)}%
@@ -514,7 +621,7 @@ export function HubApp() {
                       }
                       className="flex h-6 flex-1 cursor-pointer items-center justify-center rounded-md transition-colors"
                       style={{ backgroundColor: hubTheme.hoverBg }}
-                      title="Tüm Notları Küçült"
+                      title={t.bulkDecreaseFont}
                     >
                       <Minus size={12} />
                     </button>
@@ -523,7 +630,7 @@ export function HubApp() {
                       onClick={() => handleBulkFontScaleChange(1)}
                       className="flex h-6 flex-1 cursor-pointer items-center justify-center rounded-md transition-colors"
                       style={{ backgroundColor: hubTheme.hoverBg }}
-                      title="Tüm Notları Sıfırla (100%)"
+                      title={t.resetFont}
                     >
                       <RotateCcw size={11} />
                     </button>
@@ -534,7 +641,7 @@ export function HubApp() {
                       }
                       className="flex h-6 flex-1 cursor-pointer items-center justify-center rounded-md transition-colors"
                       style={{ backgroundColor: hubTheme.hoverBg }}
-                      title="Tüm Notları Büyüt"
+                      title={t.bulkIncreaseFont}
                     >
                       <Plus size={12} />
                     </button>
@@ -550,7 +657,7 @@ export function HubApp() {
                     className="mb-1.5 text-[11px] font-medium"
                     style={{ color: hubTheme.muted }}
                   >
-                    Tümünü Kenara Sabitle
+                    {t.bulkDockAll}
                   </div>
                   <div className="grid grid-cols-3 gap-1.5">
                     <button
@@ -563,7 +670,7 @@ export function HubApp() {
                       }}
                     >
                       <PanelLeft size={12} />
-                      Sol
+                      {locale === "en" ? "Left" : "Sol"}
                     </button>
                     <button
                       type="button"
@@ -574,7 +681,7 @@ export function HubApp() {
                         color: hubTheme.text,
                       }}
                     >
-                      Sağ
+                      {locale === "en" ? "Right" : "Sağ"}
                       <PanelRight size={12} />
                     </button>
                     <button
@@ -585,9 +692,9 @@ export function HubApp() {
                         backgroundColor: hubTheme.hoverBg,
                         color: hubTheme.muted,
                       }}
-                      title="Sabitli notları serbest bırak"
+                      title={t.bulkUndock}
                     >
-                      Çöz
+                      {t.bulkUndock}
                     </button>
                   </div>
                 </div>
@@ -598,7 +705,7 @@ export function HubApp() {
           <button
             type="button"
             onClick={() => void stashApi.minimizeCurrentWindow()}
-            title="Küçült"
+            title={t.minimize}
             className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors"
             style={{ color: hubTheme.muted }}
           >
@@ -607,7 +714,7 @@ export function HubApp() {
           <button
             type="button"
             onClick={() => void stashApi.closeCurrentWindow()}
-            title="Kapat"
+            title={t.close}
             className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-red-500/20 hover:text-red-500"
             style={{ color: hubTheme.muted }}
           >
@@ -632,7 +739,7 @@ export function HubApp() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Tüm not ve sekmelerde ara... (Ctrl+F)"
+            placeholder={t.hubSearchPlaceholder}
             className="h-8 w-full rounded-lg pl-8 pr-3 text-xs outline-none transition-colors placeholder:opacity-60"
             style={{
               backgroundColor: controlBg,
@@ -642,7 +749,7 @@ export function HubApp() {
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           {/* Section Switcher */}
           <div
             className="flex items-center rounded-lg p-0.5 text-xs"
@@ -653,9 +760,9 @@ export function HubApp() {
           >
             {(
               [
-                ["active", `Notlar (${counts.active})`],
-                ["archive", `Arşiv (${counts.archive})`],
-                ["trash", `Çöp (${counts.trash})`],
+                ["active", t.sectionNotes(counts.active)],
+                ["archive", t.sectionArchive(counts.archive)],
+                ["trash", t.sectionTrash(counts.trash)],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -663,6 +770,7 @@ export function HubApp() {
                 type="button"
                 onClick={() => {
                   setSection(key);
+                  if (key === "trash") setSelectedTag(null);
                   setConfirmDeleteId(null);
                   setConfirmEmptyTrash(false);
                 }}
@@ -691,7 +799,7 @@ export function HubApp() {
               }}
             >
               <Trash2 size={13} />
-              {confirmEmptyTrash ? "Emin misin? Onayla" : "Çöpü Boşalt"}
+              {confirmEmptyTrash ? t.confirmEmptyTrash : t.emptyTrash}
             </button>
           )}
 
@@ -702,7 +810,7 @@ export function HubApp() {
                 onClick={() =>
                   void stashApi.showAllNotes().then(() => refreshNotes())
                 }
-                title="Tüm Notları Göster"
+                title={t.showAllNotes}
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors"
                 style={{
                   backgroundColor: controlBg,
@@ -715,7 +823,7 @@ export function HubApp() {
               <button
                 type="button"
                 onClick={() => void stashApi.hideAllNotes()}
-                title="Tüm Notları Gizle"
+                title={t.hideAllNotes}
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors"
                 style={{
                   backgroundColor: controlBg,
@@ -728,21 +836,119 @@ export function HubApp() {
             </>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setSection("active");
-              void stashApi.createNote().then(() => refreshNotes());
-            }}
-            className="flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-opacity hover:opacity-90"
-            style={{
-              backgroundColor: hubTheme.accent,
-              color: "#FFFFFF",
-            }}
-          >
-            <Plus size={14} strokeWidth={2.4} />
-            Yeni Not
-          </button>
+          <div ref={templateMenuRef} className="relative flex items-center">
+            <button
+              type="button"
+              onClick={() => {
+                setSection("active");
+                void stashApi.createNote().then(() => refreshNotes());
+              }}
+              className="flex h-8 cursor-pointer items-center gap-1.5 rounded-l-lg px-3 text-xs font-semibold transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: hubTheme.accent,
+                color: "#FFFFFF",
+              }}
+            >
+              <Plus size={14} strokeWidth={2.4} />
+              {t.newNoteBtn}
+            </button>
+            <button
+              type="button"
+              title={t.templateMenuTooltip}
+              aria-expanded={isTemplateMenuOpen}
+              onClick={() => setIsTemplateMenuOpen((o) => !o)}
+              className="flex h-8 w-7 cursor-pointer items-center justify-center rounded-r-lg border-l border-white/25 transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: hubTheme.accent,
+                color: "#FFFFFF",
+              }}
+            >
+              <ChevronDown size={13} />
+            </button>
+
+            {isTemplateMenuOpen && (
+              <div
+                className="absolute right-0 top-9 z-40 w-60 rounded-xl p-1.5 shadow-2xl"
+                style={{
+                  backgroundColor: hubTheme.popoverBg,
+                  border: `1px solid ${hubTheme.border}`,
+                  color: hubTheme.text,
+                  boxShadow: hubTheme.isDark
+                    ? "0 16px 36px rgba(0, 0, 0, 0.52)"
+                    : "0 14px 32px rgba(15, 23, 42, 0.16)",
+                }}
+              >
+                <div
+                  className="px-2 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-wider"
+                  style={{ color: hubTheme.muted }}
+                >
+                  {t.templatesHeading}
+                </div>
+                {templates.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => void handleCreateFromTemplate(tpl)}
+                    className="flex w-full cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors"
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.backgroundColor = hubTheme.hoverBg;
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.backgroundColor = "transparent";
+                    }}
+                  >
+                    <span
+                      className="mt-1 h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: getTheme(tpl.color).accent }}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-medium">
+                        {tpl.name}
+                      </span>
+                      <span
+                        className="block truncate text-[10.5px]"
+                        style={{ color: hubTheme.muted }}
+                      >
+                        {tpl.description}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+                <div
+                  className="my-1 border-t"
+                  style={{ borderColor: hubTheme.border }}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsTemplateMenuOpen(false);
+                    setSection("active");
+                    void stashApi
+                      .captureClipboardNote()
+                      .then(() => refreshNotes());
+                  }}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition-colors"
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.backgroundColor = hubTheme.hoverBg;
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.backgroundColor = "transparent";
+                  }}
+                >
+                  <span className="flex items-center gap-2">
+                    <ClipboardPaste size={13} style={{ color: hubTheme.accent }} />
+                    {t.actClipboardNote}
+                  </span>
+                  <span
+                    className="text-[10px]"
+                    style={{ color: hubTheme.muted }}
+                  >
+                    Ctrl+Alt+V
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -762,7 +968,7 @@ export function HubApp() {
               color: selectedTag === null ? hubTheme.text : hubTheme.muted,
             }}
           >
-            Tümü
+            {t.tagFilterAll}
           </button>
           {allTags.map((tag) => {
             const active = selectedTag === tag;
@@ -795,24 +1001,23 @@ export function HubApp() {
             <StickyNote size={28} className="opacity-35" />
             <p className="text-sm font-medium" style={{ color: hubTheme.text }}>
               {query.trim()
-                ? "Aramanla eşleşen not bulunamadı"
+                ? t.emptySearch
                 : section === "archive"
-                  ? "Arşivlenmiş not yok"
+                  ? t.emptyArchive
                   : section === "trash"
-                    ? "Çöp kutusu boş"
-                    : "Henüz aktif not yok"}
+                    ? t.emptyTrashText
+                    : t.emptyActive}
             </p>
             {section === "active" && !query.trim() && (
-              <p className="text-xs">
-                Her yerden Ctrl+Shift+N ile yeni bir yapışkan not açabilirsin.
-              </p>
+              <p className="text-xs">{t.emptyActiveHint}</p>
             )}
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {filtered.map((item) => {
               const cardTheme = getTheme(item.color);
-              const preview = getPreviewText(item);
+              const preview = getPreviewText(item, t.emptyNotePreview);
+              const checklistProgress = countNoteChecklistProgress(item);
               const hasReminder = Boolean(
                 item.reminder_at && !item.reminder_notified
               );
@@ -842,15 +1047,33 @@ export function HubApp() {
                         className="truncate text-[13px] font-semibold"
                         style={{ color: item.title_color || hubTheme.text }}
                       >
-                        {item.title.trim() || "Başlıksız Not"}
+                        {item.title.trim() || t.untitledNote}
                       </h3>
                       <div
                         className="flex shrink-0 items-center gap-1.5"
                         style={{ color: hubTheme.muted }}
                       >
+                        {checklistProgress.total > 0 && (
+                          <span
+                            title={t.tasksTooltip(
+                              checklistProgress.done,
+                              checklistProgress.total
+                            )}
+                            className="inline-flex items-center gap-0.5 tabular-nums text-[10px] font-medium"
+                            style={{
+                              color:
+                                checklistProgress.done === checklistProgress.total
+                                  ? "#10B981"
+                                  : hubTheme.muted,
+                            }}
+                          >
+                            <CheckSquare size={10} />
+                            {checklistProgress.done}/{checklistProgress.total}
+                          </span>
+                        )}
                         {item.tabs.length > 1 && (
                           <span
-                            title={`${item.tabs.length} sekme`}
+                            title={t.tabsTooltip(item.tabs.length)}
                             className="inline-flex items-center gap-0.5 text-[10px]"
                           >
                             <Layers size={10} />
@@ -913,7 +1136,7 @@ export function HubApp() {
                           }`}
                         />
                       )}
-                      <span>{formatRelativeTime(item.updated_at)}</span>
+                      <span>{formatRelativeTime(item.updated_at, locale, t)}</span>
                     </div>
 
                     {/* Context-aware hover actions */}
@@ -934,7 +1157,7 @@ export function HubApp() {
                                 .setArchived(item.id, true)
                                 .then(() => refreshNotes())
                             }
-                            title="Arşivle"
+                            title={t.archive}
                             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
                             style={{ color: hubTheme.muted }}
                           >
@@ -947,7 +1170,7 @@ export function HubApp() {
                                 .moveToTrash(item.id)
                                 .then(() => refreshNotes())
                             }
-                            title="Çöp Kutusuna Taşı"
+                            title={t.moveToTrash}
                             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-red-500/15 hover:text-red-500"
                             style={{ color: hubTheme.muted }}
                           >
@@ -965,7 +1188,7 @@ export function HubApp() {
                                 .setArchived(item.id, false)
                                 .then(() => refreshNotes())
                             }
-                            title="Arşivden Çıkar"
+                            title={t.unarchive}
                             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
                             style={{ color: hubTheme.muted }}
                           >
@@ -978,7 +1201,7 @@ export function HubApp() {
                                 .moveToTrash(item.id)
                                 .then(() => refreshNotes())
                             }
-                            title="Çöp Kutusuna Taşı"
+                            title={t.moveToTrash}
                             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-red-500/15 hover:text-red-500"
                             style={{ color: hubTheme.muted }}
                           >
@@ -997,7 +1220,7 @@ export function HubApp() {
                                   .restoreFromTrash(item.id)
                                   .then(() => refreshNotes())
                               }
-                              title="Geri Yükle"
+                              title={t.restoreFromTrash}
                               className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-emerald-500 transition-colors hover:bg-emerald-500/15"
                             >
                               <RotateCcw size={13} />
@@ -1008,8 +1231,8 @@ export function HubApp() {
                             onClick={() => handlePermanentDeleteClick(item.id)}
                             title={
                               isConfirmingDelete
-                                ? "Kalıcı silmeyi onayla"
-                                : "Kalıcı Olarak Sil"
+                                ? t.confirmPermanentDelete
+                                : t.deletePermanently
                             }
                             className={`flex h-6 cursor-pointer items-center justify-center gap-1 rounded-md transition-colors ${
                               isConfirmingDelete
@@ -1018,7 +1241,7 @@ export function HubApp() {
                             }`}
                           >
                             <Trash2 size={12} />
-                            {isConfirmingDelete && "Sil?"}
+                            {isConfirmingDelete && t.deleteShortConfirm}
                           </button>
                         </>
                       )}
@@ -1050,7 +1273,7 @@ export function HubApp() {
             size={13}
             className={autostart ? "text-emerald-500" : "opacity-60"}
           />
-          <span>Windows ile otomatik başlat</span>
+          <span>{t.autostartLabel}</span>
           <span
             className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
               autostart ? "bg-emerald-500" : "bg-black/20"
@@ -1074,16 +1297,26 @@ export function HubApp() {
           />
           <button
             type="button"
+            onClick={() => void handleOpenBackups()}
+            className="flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors"
+            style={{ backgroundColor: controlBg, color: hubTheme.text }}
+            title={t.backupsTooltip}
+          >
+            <FolderArchive size={11} />
+            {t.backupsBtn}
+          </button>
+          <button
+            type="button"
             onClick={() => fileInputRef.current?.click()}
             className="flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors"
             style={{ backgroundColor: controlBg, color: hubTheme.text }}
-            title="JSON yedeğinden notları geri yükle"
+            title={t.importTooltip}
           >
             <Upload size={11} />
-            İçe Aktar
+            {t.importBtn}
           </button>
           <span className="text-[11px] opacity-40">·</span>
-          <span className="text-[11px]">Dışa aktar:</span>
+          <span className="text-[11px]">{t.exportPrefix}</span>
           <button
             type="button"
             onClick={() => void handleExport("markdown")}
@@ -1118,6 +1351,14 @@ export function HubApp() {
           {toast}
         </div>
       )}
+      <CommandPalette
+        open={isPaletteOpen}
+        theme={hubTheme}
+        locale={locale}
+        onChangeLocale={setLocale}
+        onNoteCreated={() => void refreshNotes()}
+        onClose={() => setIsPaletteOpen(false)}
+      />
     </div>
   );
 }

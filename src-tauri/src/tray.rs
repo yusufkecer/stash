@@ -6,11 +6,19 @@ use tauri::{
     App, Manager,
 };
 
+use crate::clipboard;
 use crate::state::AppState;
 use crate::windows;
 
 pub fn setup_tray(app: &App) -> tauri::Result<()> {
     let new_note = MenuItem::with_id(app, "new_note", "Yeni Not (Ctrl+Shift+N)", true, None::<&str>)?;
+    let clip_note = MenuItem::with_id(
+        app,
+        "clip_note",
+        "Panodan Not Oluştur (Ctrl+Alt+V)",
+        true,
+        None::<&str>,
+    )?;
     let open_hub = MenuItem::with_id(app, "open_hub", "Not Yöneticisi (Hub)", true, None::<&str>)?;
     let show_all = MenuItem::with_id(app, "show_all", "Tüm Notları Göster", true, None::<&str>)?;
     let hide_all = MenuItem::with_id(app, "hide_all", "Tüm Notları Gizle", true, None::<&str>)?;
@@ -18,6 +26,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
 
     let menu = MenuBuilder::new(app)
         .item(&new_note)
+        .item(&clip_note)
         .item(&open_hub)
         .separator()
         .item(&show_all)
@@ -35,6 +44,12 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
                 let handle = app.clone();
                 std::thread::spawn(move || {
                     let _ = windows::create_and_open_note(&handle);
+                });
+            }
+            "clip_note" => {
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = clipboard::capture_clipboard_to_note(&handle);
                 });
             }
             "open_hub" => {
