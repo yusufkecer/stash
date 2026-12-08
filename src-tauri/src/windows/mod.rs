@@ -477,19 +477,7 @@ pub fn set_note_docked(
             let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
             let _ = win.set_position(Position::Logical(LogicalPosition::new(target_x, target_y)));
             let _ = win.set_resizable(true);
-            if let Some((rx, ry)) = restored_pos {
-            let _ = win.set_position(Position::Logical(LogicalPosition::new(rx, ry)));
-        } else if was_docked {
-            let (cx, cy) = clamp_bounds_to_monitor(
-                app,
-                record.window.x,
-                record.window.y,
-                target_width,
-                target_height,
-            );
-            let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
-        }
-        let _ = win.set_always_on_top(record.window.is_pinned);
+            let _ = win.set_always_on_top(record.window.is_pinned);
             let _ = win.set_focus();
         }
     }
