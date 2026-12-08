@@ -10,7 +10,10 @@ pub fn setup_shortcuts(app: &App) {
         .global_shortcut()
         .on_shortcut(shortcut, |app_handle, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
-                let _ = windows::create_and_open_note(app_handle);
+                let handle = app_handle.clone();
+                std::thread::spawn(move || {
+                    let _ = windows::create_and_open_note(&handle);
+                });
             }
         })
     {

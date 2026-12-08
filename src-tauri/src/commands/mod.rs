@@ -26,7 +26,7 @@ pub fn list_notes(state: State<'_, AppState>) -> Result<Vec<NoteRecord>, String>
 }
 
 #[tauri::command]
-pub fn create_note(
+pub async fn create_note(
     app: AppHandle,
     state: State<'_, AppState>,
     input: Option<CreateNoteInput>,
@@ -38,7 +38,7 @@ pub fn create_note(
 }
 
 #[tauri::command]
-pub fn open_note(
+pub async fn open_note(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
@@ -509,7 +509,7 @@ pub fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, Stri
 }
 
 #[tauri::command]
-pub fn show_all_notes(app: AppHandle) -> Result<(), String> {
+pub async fn show_all_notes(app: AppHandle) -> Result<(), String> {
     windows::show_all_notes(&app)
 }
 
@@ -519,6 +519,6 @@ pub fn hide_all_notes(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn open_hub(app: AppHandle) -> Result<(), String> {
+pub async fn open_hub(app: AppHandle) -> Result<(), String> {
     windows::open_hub_window(&app)
 }

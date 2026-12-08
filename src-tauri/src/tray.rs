@@ -32,13 +32,22 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "new_note" => {
-                let _ = windows::create_and_open_note(app);
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = windows::create_and_open_note(&handle);
+                });
             }
             "open_hub" => {
-                let _ = windows::open_hub_window(app);
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = windows::open_hub_window(&handle);
+                });
             }
             "show_all" => {
-                let _ = windows::show_all_notes(app);
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = windows::show_all_notes(&handle);
+                });
             }
             "hide_all" => {
                 let _ = windows::hide_all_notes(app);
@@ -69,7 +78,10 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
                     }
                 }
                 if !focused_any {
-                    let _ = windows::show_all_notes(app);
+                    let handle = app.clone();
+                    std::thread::spawn(move || {
+                        let _ = windows::show_all_notes(&handle);
+                    });
                 }
             }
         });

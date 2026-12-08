@@ -24,12 +24,7 @@
   }
 }
 
-/* Hairline, low-overhead custom scrollbar */
-.stash-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(128, 128, 136, 0.28) transparent;
-}
-
+/* Hairline, low-overhead custom scrollbar (avoid `scrollbar-width` so WebView2 uses ::-webkit-scrollbar) */
 .stash-scroll::-webkit-scrollbar {
   width: 5px;
   height: 5px;
@@ -45,7 +40,13 @@
 }
 
 .stash-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 136, 0.48);
+  background: rgba(128, 128, 136, 0.5);
+}
+
+.stash-scroll::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* Clean custom range input for opacity control */
@@ -170,7 +171,7 @@
   opacity: 0.85;
 }
 
-/* Interactive Nested Checklists */
+/* Interactive Nested Checklists (matches TipTap v3 live NodeView `ul[data-type="taskList"] > li`) */
 .stash-editor ul[data-type="taskList"] {
   list-style: none;
   padding-left: 0;
@@ -182,14 +183,14 @@
   margin-top: 0.15em;
 }
 
-.stash-editor li[data-type="taskItem"] {
+.stash-editor ul[data-type="taskList"] li {
   display: flex;
   align-items: flex-start;
-  gap: 0.5em;
-  margin: 0.2em 0;
+  gap: 0.55em;
+  margin: 0.28em 0;
 }
 
-.stash-editor li[data-type="taskItem"] > label {
+.stash-editor ul[data-type="taskList"] li > label {
   display: inline-flex;
   align-items: center;
   margin-top: 0.22em;
@@ -197,11 +198,11 @@
   user-select: none;
 }
 
-.stash-editor li[data-type="taskItem"] > label > input[type="checkbox"] {
+.stash-editor ul[data-type="taskList"] li > label > input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   border-radius: 4px;
   border: 1.5px solid var(--stash-muted);
   background: transparent;
@@ -210,19 +211,19 @@
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.stash-editor li[data-type="taskItem"] > label > input[type="checkbox"]:hover {
+.stash-editor ul[data-type="taskList"] li > label > input[type="checkbox"]:hover {
   border-color: var(--stash-accent);
 }
 
-.stash-editor li[data-type="taskItem"] > label > input[type="checkbox"]:checked {
+.stash-editor ul[data-type="taskList"] li > label > input[type="checkbox"]:checked {
   background-color: var(--stash-accent);
   border-color: var(--stash-accent);
 }
 
-.stash-editor li[data-type="taskItem"] > label > input[type="checkbox"]:checked::after {
+.stash-editor ul[data-type="taskList"] li > label > input[type="checkbox"]:checked::after {
   content: "";
   position: absolute;
-  left: 3.5px;
+  left: 4px;
   top: 1px;
   width: 4px;
   height: 8px;
@@ -231,12 +232,12 @@
   transform: rotate(45deg);
 }
 
-.stash-editor li[data-type="taskItem"] > div {
+.stash-editor ul[data-type="taskList"] li > div {
   flex: 1;
   min-width: 0;
 }
 
-.stash-editor li[data-type="taskItem"][data-checked="true"] > div {
+.stash-editor ul[data-type="taskList"] li[data-checked="true"] > div {
   opacity: 0.52;
   text-decoration: line-through;
 }
