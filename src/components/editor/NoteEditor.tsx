@@ -18,10 +18,25 @@ import {
   Strikethrough,
 } from "lucide-react";
 
-import { stashApi, toDisplayAssetUrl } from "@/lib/tauri";
+import { stashApi } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
 import { FileChipExtension } from "./FileChipExtension";
 import { blobToDataUrl, isImageFilename, looksLikeCode } from "./smartPaste";
+
+/** Strips any file-chip spans from clipboard HTML so pasted web content cannot spoof local file shortcuts. */
+export function sanitizePastedHtml(html: string): string {
+  if (!html.includes("file-chip")) return html;
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, "text/html");
+    doc.querySelectorAll('span[data-type="file-chip"]').forEach((el) => {
+      el.remove();
+    });
+    return doc.body.innerHTML;
+  } catch {
+    return html.replace(/<span[^>]*data-type=["']file-chip["'][^>]*>[\s\S]*?<\/span>/gi, "");
+  }
+}
 
 interface NoteEditorProps {
   tabId: string;
@@ -84,6 +99,9 @@ export function NoteEditor({
         class: "stash-editor",
         spellcheck: "false",
         "data-dark": theme.isDark ? "true" : "false",
+      },
+      transformPastedHTML(html) {
+        return sanitizePastedHtml(html);
       },
       handleClick(_view, _pos, event) {
         const anchor = (event.target as HTMLElement | null)?.closest("a");
@@ -182,25 +200,34 @@ export function NoteEditor({
 
     stashApi.onFilesDropped((droppedItems) => {
       if (!editor.isEditable || droppedItems.length === 0) return;
-      const chain = editor.chain().focus();
-      for (const item of droppedItems) {
-        if (!item.is_dir && isImageFilename(item.name)) {
-          chain.setImage({ src: toDisplayAssetUrl(item.path) });
-        } else {
-          chain.insertContent([
-            {
-              type: "fileChip",
-              attrs: {
-                path: item.path,
-                name: item.name,
-                isDir: item.is_dir,
-              },
-            },
-            { type: "text", text: " " },
-          ]);
+      void (async () => {
+        for (const item of droppedItems) {
+          if (!item.is_dir && isImageFilename(item.name)) {
+            try {
+              const assetSrc = await stashApi.copyDroppedImage(item.path);
+              editorRef.current?.chain().focus().setImage({ src: assetSrc }).run();
+            } catch (err) {
+              console.error("Bırakılan görsel kopyalanamadı:", err);
+            }
+          } else {
+            editorRef.current
+              ?.chain()
+              .focus()
+              .insertContent([
+                {
+                  type: "fileChip",
+                  attrs: {
+                    path: item.path,
+                    name: item.name,
+                    isDir: item.is_dir,
+                  },
+                },
+                { type: "text", text: " " },
+              ])
+              .run();
+          }
         }
-      }
-      chain.run();
+      })();
     }).then((fn) => {
       unlisten = fn;
     });

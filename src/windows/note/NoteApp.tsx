@@ -57,7 +57,50 @@ export function NoteApp() {
   const opacityTimerRef = useRef<number | null>(null);
   const zoomToastTimerRef = useRef<number | null>(null);
   const pendingSaveRef = useRef<PendingSave | null>(null);
+  const latestBodyRef = useRef<{
+    tabId: string;
+    content: string;
+    plainText: string;
+  } | null>(null);
   const lastLocalEditRef = useRef<number>(0);
+
+  /**
+   * Merge an incoming backend NoteRecord without clobbering unsaved local
+   * body/title edits that haven't been flushed to SQLite yet.
+   */
+  const mergeServerNote = useCallback((incoming: NoteRecord) => {
+    const pending = pendingSaveRef.current;
+    const recentLocalEdit = Date.now() - lastLocalEditRef.current < 800;
+    const latestBody = latestBodyRef.current;
+
+    if (!pending && !recentLocalEdit) {
+      setNote(incoming);
+      setTitle(incoming.title);
+      return;
+    }
+
+    setNote({
+      ...incoming,
+      title: pending ? pending.title : incoming.title,
+      tabs: incoming.tabs.map((t) => {
+        if (pending && t.id === pending.tabId) {
+          return {
+            ...t,
+            content: pending.content,
+            plain_text: pending.plainText,
+          };
+        }
+        if (latestBody && t.id === latestBody.tabId) {
+          return {
+            ...t,
+            content: latestBody.content,
+            plain_text: latestBody.plainText,
+          };
+        }
+        return t;
+      }),
+    });
+  }, []);
 
   const flushPendingSave = useCallback(async () => {
     if (saveTimerRef.current) {
@@ -101,10 +144,7 @@ export function NoteApp() {
     stashApi
       .onNoteUpdated((updated) => {
         if (updated.id !== noteIdRef.current) return;
-        setNote(updated);
-        if (Date.now() - lastLocalEditRef.current > 650) {
-          setTitle(updated.title);
-        }
+        mergeServerNote(updated);
       })
       .then((fn) => {
         unlisten = fn;
@@ -125,7 +165,7 @@ export function NoteApp() {
         window.clearTimeout(zoomToastTimerRef.current);
       }
     };
-  }, [flushPendingSave]);
+  }, [flushPendingSave, mergeServerNote]);
 
   const activeTab = useMemo(() => {
     if (!note || note.tabs.length === 0) return null;
@@ -208,13 +248,14 @@ export function NoteApp() {
         e.preventDefault();
         void stashApi
           .setLocked(current.id, !current.window.is_locked)
-          .then(setNote);
+          .then(mergeServerNote);
       } else if (e.ctrlKey && e.key.toLowerCase() === "m") {
         e.preventDefault();
+        if (current.window.dock_side) return;
         void flushPendingSave().then(() =>
           stashApi
             .setCollapsed(current.id, !current.window.is_collapsed)
-            .then(setNote)
+            .then(mergeServerNote)
         );
       } else if (e.ctrlKey && e.key === "0") {
         e.preventDefault();
@@ -223,7 +264,7 @@ export function NoteApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [flushPendingSave, handleFontScaleChange]);
+  }, [flushPendingSave, handleFontScaleChange, mergeServerNote]);
 
   if (!note || !activeTab) {
     return null;
@@ -285,22 +326,25 @@ export function NoteApp() {
   const handleSelectTab = async (tabId: string) => {
     if (tabId === activeTab.id) return;
     await flushPendingSave();
+    latestBodyRef.current = null;
     const updated = await stashApi.setActiveTab(note.id, tabId);
     setNote(updated);
   };
 
   const handleAddTab = async () => {
     await flushPendingSave();
+    latestBodyRef.current = null;
     const updated = await stashApi.addNoteTab(note.id);
     setNote(updated);
   };
 
   const handleRenameTab = (tabId: string, newTitle: string) => {
-    void stashApi.renameNoteTab(note.id, tabId, newTitle).then(setNote);
+    void stashApi.renameNoteTab(note.id, tabId, newTitle).then(mergeServerNote);
   };
 
   const handleDeleteTab = async (tabId: string) => {
     await flushPendingSave();
+    latestBodyRef.current = null;
     const updated = await stashApi.deleteNoteTab(note.id, tabId);
     setNote(updated);
   };
@@ -339,20 +383,20 @@ export function NoteApp() {
           setNote((p) =>
             p ? { ...p, window: { ...p.window, is_pinned: next } } : p
           );
-          void stashApi.setPinned(note.id, next).then(setNote);
+          void stashApi.setPinned(note.id, next).then(mergeServerNote);
         }}
         onToggleLock={() => {
           const next = !is_locked;
           setNote((p) =>
             p ? { ...p, window: { ...p.window, is_locked: next } } : p
           );
-          void stashApi.setLocked(note.id, next).then(setNote);
+          void stashApi.setLocked(note.id, next).then(mergeServerNote);
         }}
         onToggleCollapse={() => {
           setIsAppearanceOpen(false);
           setIsReminderOpen(false);
           void flushPendingSave().then(() =>
-            stashApi.setCollapsed(note.id, !is_collapsed).then(setNote)
+            stashApi.setCollapsed(note.id, !is_collapsed).then(mergeServerNote)
           );
         }}
         onToggleReminder={() => {
@@ -427,12 +471,14 @@ export function NoteApp() {
             onChange={(e) => {
               const val = e.target.value;
               setTitle(val);
-              scheduleSave(
-                val,
-                activeTab.content,
-                activeTab.plain_text,
-                activeTab.id
-              );
+              const body =
+                latestBodyRef.current?.tabId === activeTab.id
+                  ? latestBodyRef.current
+                  : {
+                      content: activeTab.content,
+                      plainText: activeTab.plain_text,
+                    };
+              scheduleSave(val, body.content, body.plainText, activeTab.id);
             }}
             className="mb-1.5 w-full shrink-0 bg-transparent font-semibold tracking-tight outline-none placeholder:opacity-40"
             style={{
@@ -451,6 +497,11 @@ export function NoteApp() {
             isLocked={is_locked}
             showFormatBar={isHovered}
             onChange={(html, plainText) => {
+              latestBodyRef.current = {
+                tabId: activeTab.id,
+                content: html,
+                plainText,
+              };
               setNote((prev) =>
                 prev
                   ? {

@@ -300,13 +300,25 @@ pub fn set_note_collapsed(
         .get_note(note_id)?
         .ok_or_else(|| "Not bulunamadı".to_string())?;
 
+    let mut was_docked = false;
+    let mut restored_pos: Option<(f64, f64)> = None;
+
     if record.window.dock_side.is_some() {
+        was_docked = true;
         record.window.dock_side = None;
         if let Some(bounds) = record.window.pre_dock_bounds.take() {
-            record.window.x = bounds.x;
-            record.window.y = bounds.y;
+            let (cx, cy) = clamp_bounds_to_monitor(
+                app,
+                bounds.x,
+                bounds.y,
+                bounds.width,
+                if collapsed { COLLAPSED_HEIGHT } else { bounds.height },
+            );
+            record.window.x = cx;
+            record.window.y = cy;
             record.window.width = bounds.width;
             record.window.height = bounds.height;
+            restored_pos = Some((cx, cy));
         }
     }
 
@@ -350,6 +362,18 @@ pub fn set_note_collapsed(
                 MIN_NOTE_HEIGHT,
             ))));
             let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
+        }
+        if let Some((rx, ry)) = restored_pos {
+            let _ = win.set_position(Position::Logical(LogicalPosition::new(rx, ry)));
+        } else if was_docked {
+            let (cx, cy) = clamp_bounds_to_monitor(
+                app,
+                record.window.x,
+                record.window.y,
+                target_width,
+                target_height,
+            );
+            let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
         }
         let _ = win.set_always_on_top(record.window.is_pinned);
     }
@@ -453,7 +477,19 @@ pub fn set_note_docked(
             let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
             let _ = win.set_position(Position::Logical(LogicalPosition::new(target_x, target_y)));
             let _ = win.set_resizable(true);
-            let _ = win.set_always_on_top(record.window.is_pinned);
+            if let Some((rx, ry)) = restored_pos {
+            let _ = win.set_position(Position::Logical(LogicalPosition::new(rx, ry)));
+        } else if was_docked {
+            let (cx, cy) = clamp_bounds_to_monitor(
+                app,
+                record.window.x,
+                record.window.y,
+                target_width,
+                target_height,
+            );
+            let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
+        }
+        let _ = win.set_always_on_top(record.window.is_pinned);
             let _ = win.set_focus();
         }
     }

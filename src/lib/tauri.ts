@@ -40,6 +40,7 @@ export function toDisplayAssetUrl(filePathOrDataUrl: string): string {
 
 const MOCK_KEY = "stash_phase2_mock_notes_v1";
 const MOCK_AUTOSTART_KEY = "stash_phase2_mock_autostart";
+const MOCK_HUB_THEME_KEY = "stash_phase2_mock_hub_theme";
 
 function loadMockNotes(): NoteRecord[] {
   try {
@@ -218,21 +219,26 @@ export const stashApi = {
   }): Promise<NoteRecord> {
     if (!isTauriRuntime()) {
       const now = new Date().toISOString();
-      return updateMockNote(input.note_id, (n) => ({
-        ...n,
-        title: input.note_title ?? n.title,
-        updated_at: now,
-        tabs: n.tabs.map((t) =>
-          t.id === input.tab_id
-            ? {
-                ...t,
-                content: input.content,
-                plain_text: input.plain_text,
-                updated_at: now,
-              }
-            : t
-        ),
-      }));
+      return updateMockNote(input.note_id, (n) => {
+        if (!n.tabs.some((t) => t.id === input.tab_id)) {
+          throw new Error("Sekme bulunamadı");
+        }
+        return {
+          ...n,
+          title: input.note_title ?? n.title,
+          updated_at: now,
+          tabs: n.tabs.map((t) =>
+            t.id === input.tab_id
+              ? {
+                  ...t,
+                  content: input.content,
+                  plain_text: input.plain_text,
+                  updated_at: now,
+                }
+              : t
+          ),
+        };
+      });
     }
     return invoke<NoteRecord>("update_tab_content", { input });
   },
@@ -443,6 +449,21 @@ export const stashApi = {
     return invoke<NoteRecord>("set_note_reminder", { id, reminderAt });
   },
 
+  async getHubTheme(): Promise<string> {
+    if (!isTauriRuntime()) {
+      return localStorage.getItem(MOCK_HUB_THEME_KEY) || "midnight";
+    }
+    return invoke<string>("get_hub_theme");
+  },
+
+  async setHubTheme(color: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      localStorage.setItem(MOCK_HUB_THEME_KEY, color);
+      return color;
+    }
+    return invoke<string>("set_hub_theme", { color });
+  },
+
   async savePastedImage(base64Data: string, mimeType: string): Promise<string> {
     if (!isTauriRuntime()) {
       return base64Data;
@@ -451,6 +472,16 @@ export const stashApi = {
       input: { base64_data: base64Data, mime_type: mimeType },
     });
     return toDisplayAssetUrl(savedPath);
+  },
+
+  async copyDroppedImage(sourcePath: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      return toDisplayAssetUrl(sourcePath);
+    }
+    const copiedPath = await invoke<string>("copy_dropped_image", {
+      sourcePath,
+    });
+    return toDisplayAssetUrl(copiedPath);
   },
 
   async openExternalPath(path: string): Promise<void> {
@@ -500,11 +531,33 @@ export const stashApi = {
       const parsed = JSON.parse(jsonContent) as NoteRecord[];
       const existing = loadMockNotes();
       const map = new Map(existing.map((n) => [n.id, n]));
+      let applied = 0;
       for (const note of parsed) {
-        map.set(note.id, { ...note, window: { ...note.window, is_open: false } });
+        const current = map.get(note.id);
+        if (current) {
+          if (Date.parse(current.updated_at) >= Date.parse(note.updated_at)) {
+            continue;
+          }
+          map.set(note.id, {
+            ...note,
+            window: {
+              ...current.window,
+              is_open:
+                note.is_archived || note.deleted_at
+                  ? false
+                  : current.window.is_open,
+            },
+          });
+        } else {
+          map.set(note.id, {
+            ...note,
+            window: { ...note.window, is_open: false },
+          });
+        }
+        applied++;
       }
       saveMockNotes(Array.from(map.values()));
-      return parsed.length;
+      return applied;
     }
     return invoke<number>("import_notes_json", { jsonContent });
   },
@@ -540,6 +593,11 @@ export const stashApi = {
       return;
     }
     await invoke("open_hub");
+  },
+
+  async startWindowDragging(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await getCurrentWindow().startDragging();
   },
 
   async closeCurrentWindow(): Promise<void> {

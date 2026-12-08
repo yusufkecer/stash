@@ -66,17 +66,37 @@ describe("HubApp — notes library, search, archive, trash, autostart and backup
       expect(screen.getByText("Çöp kutusu boş")).toBeInTheDocument();
     });
 
-    // Go back to Active, trash a note, then Empty Trash
+    // Go back to Active, trash a note, then Empty Trash (requires 2-step confirmation)
     await user.click(screen.getByRole("button", { name: /Notlar \(2\)/ }));
     const trashButtons = await screen.findAllByTitle("Çöp Kutusuna Taşı");
     await user.click(trashButtons[0]);
 
     await user.click(screen.getByRole("button", { name: /Çöp \(1\)/ }));
     await user.click(screen.getByRole("button", { name: "Çöpü Boşalt" }));
+    // First click arms confirmation without deleting yet
+    const confirmEmptyBtn = await screen.findByRole("button", {
+      name: "Emin misin? Onayla",
+    });
+    expect(screen.queryByText("Çöp kutusu boş")).not.toBeInTheDocument();
 
+    // Second click confirms permanent deletion
+    await user.click(confirmEmptyBtn);
     expect(
       await screen.findByText("1 not kalıcı olarak silindi")
     ).toBeInTheDocument();
+  });
+
+  it("allows changing and persisting the Hub main theme", async () => {
+    const user = userEvent.setup();
+    render(<HubApp />);
+    await screen.findByText("Stash'e Hoş Geldin");
+
+    await user.click(screen.getByTitle("Yönetici Ana Teması"));
+    await user.click(screen.getByTitle("Adaçayı"));
+
+    await waitFor(async () => {
+      expect(await stashApi.getHubTheme()).toBe("sage");
+    });
   });
 
   it("toggles Windows Autostart and exports / imports backups", async () => {

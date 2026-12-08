@@ -10,6 +10,7 @@ use crate::models::{utc_now_iso, CreateNoteInput, NoteRecord, NoteTab, NoteWindo
 pub const DEFAULT_NOTE_WIDTH: f64 = 340.0;
 pub const DEFAULT_NOTE_HEIGHT: f64 = 370.0;
 pub const MAX_TABS_PER_NOTE: usize = 3;
+pub const HUB_THEME_SETTING_KEY: &str = "hub_theme";
 
 const PALETTE_CYCLE: &[&str] = &[
     "graphite", "amber", "sage", "sky", "lavender", "rose", "pearl", "midnight",
@@ -134,6 +135,7 @@ impl AppState {
         let offset = ((idx % 8) as f64) * 32.0;
         let color = input
             .color
+            .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| PALETTE_CYCLE[(idx as usize) % PALETTE_CYCLE.len()].to_string());
 
         let now = utc_now_iso();

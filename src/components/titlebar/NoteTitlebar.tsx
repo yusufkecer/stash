@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 
+import { stashApi } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
 
 interface NoteTitlebarProps {
@@ -62,9 +63,14 @@ export function NoteTitlebar({
 
   return (
     <header
-      data-tauri-drag-region
+      onMouseDown={(e) => {
+        if (e.button !== 0 || e.detail !== 1) return;
+        if ((e.target as HTMLElement).closest("button")) return;
+        void stashApi.startWindowDragging();
+      }}
       onDoubleClick={(e) => {
         if ((e.target as HTMLElement).closest("button")) return;
+        e.preventDefault();
         onToggleCollapse();
       }}
       className="relative flex h-10 shrink-0 items-center justify-between px-2.5 select-none transition-colors duration-150"
@@ -79,10 +85,7 @@ export function NoteTitlebar({
       }}
     >
       {/* Left section: accent dot + quick actions */}
-      <div
-        data-tauri-drag-region
-        className="flex min-w-0 flex-1 items-center gap-1"
-      >
+      <div className="flex min-w-0 flex-1 items-center gap-1">
         <span
           className="mx-1 h-2 w-2 shrink-0 rounded-full"
           style={{ backgroundColor: theme.accent }}
@@ -100,7 +103,6 @@ export function NoteTitlebar({
         {/* Collapsed note title preview */}
         {isCollapsed && (
           <span
-            data-tauri-drag-region
             className="truncate pl-1 text-xs font-medium"
             style={{ color: theme.text }}
           >

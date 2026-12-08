@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use chrono::Utc;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
@@ -9,8 +11,36 @@ use crate::models::{
     normalize_iso, utc_now_iso, CreateNoteInput, DockSide, NoteRecord, NoteTab, SaveImageInput,
     UpdateStyleInput, UpdateTabContentInput,
 };
-use crate::state::{AppState, MAX_TABS_PER_NOTE};
+use crate::state::{AppState, HUB_THEME_SETTING_KEY, MAX_TABS_PER_NOTE};
 use crate::windows;
+
+fn validate_external_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:")
+    {
+        Ok(trimmed.to_string())
+    } else {
+        Err("Yalnızca http, https ve mailto bağlantıları açılabilir".to_string())
+    }
+}
+
+fn validate_local_path(path: &str) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Dosya yolu boş".to_string());
+    }
+    if attachments::is_network_or_unc_path(trimmed) {
+        return Err("Güvenlik nedeniyle ağ (UNC) yolları açılamaz".to_string());
+    }
+    let p = Path::new(trimmed);
+    if !p.exists() {
+        return Err("Dosya veya klasör bulunamadı".to_string());
+    }
+    Ok(trimmed.to_string())
+}
 
 #[tauri::command]
 pub fn get_note(state: State<'_, AppState>, id: String) -> Result<NoteRecord, String> {
@@ -70,28 +100,20 @@ pub fn update_tab_content(
     state: State<'_, AppState>,
     input: UpdateTabContentInput,
 ) -> Result<NoteRecord, String> {
-    let mut record = state
+    let now = utc_now_iso();
+    state.db.update_tab_content(
+        &input.note_id,
+        &input.tab_id,
+        input.note_title.as_deref(),
+        &input.content,
+        &input.plain_text,
+        &now,
+    )?;
+
+    let record = state
         .db
         .get_note(&input.note_id)?
         .ok_or_else(|| "Not bulunamadı".to_string())?;
-
-    let now = utc_now_iso();
-    if let Some(title) = input.note_title {
-        record.title = title;
-    }
-
-    if let Some(tab) = record.tabs.iter_mut().find(|t| t.id == input.tab_id) {
-        tab.content = input.content;
-        tab.plain_text = input.plain_text;
-        tab.updated_at = now.clone();
-    } else if let Some(first) = record.tabs.first_mut() {
-        first.content = input.content;
-        first.plain_text = input.plain_text;
-        first.updated_at = now.clone();
-    }
-
-    record.updated_at = now;
-    state.db.upsert_note(&record)?;
 
     if let Some(win) = app.get_webview_window(&windows::note_window_label(&record.id)) {
         let title = if record.title.trim().is_empty() {
@@ -119,7 +141,9 @@ pub fn add_note_tab(
         .ok_or_else(|| "Not bulunamadı".to_string())?;
 
     if record.tabs.len() >= MAX_TABS_PER_NOTE {
-        return Err(format!("Bir notta en fazla {MAX_TABS_PER_NOTE} sekme olabilir"));
+        return Err(format!(
+            "Bir notta en fazla {MAX_TABS_PER_NOTE} sekme olabilir"
+        ));
     }
 
     let now = utc_now_iso();
@@ -168,6 +192,8 @@ pub fn rename_note_tab(
     if let Some(tab) = record.tabs.iter_mut().find(|t| t.id == tab_id) {
         tab.title = trimmed.to_string();
         tab.updated_at = now.clone();
+    } else {
+        return Err("Sekme bulunamadı".to_string());
     }
     record.updated_at = now;
 
@@ -260,6 +286,25 @@ pub fn update_note_style(
     }
     windows::emit_note_updated(&app, &record);
     Ok(record)
+}
+
+#[tauri::command]
+pub fn get_hub_theme(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state
+        .db
+        .get_setting(HUB_THEME_SETTING_KEY)?
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "midnight".to_string()))
+}
+
+#[tauri::command]
+pub fn set_hub_theme(state: State<'_, AppState>, color: String) -> Result<String, String> {
+    let trimmed = color.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Geçersiz tema".to_string());
+    }
+    state.db.set_setting(HUB_THEME_SETTING_KEY, &trimmed)?;
+    Ok(trimmed)
 }
 
 #[tauri::command]
@@ -357,15 +402,16 @@ pub fn set_note_reminder(
     id: String,
     reminder_at: Option<String>,
 ) -> Result<NoteRecord, String> {
-    let mut record = state
+    let normalized = reminder_at.map(|iso| normalize_iso(&iso));
+    let now = utc_now_iso();
+    state
+        .db
+        .set_note_reminder(&id, normalized.as_deref(), &now)?;
+
+    let record = state
         .db
         .get_note(&id)?
         .ok_or_else(|| "Not bulunamadı".to_string())?;
-
-    record.reminder_at = reminder_at.map(|iso| normalize_iso(&iso));
-    record.reminder_notified = false;
-    record.updated_at = utc_now_iso();
-    state.db.upsert_note(&record)?;
 
     windows::emit_note_updated(&app, &record);
     Ok(record)
@@ -380,16 +426,26 @@ pub fn save_pasted_image(
 }
 
 #[tauri::command]
+pub fn copy_dropped_image(
+    state: State<'_, AppState>,
+    source_path: String,
+) -> Result<String, String> {
+    attachments::copy_dropped_image(&state.attachments_dir, &source_path)
+}
+
+#[tauri::command]
 pub fn open_external_path(app: AppHandle, path: String) -> Result<(), String> {
+    let validated = validate_local_path(&path)?;
     app.opener()
-        .open_path(path, None::<&str>)
+        .open_path(validated, None::<&str>)
         .map_err(|e| format!("Dosya açılamadı: {e}"))
 }
 
 #[tauri::command]
 pub fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let validated = validate_external_url(&url)?;
     app.opener()
-        .open_url(url, None::<&str>)
+        .open_url(validated, None::<&str>)
         .map_err(|e| format!("Bağlantı açılamadı: {e}"))
 }
 
@@ -455,11 +511,10 @@ pub fn import_notes_json(
     state: State<'_, AppState>,
     json_content: String,
 ) -> Result<usize, String> {
-    let imported: Vec<NoteRecord> = serde_json::from_str(&json_content)
+    let mut imported: Vec<NoteRecord> = serde_json::from_str(&json_content)
         .map_err(|e| format!("Geçersiz JSON yedek dosyası: {e}"))?;
 
-    let mut count = 0usize;
-    for mut note in imported {
+    for note in &mut imported {
         if note.id.trim().is_empty() {
             note.id = Uuid::new_v4().to_string();
         }
@@ -477,11 +532,19 @@ pub fn import_notes_json(
                 updated_at: now,
             });
         }
-        note.window.is_open = false;
-        state.db.upsert_note(&note)?;
-        count += 1;
     }
 
+    let applied = state.db.import_notes_safe(imported)?;
+    let count = applied.len();
+
+    for note in &applied {
+        if note.is_archived || note.deleted_at.is_some() {
+            if let Some(win) = app.get_webview_window(&windows::note_window_label(&note.id)) {
+                let _ = win.close();
+            }
+        }
+        windows::emit_note_updated(&app, note);
+    }
     windows::emit_notes_changed(&app);
     Ok(count)
 }
@@ -521,4 +584,34 @@ pub fn hide_all_notes(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn open_hub(app: AppHandle) -> Result<(), String> {
     windows::open_hub_window(&app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_url_validation_allows_only_safe_schemes() {
+        assert!(validate_external_url("https://example.com").is_ok());
+        assert!(validate_external_url("http://localhost:1420").is_ok());
+        assert!(validate_external_url("mailto:test@example.com").is_ok());
+
+        assert!(validate_external_url("file:///C:/Windows/System32/cmd.exe").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("ms-msdt:/id").is_err());
+        assert!(validate_external_url("").is_err());
+    }
+
+    #[test]
+    fn local_path_validation_rejects_unc_and_missing_files() {
+        assert!(validate_local_path("\\\\evil\\share\\payload.exe").is_err());
+        assert!(validate_local_path("//evil/share/payload.exe").is_err());
+        assert!(validate_local_path("").is_err());
+        assert!(validate_local_path("C:\\nonexistent\\path\\file.txt").is_err());
+
+        let temp_file = std::env::temp_dir().join(format!("stash-path-test-{}.txt", Uuid::new_v4()));
+        std::fs::write(&temp_file, b"ok").unwrap();
+        assert!(validate_local_path(&temp_file.to_string_lossy()).is_ok());
+        let _ = std::fs::remove_file(&temp_file);
+    }
 }

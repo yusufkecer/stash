@@ -72,7 +72,7 @@ export function AppearancePopover({
   return (
     <div
       ref={ref}
-      className="absolute right-2.5 top-10 z-50 w-56 rounded-xl p-3 shadow-xl select-none"
+      className="stash-scroll absolute right-2.5 top-10 z-50 max-h-[calc(100%-3rem)] w-56 overflow-y-auto rounded-xl p-3 shadow-xl select-none"
       style={{
         backgroundColor: theme.popoverBg,
         border: `1px solid ${theme.border}`,

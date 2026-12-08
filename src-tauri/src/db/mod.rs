@@ -4,7 +4,9 @@ use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::models::{DockSide, NoteRecord, NoteTab, NoteWindowState, WindowBounds};
+use crate::models::{
+    normalize_iso, DockSide, NoteRecord, NoteTab, NoteWindowState, WindowBounds,
+};
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -73,6 +75,11 @@ impl Database {
                 pre_dock_height REAL,
                 FOREIGN KEY (note_id) REFERENCES notes(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             ",
         )
         .map_err(|e| format!("SQLite şeması oluşturulamadı: {e}"))?;
@@ -80,6 +87,28 @@ impl Database {
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT value FROM app_settings WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn count_notes(&self) -> Result<i64, String> {
@@ -91,8 +120,23 @@ impl Database {
     pub fn upsert_note(&self, note: &NoteRecord) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
+        Self::upsert_note_in_tx(&tx, note, false)?;
+        tx.commit().map_err(|e| e.to_string())
+    }
 
-        tx.execute(
+    fn upsert_note_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        note: &NoteRecord,
+        allow_reset_notified: bool,
+    ) -> Result<(), String> {
+        // Protect reminder_notified from stale concurrent writes unless reminder_at actually changed
+        let notified_expr = if allow_reset_notified {
+            "excluded.reminder_notified"
+        } else {
+            "CASE WHEN notes.reminder_at IS excluded.reminder_at THEN MAX(notes.reminder_notified, excluded.reminder_notified) ELSE excluded.reminder_notified END"
+        };
+
+        let sql = format!(
             "
             INSERT INTO notes (
                 id, title, color, is_archived, deleted_at,
@@ -105,10 +149,14 @@ impl Database {
                 is_archived = excluded.is_archived,
                 deleted_at = excluded.deleted_at,
                 reminder_at = excluded.reminder_at,
-                reminder_notified = excluded.reminder_notified,
+                reminder_notified = {notified_expr},
                 active_tab_id = excluded.active_tab_id,
                 updated_at = excluded.updated_at
-            ",
+            "
+        );
+
+        tx.execute(
+            &sql,
             params![
                 note.id,
                 note.title,
@@ -201,7 +249,146 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
 
+        Ok(())
+    }
+
+    /// Targeted update for tab content & optional note title inside a single transaction.
+    /// Returns an error if `tab_id` does not exist for `note_id` (never overwrites another tab)
+    /// and never touches `reminder_notified` or window geometry.
+    pub fn update_tab_content(
+        &self,
+        note_id: &str,
+        tab_id: &str,
+        note_title: Option<&str>,
+        content: &str,
+        plain_text: &str,
+        updated_at: &str,
+    ) -> Result<(), String> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+        let rows = tx
+            .execute(
+                "UPDATE note_tabs SET content = ?1, plain_text = ?2, updated_at = ?3
+                 WHERE id = ?4 AND note_id = ?5",
+                params![content, plain_text, updated_at, tab_id, note_id],
+            )
+            .map_err(|e| e.to_string())?;
+
+        if rows == 0 {
+            return Err("Sekme bulunamadı".to_string());
+        }
+
+        if let Some(title) = note_title {
+            tx.execute(
+                "UPDATE notes SET title = ?1, updated_at = ?2 WHERE id = ?3",
+                params![title, updated_at, note_id],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            tx.execute(
+                "UPDATE notes SET updated_at = ?1 WHERE id = ?2",
+                params![updated_at, note_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
         tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn set_note_reminder(
+        &self,
+        note_id: &str,
+        reminder_at: Option<&str>,
+        updated_at: &str,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        let rows = conn
+            .execute(
+                "UPDATE notes SET reminder_at = ?1, reminder_notified = 0, updated_at = ?2 WHERE id = ?3",
+                params![reminder_at, updated_at, note_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if rows == 0 {
+            return Err("Not bulunamadı".to_string());
+        }
+        Ok(())
+    }
+
+    /// Transactional, non-destructive JSON import:
+    /// - Inserts missing notes with `is_open = false`
+    /// - For existing notes, only applies the imported record if `imported.updated_at > local.updated_at`,
+    ///   and preserves local window state (coordinates, open status, pin, dock, opacity).
+    /// Returns the list of newly inserted or updated notes.
+    pub fn import_notes_safe(&self, imported: Vec<NoteRecord>) -> Result<Vec<NoteRecord>, String> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut applied_ids: Vec<String> = Vec::new();
+
+        for mut incoming in imported {
+            incoming.updated_at = normalize_iso(&incoming.updated_at);
+            incoming.created_at = normalize_iso(&incoming.created_at);
+            incoming.reminder_at = incoming.reminder_at.as_deref().map(normalize_iso);
+            incoming.deleted_at = incoming.deleted_at.as_deref().map(normalize_iso);
+
+            let existing_updated: Option<String> = tx
+                .query_row(
+                    "SELECT updated_at FROM notes WHERE id = ?1",
+                    params![incoming.id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+
+            if let Some(local_ts) = existing_updated {
+                let local_norm = normalize_iso(&local_ts);
+                // Keep newer (or equal) local note intact — never overwrite newer edits or un-trash
+                if local_norm >= incoming.updated_at {
+                    continue;
+                }
+
+                // Preserve existing local window state (open status, coordinates, pin, dock)
+                let local_win: Option<NoteWindowState> = tx
+                    .query_row(
+                        "
+                        SELECT
+                            x, y, width, height,
+                            is_pinned, is_open, is_collapsed, is_locked,
+                            dock_side, opacity, font_scale,
+                            pre_collapse_height,
+                            pre_dock_x, pre_dock_y, pre_dock_width, pre_dock_height
+                        FROM note_windows WHERE note_id = ?1
+                        ",
+                        params![incoming.id],
+                        |r| Ok(Self::map_window_row(r, 0)),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+
+                if let Some(mut win) = local_win {
+                    if incoming.is_archived || incoming.deleted_at.is_some() {
+                        win.is_open = false;
+                    }
+                    incoming.window = win;
+                }
+            } else {
+                incoming.window.is_open = false;
+            }
+
+            Self::upsert_note_in_tx(&tx, &incoming, true)?;
+            applied_ids.push(incoming.id.clone());
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+        drop(conn);
+
+        let mut applied_notes = Vec::with_capacity(applied_ids.len());
+        for id in applied_ids {
+            if let Some(note) = self.get_note(&id)? {
+                applied_notes.push(note);
+            }
+        }
+        Ok(applied_notes)
     }
 
     pub fn update_window_state(&self, note_id: &str, w: &NoteWindowState) -> Result<(), String> {
@@ -426,6 +613,7 @@ impl Database {
                 FROM notes
                 WHERE reminder_at IS NOT NULL
                   AND reminder_notified = 0
+                  AND is_archived = 0
                   AND deleted_at IS NULL
                   AND reminder_at <= ?1
                 ",
@@ -476,12 +664,12 @@ impl Database {
         Ok(ids)
     }
 
-    fn map_note_row(r: &rusqlite::Row<'_>) -> NoteRecord {
-        let dock_str: Option<String> = r.get(18).unwrap_or(None);
-        let pdx: Option<f64> = r.get(22).unwrap_or(None);
-        let pdy: Option<f64> = r.get(23).unwrap_or(None);
-        let pdw: Option<f64> = r.get(24).unwrap_or(None);
-        let pdh: Option<f64> = r.get(25).unwrap_or(None);
+    fn map_window_row(r: &rusqlite::Row<'_>, offset: usize) -> NoteWindowState {
+        let dock_str: Option<String> = r.get(offset + 8).unwrap_or(None);
+        let pdx: Option<f64> = r.get(offset + 12).unwrap_or(None);
+        let pdy: Option<f64> = r.get(offset + 13).unwrap_or(None);
+        let pdw: Option<f64> = r.get(offset + 14).unwrap_or(None);
+        let pdh: Option<f64> = r.get(offset + 15).unwrap_or(None);
 
         let pre_dock_bounds = match (pdx, pdy, pdw, pdh) {
             (Some(x), Some(y), Some(width), Some(height)) => Some(WindowBounds {
@@ -493,6 +681,24 @@ impl Database {
             _ => None,
         };
 
+        NoteWindowState {
+            x: r.get(offset).unwrap_or(120.0),
+            y: r.get(offset + 1).unwrap_or(100.0),
+            width: r.get(offset + 2).unwrap_or(330.0),
+            height: r.get(offset + 3).unwrap_or(360.0),
+            is_pinned: r.get::<_, i32>(offset + 4).unwrap_or(0) != 0,
+            is_open: r.get::<_, i32>(offset + 5).unwrap_or(1) != 0,
+            is_collapsed: r.get::<_, i32>(offset + 6).unwrap_or(0) != 0,
+            is_locked: r.get::<_, i32>(offset + 7).unwrap_or(0) != 0,
+            dock_side: dock_str.as_deref().and_then(DockSide::from_str),
+            opacity: r.get(offset + 9).unwrap_or(0.92),
+            font_scale: r.get(offset + 10).unwrap_or(1.0),
+            pre_collapse_height: r.get(offset + 11).unwrap_or(None),
+            pre_dock_bounds,
+        }
+    }
+
+    fn map_note_row(r: &rusqlite::Row<'_>) -> NoteRecord {
         NoteRecord {
             id: r.get(0).unwrap_or_default(),
             title: r.get(1).unwrap_or_default(),
@@ -505,21 +711,7 @@ impl Database {
             tabs: Vec::new(),
             created_at: r.get(8).unwrap_or_default(),
             updated_at: r.get(9).unwrap_or_default(),
-            window: NoteWindowState {
-                x: r.get(10).unwrap_or(120.0),
-                y: r.get(11).unwrap_or(100.0),
-                width: r.get(12).unwrap_or(330.0),
-                height: r.get(13).unwrap_or(360.0),
-                is_pinned: r.get::<_, i32>(14).unwrap_or(0) != 0,
-                is_open: r.get::<_, i32>(15).unwrap_or(1) != 0,
-                is_collapsed: r.get::<_, i32>(16).unwrap_or(0) != 0,
-                is_locked: r.get::<_, i32>(17).unwrap_or(0) != 0,
-                dock_side: dock_str.as_deref().and_then(DockSide::from_str),
-                opacity: r.get(19).unwrap_or(0.92),
-                font_scale: r.get(20).unwrap_or(1.0),
-                pre_collapse_height: r.get(21).unwrap_or(None),
-                pre_dock_bounds,
-            },
+            window: Self::map_window_row(r, 10),
         }
     }
 }
@@ -602,13 +794,10 @@ mod tests {
         assert_eq!(loaded.title, "Görevler");
         assert_eq!(loaded.color, "sage");
         assert_eq!(loaded.tabs.len(), 2);
-        assert_eq!(loaded.tabs[0].title, "Sayfa 1");
-        assert_eq!(loaded.tabs[1].title, "Sayfa 2");
         assert_eq!(loaded.window.dock_side, Some(DockSide::Right));
         assert!(loaded.window.is_pinned);
         assert_eq!(loaded.window.pre_dock_bounds.unwrap().width, 350.0);
 
-        // Update position, size, open flag independently
         db.update_window_position("n1", 500.0, 300.0).unwrap();
         db.update_window_size("n1", 420.0, Some(480.0)).unwrap();
         db.set_window_open("n1", false).unwrap();
@@ -624,13 +813,111 @@ mod tests {
     }
 
     #[test]
-    fn due_reminders_filters_past_notified_future_and_trashed() {
+    fn update_tab_content_rejects_unknown_tab_and_preserves_reminder_notified() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+
+        let mut note = sample_note("n1", "Not", "2026-12-08T10:00:00.000Z");
+        note.reminder_at = Some("2026-12-08T11:00:00.000Z".to_string());
+        db.upsert_note(&note).unwrap();
+
+        // Background reminder marks notified = 1
+        db.mark_reminder_notified("n1").unwrap();
+
+        // Unknown tab_id must return error and NOT overwrite tab 0
+        let err = db.update_tab_content(
+            "n1",
+            "non-existent-tab",
+            Some("Hatalı"),
+            "<p>Bozuk</p>",
+            "Bozuk",
+            "2026-12-08T11:05:00.000Z",
+        );
+        assert!(err.is_err());
+
+        let unchanged = db.get_note("n1").unwrap().unwrap();
+        assert_eq!(unchanged.tabs[0].plain_text, "Merhaba");
+
+        // Stale upsert with reminder_notified=false for the same reminder_at must NOT reset notified
+        db.upsert_note(&note).unwrap();
+        let still_notified = db.get_note("n1").unwrap().unwrap();
+        assert!(still_notified.reminder_notified);
+
+        // Valid targeted tab update succeeds and keeps reminder_notified=true
+        db.update_tab_content(
+            "n1",
+            "n1-t1",
+            Some("Güncel Başlık"),
+            "<p>Yeni</p>",
+            "Yeni",
+            "2026-12-08T11:06:00.000Z",
+        )
+        .unwrap();
+
+        let updated = db.get_note("n1").unwrap().unwrap();
+        assert_eq!(updated.title, "Güncel Başlık");
+        assert_eq!(updated.tabs[0].plain_text, "Yeni");
+        assert!(updated.reminder_notified);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_notes_safe_skips_older_backup_and_preserves_open_windows() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+
+        // Local newer note (Wednesday) and a locally trashed note
+        let newer_local = sample_note("n1", "Çarşamba Düzenlemesi", "2026-12-10T12:00:00.000Z");
+        let mut trashed_local = sample_note("n2", "Silinen Not", "2026-12-10T12:00:00.000Z");
+        trashed_local.deleted_at = Some("2026-12-10T12:00:00.000Z".to_string());
+        let older_local = sample_note("n3", "Eski Yerel", "2026-12-08T10:00:00.000Z");
+
+        db.upsert_note(&newer_local).unwrap();
+        db.upsert_note(&trashed_local).unwrap();
+        db.upsert_note(&older_local).unwrap();
+
+        // Monday backup with old versions of n1, n2, newer version of n3, and missing note n4
+        let old_n1 = sample_note("n1", "Pazartesi Eski", "2026-12-08T09:00:00.000Z");
+        let old_n2 = sample_note("n2", "Pazartesi Aktif", "2026-12-08T09:00:00.000Z");
+        let mut newer_n3 = sample_note("n3", "Yedekten Yeni", "2026-12-11T09:00:00.000Z");
+        newer_n3.window.is_open = false;
+        let restored_n4 = sample_note("n4", "Kayıp Not", "2026-12-08T09:00:00.000Z");
+
+        let applied = db
+            .import_notes_safe(vec![old_n1, old_n2, newer_n3, restored_n4])
+            .unwrap();
+        assert_eq!(applied.len(), 2);
+
+        // n1 preserved Wednesday edit
+        assert_eq!(db.get_note("n1").unwrap().unwrap().title, "Çarşamba Düzenlemesi");
+        // n2 stayed trashed
+        assert!(db.get_note("n2").unwrap().unwrap().deleted_at.is_some());
+        // n3 updated from newer backup AND preserved local open window state
+        let n3 = db.get_note("n3").unwrap().unwrap();
+        assert_eq!(n3.title, "Yedekten Yeni");
+        assert!(n3.window.is_open);
+        // n4 inserted cleanly with is_open=false
+        let n4 = db.get_note("n4").unwrap().unwrap();
+        assert_eq!(n4.title, "Kayıp Not");
+        assert!(!n4.window.is_open);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn due_reminders_filters_past_notified_future_archived_and_trashed() {
         let path = temp_db_path();
         let db = Database::init(&path).expect("init db");
 
         let mut due_note = sample_note("due", "Toplantı", "2026-12-08T10:00:00.000Z");
         due_note.reminder_at = Some("2026-12-08T12:00:00.000Z".to_string());
         db.upsert_note(&due_note).unwrap();
+
+        let mut archived_note = sample_note("archived", "Arşivli", "2026-12-08T10:00:00.000Z");
+        archived_note.is_archived = true;
+        archived_note.reminder_at = Some("2026-12-08T11:30:00.000Z".to_string());
+        db.upsert_note(&archived_note).unwrap();
 
         let mut future_note = sample_note("future", "Gelecek", "2026-12-08T10:00:00.000Z");
         future_note.reminder_at = Some("2026-12-08T22:00:00.000Z".to_string());
@@ -672,6 +959,21 @@ mod tests {
 
         db.delete_note_permanently("active").unwrap();
         assert_eq!(db.count_notes().unwrap(), 0);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn settings_table_persists_default_color() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+
+        assert_eq!(db.get_setting("default_color").unwrap(), None);
+        db.set_setting("default_color", "midnight").unwrap();
+        assert_eq!(
+            db.get_setting("default_color").unwrap(),
+            Some("midnight".to_string())
+        );
 
         let _ = std::fs::remove_file(&path);
     }

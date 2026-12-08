@@ -3,12 +3,14 @@ import {
   Archive,
   ArchiveRestore,
   Bell,
+  Check,
   Download,
   Eye,
   EyeOff,
   Layers,
   Lock,
   Minus,
+  Palette,
   PanelLeft,
   Pin,
   Plus,
@@ -22,8 +24,8 @@ import {
 } from "lucide-react";
 
 import { stashApi } from "@/lib/tauri";
-import { getTheme } from "@/lib/themes";
-import type { NoteRecord } from "@/lib/types";
+import { getTheme, THEME_LIST } from "@/lib/themes";
+import type { NoteRecord, ThemeId } from "@/lib/types";
 
 type HubSection = "active" | "archive" | "trash";
 
@@ -61,16 +63,33 @@ export function HubApp() {
   const [notes, setNotes] = useState<NoteRecord[]>([]);
   const [query, setQuery] = useState("");
   const [section, setSection] = useState<HubSection>("active");
+  const [hubColor, setHubColor] = useState<string>("midnight");
+  const [isThemePickerOpen, setIsThemePickerOpen] = useState(false);
   const [autostart, setAutostart] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+
   const searchRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const themePickerRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
+
+  const hubTheme = getTheme(hubColor);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  const armConfirmReset = useCallback(() => {
+    if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+    confirmTimerRef.current = window.setTimeout(() => {
+      setConfirmDeleteId(null);
+      setConfirmEmptyTrash(false);
+    }, 3500);
   }, []);
 
   const refreshNotes = useCallback(async () => {
@@ -88,6 +107,10 @@ export function HubApp() {
       .getAutostartEnabled()
       .then(setAutostart)
       .catch(() => {});
+    stashApi
+      .getHubTheme()
+      .then(setHubColor)
+      .catch(() => {});
 
     let unlisten: (() => void) | undefined;
     stashApi
@@ -101,8 +124,31 @@ export function HubApp() {
     return () => {
       unlisten?.();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
     };
   }, [refreshNotes]);
+
+  // Close theme picker on outside click / Escape
+  useEffect(() => {
+    if (!isThemePickerOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        themePickerRef.current &&
+        !themePickerRef.current.contains(e.target as Node)
+      ) {
+        setIsThemePickerOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsThemePickerOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isThemePickerOpen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -134,7 +180,9 @@ export function HubApp() {
     const q = query.trim().toLowerCase();
     return notes.filter((n) => {
       if (section === "active" && (n.is_archived || n.deleted_at)) return false;
-      if (section === "archive" && (!n.is_archived || n.deleted_at)) return false;
+      if (section === "archive" && (!n.is_archived || n.deleted_at)) {
+        return false;
+      }
       if (section === "trash" && !n.deleted_at) return false;
 
       if (!q) return true;
@@ -146,6 +194,16 @@ export function HubApp() {
       );
     });
   }, [notes, query, section]);
+
+  const handleSelectHubTheme = async (color: ThemeId) => {
+    setHubColor(color);
+    setIsThemePickerOpen(false);
+    try {
+      await stashApi.setHubTheme(color);
+    } catch {
+      // ignore
+    }
+  };
 
   const handleToggleAutostart = async () => {
     try {
@@ -178,51 +236,183 @@ export function HubApp() {
       const text = await file.text();
       const count = await stashApi.importNotesJson(text);
       await refreshNotes();
-      showToast(`${count} not başarıyla içe aktarıldı`);
+      showToast(
+        count > 0
+          ? `${count} not başarıyla içe aktarıldı`
+          : "Güncellenecek daha yeni not bulunamadı"
+      );
     } catch {
       showToast("Geçersiz JSON yedek dosyası");
     }
   };
 
+  const handleEmptyTrashClick = () => {
+    if (!confirmEmptyTrash) {
+      setConfirmEmptyTrash(true);
+      setConfirmDeleteId(null);
+      armConfirmReset();
+      return;
+    }
+    setConfirmEmptyTrash(false);
+    void stashApi.emptyTrash().then((n) => {
+      void refreshNotes();
+      showToast(`${n} not kalıcı olarak silindi`);
+    });
+  };
+
+  const handlePermanentDeleteClick = (id: string) => {
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      setConfirmEmptyTrash(false);
+      armConfirmReset();
+      return;
+    }
+    setConfirmDeleteId(null);
+    void stashApi.deletePermanently(id).then(() => {
+      void refreshNotes();
+      showToast("Not kalıcı olarak silindi");
+    });
+  };
+
+  const cardBg = hubTheme.isDark
+    ? "rgba(255, 255, 255, 0.038)"
+    : "rgba(255, 255, 255, 0.62)";
+  const controlBg = hubTheme.isDark
+    ? "rgba(255, 255, 255, 0.05)"
+    : "rgba(0, 0, 0, 0.045)";
+  const footerBg = hubTheme.isDark
+    ? "rgba(0, 0, 0, 0.24)"
+    : `rgba(${hubTheme.headerRgb}, 0.55)`;
+
   return (
     <div
-      className="relative flex h-full w-full flex-col overflow-hidden rounded-xl text-[#ECEFF4]"
+      className="relative flex h-full w-full flex-col overflow-hidden rounded-xl transition-colors duration-150"
       style={{
-        backgroundColor: "rgba(20, 22, 28, 0.95)",
-        border: "1px solid rgba(255, 255, 255, 0.09)",
-        boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.06)",
+        backgroundColor: `rgba(${hubTheme.surfaceRgb}, 0.96)`,
+        color: hubTheme.text,
+        border: `1px solid ${hubTheme.border}`,
+        boxShadow: hubTheme.isDark
+          ? "inset 0 1px 0 rgba(255, 255, 255, 0.06)"
+          : "inset 0 1px 0 rgba(255, 255, 255, 0.78)",
       }}
     >
       {/* Frameless Top Header */}
       <header
-        data-tauri-drag-region
-        className="flex h-12 shrink-0 items-center justify-between border-b px-4 select-none"
-        style={{ borderColor: "rgba(255, 255, 255, 0.07)" }}
+        onMouseDown={(e) => {
+          if (e.button !== 0 || e.detail !== 1) return;
+          if ((e.target as HTMLElement).closest("button")) return;
+          void stashApi.startWindowDragging();
+        }}
+        className="relative flex h-12 shrink-0 items-center justify-between border-b px-4 select-none"
+        style={{
+          borderColor: hubTheme.border,
+          backgroundColor: `rgba(${hubTheme.headerRgb}, 0.45)`,
+        }}
       >
-        <div data-tauri-drag-region className="flex items-center gap-2.5">
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-[#F0B44C]/15 text-[#F0B44C]">
+        <div className="flex items-center gap-2.5">
+          <div
+            className="flex h-6 w-6 items-center justify-center rounded-md"
+            style={{
+              backgroundColor: hubTheme.activeBg,
+              color: hubTheme.accent,
+            }}
+          >
             <StickyNote size={14} />
           </div>
+          <span className="text-sm font-semibold tracking-tight">Stash</span>
           <span
-            data-tauri-drag-region
-            className="text-sm font-semibold tracking-tight"
-          >
-            Stash
-          </span>
-          <span
-            data-tauri-drag-region
-            className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[11px] font-medium text-[#8E95A9]"
+            className="rounded-md px-1.5 py-0.5 text-[11px] font-medium"
+            style={{
+              backgroundColor: controlBg,
+              color: hubTheme.muted,
+            }}
           >
             {counts.active} aktif
           </span>
         </div>
 
         <div className="flex items-center gap-1">
+          {/* Hub Main Theme Picker */}
+          <div ref={themePickerRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setIsThemePickerOpen((o) => !o)}
+              title="Yönetici Ana Teması"
+              className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors"
+              style={{
+                color: isThemePickerOpen ? hubTheme.accent : hubTheme.muted,
+                backgroundColor: isThemePickerOpen
+                  ? hubTheme.activeBg
+                  : "transparent",
+              }}
+            >
+              <span
+                className="h-2.5 w-2.5 rounded-full"
+                style={{ backgroundColor: hubTheme.accent }}
+              />
+              <Palette size={13} />
+            </button>
+
+            {isThemePickerOpen && (
+              <div
+                className="absolute right-0 top-9 z-50 w-52 rounded-xl p-3 shadow-xl select-none"
+                style={{
+                  backgroundColor: hubTheme.popoverBg,
+                  border: `1px solid ${hubTheme.border}`,
+                  color: hubTheme.text,
+                  boxShadow: hubTheme.isDark
+                    ? "0 14px 32px rgba(0,0,0,0.48)"
+                    : "0 12px 28px rgba(15,23,42,0.14)",
+                }}
+              >
+                <div
+                  className="mb-2 text-[11px] font-medium uppercase tracking-wide"
+                  style={{ color: hubTheme.muted }}
+                >
+                  Yönetici Teması
+                </div>
+                <div className="grid grid-cols-4 gap-2">
+                  {THEME_LIST.map((item) => {
+                    const active = item.id === hubTheme.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={item.label}
+                        onClick={() => void handleSelectHubTheme(item.id)}
+                        className="flex h-7 w-full cursor-pointer items-center justify-center rounded-lg transition-transform duration-100 hover:scale-105"
+                        style={{
+                          backgroundColor: item.swatch,
+                          border: active
+                            ? `2px solid ${hubTheme.accent}`
+                            : `1px solid ${
+                                item.isDark
+                                  ? "rgba(255,255,255,0.16)"
+                                  : "rgba(0,0,0,0.08)"
+                              }`,
+                        }}
+                      >
+                        {active && (
+                          <Check
+                            size={12}
+                            strokeWidth={2.6}
+                            color={item.isDark ? "#FFFFFF" : "#1C1917"}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => void stashApi.minimizeCurrentWindow()}
             title="Küçült"
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[#8E95A9] transition-colors hover:bg-white/[0.07] hover:text-white"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors"
+            style={{ color: hubTheme.muted }}
           >
             <Minus size={14} />
           </button>
@@ -230,7 +420,8 @@ export function HubApp() {
             type="button"
             onClick={() => void stashApi.closeCurrentWindow()}
             title="Kapat"
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[#8E95A9] transition-colors hover:bg-red-500/20 hover:text-red-400"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-red-500/20 hover:text-red-500"
+            style={{ color: hubTheme.muted }}
           >
             <X size={14} />
           </button>
@@ -240,12 +431,13 @@ export function HubApp() {
       {/* Toolbar: Search, Sections, Window Actions, New Note */}
       <div
         className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3"
-        style={{ borderColor: "rgba(255, 255, 255, 0.06)" }}
+        style={{ borderColor: hubTheme.border }}
       >
         <div className="relative min-w-[200px] max-w-xs flex-1">
           <Search
             size={14}
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#7A8296]"
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
+            style={{ color: hubTheme.muted }}
           />
           <input
             ref={searchRef}
@@ -253,16 +445,23 @@ export function HubApp() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Tüm not ve sekmelerde ara... (Ctrl+F)"
-            className="h-8 w-full rounded-lg bg-white/[0.05] pl-8 pr-3 text-xs text-white outline-none transition-colors placeholder:text-[#6E768A] focus:bg-white/[0.08]"
-            style={{ border: "1px solid rgba(255, 255, 255, 0.08)" }}
+            className="h-8 w-full rounded-lg pl-8 pr-3 text-xs outline-none transition-colors placeholder:opacity-60"
+            style={{
+              backgroundColor: controlBg,
+              color: hubTheme.text,
+              border: `1px solid ${hubTheme.border}`,
+            }}
           />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Section Switcher */}
           <div
-            className="flex items-center rounded-lg bg-white/[0.04] p-0.5 text-xs"
-            style={{ border: "1px solid rgba(255, 255, 255, 0.06)" }}
+            className="flex items-center rounded-lg p-0.5 text-xs"
+            style={{
+              backgroundColor: controlBg,
+              border: `1px solid ${hubTheme.border}`,
+            }}
           >
             {(
               [
@@ -274,12 +473,17 @@ export function HubApp() {
               <button
                 key={key}
                 type="button"
-                onClick={() => setSection(key)}
-                className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
-                  section === key
-                    ? "bg-white/[0.11] text-white"
-                    : "text-[#8E95A9] hover:text-white"
-                }`}
+                onClick={() => {
+                  setSection(key);
+                  setConfirmDeleteId(null);
+                  setConfirmEmptyTrash(false);
+                }}
+                className="cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors"
+                style={{
+                  backgroundColor:
+                    section === key ? hubTheme.activeBg : "transparent",
+                  color: section === key ? hubTheme.text : hubTheme.muted,
+                }}
               >
                 {label}
               </button>
@@ -289,16 +493,17 @@ export function HubApp() {
           {section === "trash" && counts.trash > 0 && (
             <button
               type="button"
-              onClick={() =>
-                void stashApi.emptyTrash().then((n) => {
-                  void refreshNotes();
-                  showToast(`${n} not kalıcı olarak silindi`);
-                })
-              }
-              className="flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-red-500/15 px-2.5 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/25"
+              onClick={handleEmptyTrashClick}
+              className="flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors"
+              style={{
+                backgroundColor: confirmEmptyTrash
+                  ? "#DC2626"
+                  : "rgba(239, 68, 68, 0.14)",
+                color: confirmEmptyTrash ? "#FFFFFF" : "#EF4444",
+              }}
             >
               <Trash2 size={13} />
-              Çöpü Boşalt
+              {confirmEmptyTrash ? "Emin misin? Onayla" : "Çöpü Boşalt"}
             </button>
           )}
 
@@ -310,8 +515,12 @@ export function HubApp() {
                   void stashApi.showAllNotes().then(() => refreshNotes())
                 }
                 title="Tüm Notları Göster"
-                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg bg-white/[0.05] text-[#A2A9BC] transition-colors hover:bg-white/[0.1] hover:text-white"
-                style={{ border: "1px solid rgba(255, 255, 255, 0.07)" }}
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors"
+                style={{
+                  backgroundColor: controlBg,
+                  color: hubTheme.muted,
+                  border: `1px solid ${hubTheme.border}`,
+                }}
               >
                 <Eye size={14} />
               </button>
@@ -319,8 +528,12 @@ export function HubApp() {
                 type="button"
                 onClick={() => void stashApi.hideAllNotes()}
                 title="Tüm Notları Gizle"
-                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg bg-white/[0.05] text-[#A2A9BC] transition-colors hover:bg-white/[0.1] hover:text-white"
-                style={{ border: "1px solid rgba(255, 255, 255, 0.07)" }}
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors"
+                style={{
+                  backgroundColor: controlBg,
+                  color: hubTheme.muted,
+                  border: `1px solid ${hubTheme.border}`,
+                }}
               >
                 <EyeOff size={14} />
               </button>
@@ -333,7 +546,11 @@ export function HubApp() {
               setSection("active");
               void stashApi.createNote().then(() => refreshNotes());
             }}
-            className="flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#F0B44C] px-3 text-xs font-semibold text-[#181611] transition-colors hover:bg-[#F5C268]"
+            className="flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-opacity hover:opacity-90"
+            style={{
+              backgroundColor: hubTheme.accent,
+              color: "#FFFFFF",
+            }}
           >
             <Plus size={14} strokeWidth={2.4} />
             Yeni Not
@@ -344,9 +561,12 @@ export function HubApp() {
       {/* Notes Card Grid */}
       <main className="stash-scroll min-h-0 flex-1 overflow-y-auto p-5">
         {filtered.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-[#7A8296]">
+          <div
+            className="flex h-full flex-col items-center justify-center gap-2 text-center"
+            style={{ color: hubTheme.muted }}
+          >
             <StickyNote size={28} className="opacity-35" />
-            <p className="text-sm font-medium text-[#A2A9BC]">
+            <p className="text-sm font-medium" style={{ color: hubTheme.text }}>
               {query.trim()
                 ? "Aramanla eşleşen not bulunamadı"
                 : section === "archive"
@@ -364,11 +584,12 @@ export function HubApp() {
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {filtered.map((item) => {
-              const theme = getTheme(item.color);
+              const cardTheme = getTheme(item.color);
               const preview = getPreviewText(item);
               const hasReminder = Boolean(
                 item.reminder_at && !item.reminder_notified
               );
+              const isConfirmingDelete = confirmDeleteId === item.id;
 
               return (
                 <div
@@ -378,22 +599,28 @@ export function HubApp() {
                     void stashApi.openNote(item.id).then(() => refreshNotes());
                   }}
                   className={`group relative flex h-44 flex-col justify-between overflow-hidden rounded-xl p-3.5 transition-colors duration-150 ${
-                    section === "trash"
-                      ? "cursor-default"
-                      : "cursor-pointer hover:bg-white/[0.07]"
+                    section === "trash" ? "cursor-default" : "cursor-pointer"
                   }`}
                   style={{
-                    backgroundColor: "rgba(255, 255, 255, 0.035)",
-                    border: "1px solid rgba(255, 255, 255, 0.07)",
-                    borderLeft: `3px solid ${theme.accent}`,
+                    backgroundColor: cardBg,
+                    borderTop: `1px solid ${hubTheme.border}`,
+                    borderRight: `1px solid ${hubTheme.border}`,
+                    borderBottom: `1px solid ${hubTheme.border}`,
+                    borderLeft: `3px solid ${cardTheme.accent}`,
                   }}
                 >
                   <div className="min-h-0 flex-1 overflow-hidden">
                     <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <h3 className="truncate text-[13px] font-semibold text-[#F1F3F8]">
+                      <h3
+                        className="truncate text-[13px] font-semibold"
+                        style={{ color: hubTheme.text }}
+                      >
                         {item.title.trim() || "Başlıksız Not"}
                       </h3>
-                      <div className="flex shrink-0 items-center gap-1.5 text-[#8E95A9]">
+                      <div
+                        className="flex shrink-0 items-center gap-1.5"
+                        style={{ color: hubTheme.muted }}
+                      >
                         {item.tabs.length > 1 && (
                           <span
                             title={`${item.tabs.length} sekme`}
@@ -404,31 +631,40 @@ export function HubApp() {
                           </span>
                         )}
                         {hasReminder && (
-                          <Bell size={11} style={{ color: theme.accent }} />
+                          <Bell size={11} style={{ color: cardTheme.accent }} />
                         )}
                         {item.window.is_pinned && (
-                          <Pin size={11} style={{ color: theme.accent }} />
+                          <Pin size={11} style={{ color: cardTheme.accent }} />
                         )}
                         {item.window.is_locked && <Lock size={11} />}
                         {item.window.dock_side && (
-                          <PanelLeft size={11} style={{ color: theme.accent }} />
+                          <PanelLeft
+                            size={11}
+                            style={{ color: cardTheme.accent }}
+                          />
                         )}
                       </div>
                     </div>
 
-                    <p className="line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed text-[#98A0B4]">
+                    <p
+                      className="line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed"
+                      style={{ color: hubTheme.muted }}
+                    >
                       {preview}
                     </p>
                   </div>
 
-                  <div className="mt-2 flex items-center justify-between pt-2 text-[11px] text-[#788096]">
+                  <div
+                    className="mt-2 flex items-center justify-between pt-2 text-[11px]"
+                    style={{ color: hubTheme.muted }}
+                  >
                     <div className="flex items-center gap-2">
                       {section === "active" && (
                         <span
                           className={`inline-block h-1.5 w-1.5 rounded-full ${
                             item.window.is_open
-                              ? "bg-emerald-400"
-                              : "bg-[#555C70]"
+                              ? "bg-emerald-500"
+                              : "opacity-35 bg-current"
                           }`}
                         />
                       )}
@@ -437,7 +673,11 @@ export function HubApp() {
 
                     {/* Context-aware hover actions */}
                     <div
-                      className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100"
+                      className={`flex items-center gap-1 transition-opacity ${
+                        isConfirmingDelete
+                          ? "opacity-100"
+                          : "opacity-0 group-hover:opacity-100"
+                      }`}
                       onClick={(e) => e.stopPropagation()}
                     >
                       {section === "active" && (
@@ -450,7 +690,8 @@ export function HubApp() {
                                 .then(() => refreshNotes())
                             }
                             title="Arşivle"
-                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[#8E95A9] transition-colors hover:bg-white/[0.1] hover:text-white"
+                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+                            style={{ color: hubTheme.muted }}
                           >
                             <Archive size={13} />
                           </button>
@@ -462,7 +703,8 @@ export function HubApp() {
                                 .then(() => refreshNotes())
                             }
                             title="Çöp Kutusuna Taşı"
-                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[#8E95A9] transition-colors hover:bg-red-500/15 hover:text-red-400"
+                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-red-500/15 hover:text-red-500"
+                            style={{ color: hubTheme.muted }}
                           >
                             <Trash2 size={13} />
                           </button>
@@ -479,7 +721,8 @@ export function HubApp() {
                                 .then(() => refreshNotes())
                             }
                             title="Arşivden Çıkar"
-                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[#8E95A9] transition-colors hover:bg-white/[0.1] hover:text-white"
+                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+                            style={{ color: hubTheme.muted }}
                           >
                             <ArchiveRestore size={13} />
                           </button>
@@ -491,7 +734,8 @@ export function HubApp() {
                                 .then(() => refreshNotes())
                             }
                             title="Çöp Kutusuna Taşı"
-                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[#8E95A9] transition-colors hover:bg-red-500/15 hover:text-red-400"
+                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-red-500/15 hover:text-red-500"
+                            style={{ color: hubTheme.muted }}
                           >
                             <Trash2 size={13} />
                           </button>
@@ -500,29 +744,36 @@ export function HubApp() {
 
                       {section === "trash" && (
                         <>
+                          {!isConfirmingDelete && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void stashApi
+                                  .restoreFromTrash(item.id)
+                                  .then(() => refreshNotes())
+                              }
+                              title="Geri Yükle"
+                              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-emerald-500 transition-colors hover:bg-emerald-500/15"
+                            >
+                              <RotateCcw size={13} />
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() =>
-                              void stashApi
-                                .restoreFromTrash(item.id)
-                                .then(() => refreshNotes())
+                            onClick={() => handlePermanentDeleteClick(item.id)}
+                            title={
+                              isConfirmingDelete
+                                ? "Kalıcı silmeyi onayla"
+                                : "Kalıcı Olarak Sil"
                             }
-                            title="Geri Yükle"
-                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-emerald-400 transition-colors hover:bg-emerald-500/15"
+                            className={`flex h-6 cursor-pointer items-center justify-center gap-1 rounded-md transition-colors ${
+                              isConfirmingDelete
+                                ? "bg-red-600 px-2 text-[10px] font-semibold text-white"
+                                : "w-6 text-red-500 hover:bg-red-500/20"
+                            }`}
                           >
-                            <RotateCcw size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void stashApi
-                                .deletePermanently(item.id)
-                                .then(() => refreshNotes())
-                            }
-                            title="Kalıcı Olarak Sil"
-                            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-red-400 transition-colors hover:bg-red-500/20"
-                          >
-                            <Trash2 size={13} />
+                            <Trash2 size={12} />
+                            {isConfirmingDelete && "Sil?"}
                           </button>
                         </>
                       )}
@@ -535,27 +786,29 @@ export function HubApp() {
         )}
       </main>
 
-      {/* Quiet Footer Bar: Autostart Toggle & Export Actions */}
+      {/* Quiet Footer Bar: Autostart Toggle & Backup Actions */}
       <footer
-        className="flex h-10 shrink-0 items-center justify-between border-t px-5 text-xs text-[#8E95A9] select-none"
+        className="flex h-10 shrink-0 items-center justify-between border-t px-5 text-xs select-none"
         style={{
-          borderColor: "rgba(255, 255, 255, 0.07)",
-          backgroundColor: "rgba(15, 17, 22, 0.55)",
+          borderColor: hubTheme.border,
+          backgroundColor: footerBg,
+          color: hubTheme.muted,
         }}
       >
         <button
           type="button"
           onClick={() => void handleToggleAutostart()}
-          className="flex cursor-pointer items-center gap-2 transition-colors hover:text-white"
+          className="flex cursor-pointer items-center gap-2 transition-colors"
+          style={{ color: hubTheme.muted }}
         >
           <Power
             size={13}
-            className={autostart ? "text-emerald-400" : "text-[#6E768A]"}
+            className={autostart ? "text-emerald-500" : "opacity-60"}
           />
           <span>Windows ile otomatik başlat</span>
           <span
             className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
-              autostart ? "bg-emerald-500/80" : "bg-white/15"
+              autostart ? "bg-emerald-500" : "bg-black/20"
             }`}
           >
             <span
@@ -577,18 +830,20 @@ export function HubApp() {
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex cursor-pointer items-center gap-1 rounded-md bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-[#C8CEDD] transition-colors hover:bg-white/[0.1] hover:text-white"
+            className="flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors"
+            style={{ backgroundColor: controlBg, color: hubTheme.text }}
             title="JSON yedeğinden notları geri yükle"
           >
             <Upload size={11} />
             İçe Aktar
           </button>
-          <span className="text-[11px] text-[#6E768A]">·</span>
-          <span className="text-[11px] text-[#6E768A]">Dışa aktar:</span>
+          <span className="text-[11px] opacity-40">·</span>
+          <span className="text-[11px]">Dışa aktar:</span>
           <button
             type="button"
             onClick={() => void handleExport("markdown")}
-            className="flex cursor-pointer items-center gap-1 rounded-md bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-[#C8CEDD] transition-colors hover:bg-white/[0.1] hover:text-white"
+            className="flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors"
+            style={{ backgroundColor: controlBg, color: hubTheme.text }}
           >
             <Download size={11} />
             Markdown
@@ -596,7 +851,8 @@ export function HubApp() {
           <button
             type="button"
             onClick={() => void handleExport("json")}
-            className="flex cursor-pointer items-center gap-1 rounded-md bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-[#C8CEDD] transition-colors hover:bg-white/[0.1] hover:text-white"
+            className="flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors"
+            style={{ backgroundColor: controlBg, color: hubTheme.text }}
           >
             <Download size={11} />
             JSON
@@ -607,10 +863,11 @@ export function HubApp() {
       {/* Subtle Toast Notification */}
       {toast && (
         <div
-          className="pointer-events-none absolute bottom-12 left-1/2 -translate-x-1/2 rounded-lg px-3 py-1.5 text-xs font-medium text-white shadow-lg"
+          className="pointer-events-none absolute bottom-12 left-1/2 -translate-x-1/2 rounded-lg px-3 py-1.5 text-xs font-medium shadow-lg"
           style={{
-            backgroundColor: "rgba(32, 36, 46, 0.96)",
-            border: "1px solid rgba(255, 255, 255, 0.12)",
+            backgroundColor: hubTheme.popoverBg,
+            color: hubTheme.text,
+            border: `1px solid ${hubTheme.border}`,
           }}
         >
           {toast}

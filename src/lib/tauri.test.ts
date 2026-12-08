@@ -162,18 +162,54 @@ describe("stashApi — offline mock lifecycle", () => {
     expect(finalNotes.find((n) => n.id === n1.id)).toBeUndefined();
   });
 
-  it("imports JSON backup notes safely and persists autostart flag", async () => {
-    const note = await stashApi.createNote({ title: "Yedeklenecek" });
-    const backupJson = JSON.stringify([
-      { ...note, id: "imported-1", title: "Yedekten Gelen" },
-    ]);
+  it("rejects unknown tab_id in updateTabContent without overwriting tab 0", async () => {
+    const note = await stashApi.createNote({
+      title: "Korunan",
+      content: "<p>Orijinal</p>",
+      plain_text: "Orijinal",
+    });
 
-    const importedCount = await stashApi.importNotesJson(backupJson);
+    await expect(
+      stashApi.updateTabContent({
+        note_id: note.id,
+        tab_id: "stale-deleted-tab-id",
+        content: "<p>Ezilen</p>",
+        plain_text: "Ezilen",
+      })
+    ).rejects.toThrow("Sekme bulunamadı");
+
+    const intact = await stashApi.getNote(note.id);
+    expect(intact.tabs[0].plain_text).toBe("Orijinal");
+  });
+
+  it("imports JSON backup safely without overwriting newer local notes and persists hub theme & autostart", async () => {
+    const note = await stashApi.createNote({ title: "Çarşamba Sürümü" });
+    const olderBackup = {
+      ...note,
+      title: "Pazartesi Eski Sürüm",
+      updated_at: "2020-01-01T00:00:00.000Z",
+    };
+    const missingNote = {
+      ...note,
+      id: "imported-1",
+      title: "Yedekten Gelen",
+    };
+
+    const importedCount = await stashApi.importNotesJson(
+      JSON.stringify([olderBackup, missingNote])
+    );
     expect(importedCount).toBe(1);
 
+    // Newer local note preserved
+    expect((await stashApi.getNote(note.id)).title).toBe("Çarşamba Sürümü");
+    // Missing note restored closed
     const loaded = await stashApi.getNote("imported-1");
     expect(loaded.title).toBe("Yedekten Gelen");
     expect(loaded.window.is_open).toBe(false);
+
+    expect(await stashApi.getHubTheme()).toBe("midnight");
+    expect(await stashApi.setHubTheme("sage")).toBe("sage");
+    expect(await stashApi.getHubTheme()).toBe("sage");
 
     expect(await stashApi.getAutostartEnabled()).toBe(false);
     expect(await stashApi.setAutostartEnabled(true)).toBe(true);
@@ -215,6 +251,18 @@ describe("stashApi — Tauri Rust IPC command contract", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("import_notes_json", {
       jsonContent: "[]",
     });
+
+    await stashApi.setHubTheme("amber");
+    expect(invokeMock).toHaveBeenLastCalledWith("set_hub_theme", {
+      color: "amber",
+    });
+
+    invokeMock.mockResolvedValueOnce("C:\\Users\\test\\AppData\\attachments\\drop.png");
+    const droppedAsset = await stashApi.copyDroppedImage("C:\\Users\\test\\Desktop\\drop.png");
+    expect(invokeMock).toHaveBeenLastCalledWith("copy_dropped_image", {
+      sourcePath: "C:\\Users\\test\\Desktop\\drop.png",
+    });
+    expect(droppedAsset).toContain("asset://localhost/");
 
     invokeMock.mockResolvedValueOnce("C:\\Users\\test\\attachments\\pic.png");
     const assetUrl = await stashApi.savePastedImage("data:image/png;base64,AA==", "image/png");
