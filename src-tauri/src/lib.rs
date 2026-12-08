@@ -39,6 +39,8 @@ pub fn run() {
             commands::update_note_style,
             commands::get_hub_theme,
             commands::set_hub_theme,
+            commands::apply_bulk_note_style,
+            commands::dock_all_notes,
             commands::set_note_pinned,
             commands::set_note_locked,
             commands::set_note_collapsed,

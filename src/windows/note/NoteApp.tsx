@@ -49,6 +49,7 @@ export function NoteApp() {
   const [note, setNote] = useState<NoteRecord | null>(null);
   const [title, setTitle] = useState("");
   const [isHovered, setIsHovered] = useState(false);
+  const [isTitleFocused, setIsTitleFocused] = useState(false);
   const [isAppearanceOpen, setIsAppearanceOpen] = useState(false);
   const [isReminderOpen, setIsReminderOpen] = useState(false);
   const [zoomToast, setZoomToast] = useState<number | null>(null);
@@ -300,6 +301,15 @@ export function NoteApp() {
     void stashApi.updateStyle(note.id, { color });
   };
 
+  const handleChangeTitleColor = (hex: string | null) => {
+    setNote((prev) => (prev ? { ...prev, title_color: hex } : prev));
+    if (hex) {
+      void stashApi.updateStyle(note.id, { title_color: hex });
+    } else {
+      void stashApi.updateStyle(note.id, { clear_title_color: true });
+    }
+  };
+
   const handleChangeOpacity = (nextOpacity: number) => {
     setNote((prev) =>
       prev
@@ -468,6 +478,8 @@ export function NoteApp() {
             value={title}
             readOnly={is_locked}
             placeholder="Başlık..."
+            onFocus={() => setIsTitleFocused(true)}
+            onBlur={() => setIsTitleFocused(false)}
             onChange={(e) => {
               const val = e.target.value;
               setTitle(val);
@@ -484,7 +496,7 @@ export function NoteApp() {
             style={{
               fontSize: `${Math.round(16 * font_scale)}px`,
               lineHeight: 1.35,
-              color: theme.text,
+              color: note.title_color || theme.text,
               cursor: is_locked ? "default" : "text",
             }}
           />
@@ -496,6 +508,9 @@ export function NoteApp() {
             fontScale={font_scale}
             isLocked={is_locked}
             showFormatBar={isHovered}
+            isTitleFocused={isTitleFocused}
+            titleColor={note.title_color ?? null}
+            onChangeTitleColor={handleChangeTitleColor}
             onChange={(html, plainText) => {
               latestBodyRef.current = {
                 tabId: activeTab.id,

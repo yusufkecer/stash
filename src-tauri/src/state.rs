@@ -72,6 +72,7 @@ impl AppState {
         let note = NoteRecord {
             id: note_id.clone(),
             title: "Stash'e Hoş Geldin".to_string(),
+            title_color: None,
             color: "amber".to_string(),
             is_archived: false,
             deleted_at: None,
@@ -145,6 +146,7 @@ impl AppState {
         let note = NoteRecord {
             id: note_id.clone(),
             title: input.title.unwrap_or_default(),
+            title_color: None,
             color,
             is_archived: false,
             deleted_at: None,

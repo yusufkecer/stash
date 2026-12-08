@@ -31,6 +31,7 @@ impl Database {
             CREATE TABLE IF NOT EXISTS notes (
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL DEFAULT '',
+                title_color TEXT,
                 color TEXT NOT NULL DEFAULT 'amber',
                 is_archived INTEGER NOT NULL DEFAULT 0,
                 deleted_at TEXT,
@@ -83,6 +84,9 @@ impl Database {
             ",
         )
         .map_err(|e| format!("SQLite şeması oluşturulamadı: {e}"))?;
+
+        // Safe migration for databases created before title_color was added
+        let _ = conn.execute("ALTER TABLE notes ADD COLUMN title_color TEXT", []);
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -139,12 +143,13 @@ impl Database {
         let sql = format!(
             "
             INSERT INTO notes (
-                id, title, color, is_archived, deleted_at,
+                id, title, title_color, color, is_archived, deleted_at,
                 reminder_at, reminder_notified, active_tab_id,
                 created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
+                title_color = excluded.title_color,
                 color = excluded.color,
                 is_archived = excluded.is_archived,
                 deleted_at = excluded.deleted_at,
@@ -160,6 +165,7 @@ impl Database {
             params![
                 note.id,
                 note.title,
+                note.title_color,
                 note.color,
                 note.is_archived as i32,
                 note.deleted_at,
@@ -481,7 +487,7 @@ impl Database {
             .query_row(
                 "
                 SELECT
-                    n.id, n.title, n.color, n.is_archived, n.deleted_at,
+                    n.id, n.title, n.title_color, n.color, n.is_archived, n.deleted_at,
                     n.reminder_at, n.reminder_notified, n.active_tab_id,
                     n.created_at, n.updated_at,
                     w.x, w.y, w.width, w.height,
@@ -576,7 +582,7 @@ impl Database {
             .prepare(
                 "
                 SELECT
-                    n.id, n.title, n.color, n.is_archived, n.deleted_at,
+                    n.id, n.title, n.title_color, n.color, n.is_archived, n.deleted_at,
                     n.reminder_at, n.reminder_notified, n.active_tab_id,
                     n.created_at, n.updated_at,
                     w.x, w.y, w.width, w.height,
@@ -702,16 +708,17 @@ impl Database {
         NoteRecord {
             id: r.get(0).unwrap_or_default(),
             title: r.get(1).unwrap_or_default(),
-            color: r.get(2).unwrap_or_else(|_| "amber".to_string()),
-            is_archived: r.get::<_, i32>(3).unwrap_or(0) != 0,
-            deleted_at: r.get(4).unwrap_or(None),
-            reminder_at: r.get(5).unwrap_or(None),
-            reminder_notified: r.get::<_, i32>(6).unwrap_or(0) != 0,
-            active_tab_id: r.get(7).unwrap_or_default(),
+            title_color: r.get(2).unwrap_or(None),
+            color: r.get(3).unwrap_or_else(|_| "amber".to_string()),
+            is_archived: r.get::<_, i32>(4).unwrap_or(0) != 0,
+            deleted_at: r.get(5).unwrap_or(None),
+            reminder_at: r.get(6).unwrap_or(None),
+            reminder_notified: r.get::<_, i32>(7).unwrap_or(0) != 0,
+            active_tab_id: r.get(8).unwrap_or_default(),
             tabs: Vec::new(),
-            created_at: r.get(8).unwrap_or_default(),
-            updated_at: r.get(9).unwrap_or_default(),
-            window: Self::map_window_row(r, 10),
+            created_at: r.get(9).unwrap_or_default(),
+            updated_at: r.get(10).unwrap_or_default(),
+            window: Self::map_window_row(r, 11),
         }
     }
 }
@@ -748,6 +755,7 @@ mod tests {
         NoteRecord {
             id: id.to_string(),
             title: title.to_string(),
+            title_color: Some("#2563EB".to_string()),
             color: "sage".to_string(),
             is_archived: false,
             deleted_at: None,

@@ -266,10 +266,17 @@ pub fn update_note_style(
         .get_note(&input.id)?
         .ok_or_else(|| "Not bulunamadı".to_string())?;
 
-    let mut color_changed = false;
+    let mut note_meta_changed = false;
     if let Some(color) = input.color {
         record.color = color;
-        color_changed = true;
+        note_meta_changed = true;
+    }
+    if input.clear_title_color == Some(true) {
+        record.title_color = None;
+        note_meta_changed = true;
+    } else if let Some(tc) = input.title_color {
+        record.title_color = Some(tc);
+        note_meta_changed = true;
     }
     if let Some(opacity) = input.opacity {
         record.window.opacity = opacity.clamp(0.45, 1.0);
@@ -278,7 +285,7 @@ pub fn update_note_style(
         record.window.font_scale = font_scale.clamp(0.75, 1.75);
     }
 
-    if color_changed {
+    if note_meta_changed {
         record.updated_at = utc_now_iso();
         state.db.upsert_note(&record)?;
     } else {
@@ -305,6 +312,20 @@ pub fn set_hub_theme(state: State<'_, AppState>, color: String) -> Result<String
     }
     state.db.set_setting(HUB_THEME_SETTING_KEY, &trimmed)?;
     Ok(trimmed)
+}
+
+#[tauri::command]
+pub fn apply_bulk_note_style(
+    app: AppHandle,
+    opacity: Option<f64>,
+    font_scale: Option<f64>,
+) -> Result<usize, String> {
+    windows::apply_bulk_note_style(&app, opacity, font_scale)
+}
+
+#[tauri::command]
+pub fn dock_all_notes(app: AppHandle, side: Option<DockSide>) -> Result<usize, String> {
+    windows::dock_all_open_notes(&app, side)
 }
 
 #[tauri::command]

@@ -317,12 +317,23 @@ export const stashApi = {
 
   async updateStyle(
     id: string,
-    payload: { color?: string; opacity?: number; font_scale?: number }
+    payload: {
+      color?: string;
+      title_color?: string;
+      clear_title_color?: boolean;
+      opacity?: number;
+      font_scale?: number;
+    }
   ): Promise<NoteRecord> {
     if (!isTauriRuntime()) {
       return updateMockNote(id, (n) => ({
         ...n,
         color: payload.color ?? n.color,
+        title_color: payload.clear_title_color
+          ? null
+          : payload.title_color !== undefined
+            ? payload.title_color
+            : n.title_color,
         updated_at: new Date().toISOString(),
         window: {
           ...n.window,
@@ -462,6 +473,63 @@ export const stashApi = {
       return color;
     }
     return invoke<string>("set_hub_theme", { color });
+  },
+
+  async applyBulkNoteStyle(payload: {
+    opacity?: number;
+    fontScale?: number;
+  }): Promise<number> {
+    if (!isTauriRuntime()) {
+      const notes = loadMockNotes();
+      let count = 0;
+      const updated = notes.map((n) => {
+        if (n.deleted_at || n.is_archived) return n;
+        count++;
+        return {
+          ...n,
+          window: {
+            ...n.window,
+            opacity:
+              payload.opacity !== undefined
+                ? Math.min(1, Math.max(0.45, payload.opacity))
+                : n.window.opacity,
+            font_scale:
+              payload.fontScale !== undefined
+                ? Math.min(1.75, Math.max(0.75, payload.fontScale))
+                : n.window.font_scale,
+          },
+        };
+      });
+      saveMockNotes(updated);
+      return count;
+    }
+    return invoke<number>("apply_bulk_note_style", {
+      opacity: payload.opacity ?? null,
+      fontScale: payload.fontScale ?? null,
+    });
+  },
+
+  async dockAllNotes(side: DockSide | null): Promise<number> {
+    if (!isTauriRuntime()) {
+      const notes = loadMockNotes();
+      let count = 0;
+      const updated = notes.map((n) => {
+        if (n.deleted_at || n.is_archived || !n.window.is_open) return n;
+        if (side === null && n.window.dock_side === null) return n;
+        count++;
+        return {
+          ...n,
+          window: {
+            ...n.window,
+            dock_side: side,
+            is_collapsed: false,
+          },
+        };
+      });
+      saveMockNotes(updated);
+      return count;
+    }
+    return invoke<number>("dock_all_notes", { side });
   },
 
   async savePastedImage(base64Data: string, mimeType: string): Promise<string> {

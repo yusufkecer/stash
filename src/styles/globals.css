@@ -171,6 +171,12 @@
   opacity: 0.85;
 }
 
+.stash-editor mark {
+  border-radius: 3px;
+  padding: 0.04em 0.18em;
+  color: inherit;
+}
+
 /* Interactive Nested Checklists (matches TipTap v3 live NodeView `ul[data-type="taskList"] > li`) */
 .stash-editor ul[data-type="taskList"] {
   list-style: none;

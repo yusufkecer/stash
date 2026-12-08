@@ -1,20 +1,31 @@
-import { useEffect, useRef } from "react";
-import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
+import { useEffect, useRef, useState } from "react";
+import {
+  EditorContent,
+  useEditor,
+  useEditorState,
+  type Editor,
+} from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
+import Highlight from "@tiptap/extension-highlight";
 import Image from "@tiptap/extension-image";
 import Link from "@tiptap/extension-link";
 import Placeholder from "@tiptap/extension-placeholder";
 import TaskItem from "@tiptap/extension-task-item";
 import TaskList from "@tiptap/extension-task-list";
+import { Color, TextStyle } from "@tiptap/extension-text-style";
 import { lowlight } from "./lowlight";
 import {
+  Baseline,
   Bold,
   CheckSquare,
   Code,
   FileCode,
+  Heading2,
+  Highlighter,
   Italic,
   List,
+  RotateCcw,
   Strikethrough,
 } from "lucide-react";
 
@@ -22,6 +33,42 @@ import { stashApi } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
 import { FileChipExtension } from "./FileChipExtension";
 import { blobToDataUrl, isImageFilename, looksLikeCode } from "./smartPaste";
+
+const TEXT_COLORS_LIGHT = [
+  { label: "Kırmızı", hex: "#DC2626" },
+  { label: "Turuncu", hex: "#EA580C" },
+  { label: "Kehribar", hex: "#B45309" },
+  { label: "Yeşil", hex: "#15803D" },
+  { label: "Mavi", hex: "#2563EB" },
+  { label: "Mor", hex: "#7C3AED" },
+  { label: "Pembe", hex: "#DB2777" },
+];
+
+const TEXT_COLORS_DARK = [
+  { label: "Kırmızı", hex: "#F87171" },
+  { label: "Turuncu", hex: "#FB923C" },
+  { label: "Sarı", hex: "#FACC15" },
+  { label: "Yeşil", hex: "#4ADE80" },
+  { label: "Mavi", hex: "#60A5FA" },
+  { label: "Mor", hex: "#A78BFA" },
+  { label: "Pembe", hex: "#F472B6" },
+];
+
+const HIGHLIGHT_COLORS_LIGHT = [
+  { label: "Sarı Vurgu", hex: "rgba(250, 204, 21, 0.38)" },
+  { label: "Yeşil Vurgu", hex: "rgba(74, 222, 128, 0.34)" },
+  { label: "Mavi Vurgu", hex: "rgba(96, 165, 250, 0.32)" },
+  { label: "Mor Vurgu", hex: "rgba(167, 139, 250, 0.32)" },
+  { label: "Pembe Vurgu", hex: "rgba(244, 114, 182, 0.32)" },
+];
+
+const HIGHLIGHT_COLORS_DARK = [
+  { label: "Sarı Vurgu", hex: "rgba(250, 204, 21, 0.28)" },
+  { label: "Yeşil Vurgu", hex: "rgba(74, 222, 128, 0.25)" },
+  { label: "Mavi Vurgu", hex: "rgba(96, 165, 250, 0.28)" },
+  { label: "Mor Vurgu", hex: "rgba(167, 139, 250, 0.28)" },
+  { label: "Pembe Vurgu", hex: "rgba(244, 114, 182, 0.28)" },
+];
 
 /** Strips any file-chip spans from clipboard HTML so pasted web content cannot spoof local file shortcuts. */
 export function sanitizePastedHtml(html: string): string {
@@ -34,7 +81,10 @@ export function sanitizePastedHtml(html: string): string {
     });
     return doc.body.innerHTML;
   } catch {
-    return html.replace(/<span[^>]*data-type=["']file-chip["'][^>]*>[\s\S]*?<\/span>/gi, "");
+    return html.replace(
+      /<span[^>]*data-type=["']file-chip["'][^>]*>[\s\S]*?<\/span>/gi,
+      ""
+    );
   }
 }
 
@@ -45,6 +95,9 @@ interface NoteEditorProps {
   fontScale: number;
   isLocked: boolean;
   showFormatBar: boolean;
+  isTitleFocused?: boolean;
+  titleColor?: string | null;
+  onChangeTitleColor?: (hex: string | null) => void;
   onChange: (html: string, plainText: string) => void;
 }
 
@@ -55,19 +108,32 @@ export function NoteEditor({
   fontScale,
   isLocked,
   showFormatBar,
+  isTitleFocused = false,
+  titleColor = null,
+  onChangeTitleColor,
   onChange,
 }: NoteEditorProps) {
   const activeTabIdRef = useRef(tabId);
   const suppressEmitRef = useRef(false);
   const editorRef = useRef<Editor | null>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+
+  const [openPicker, setOpenPicker] = useState<"color" | "highlight" | null>(
+    null
+  );
 
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
         codeBlock: false,
         link: false,
+      }),
+      TextStyle,
+      Color,
+      Highlight.configure({
+        multicolor: true,
       }),
       CodeBlockLowlight.configure({
         lowlight,
@@ -88,7 +154,8 @@ export function NoteEditor({
         allowBase64: true,
       }),
       Placeholder.configure({
-        placeholder: "Notunu yaz, ekran görüntüsü yapıştır veya dosya sürükle...",
+        placeholder:
+          "Notunu yaz, ekran görüntüsü yapıştır veya dosya sürükle...",
       }),
       FileChipExtension,
     ],
@@ -131,7 +198,11 @@ export function NoteEditor({
                   dataUrl,
                   file.type || "image/png"
                 );
-                editorRef.current?.chain().focus().setImage({ src: assetSrc }).run();
+                editorRef.current
+                  ?.chain()
+                  .focus()
+                  .setImage({ src: assetSrc })
+                  .run();
               } catch (err) {
                 console.error("Görsel yapıştırılamadı:", err);
               }
@@ -144,7 +215,8 @@ export function NoteEditor({
         const html = clipboard.getData("text/html");
         const text = clipboard.getData("text/plain");
         if (!html && text && looksLikeCode(text)) {
-          const isInCode = view.state.selection.$from.parent.type.name === "codeBlock";
+          const isInCode =
+            view.state.selection.$from.parent.type.name === "codeBlock";
           if (!isInCode) {
             event.preventDefault();
             editorRef.current
@@ -170,10 +242,30 @@ export function NoteEditor({
 
   editorRef.current = editor;
 
+  // Close color/highlight picker on outside click or Escape
+  useEffect(() => {
+    if (!openPicker) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setOpenPicker(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenPicker(null);
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openPicker]);
+
   // Sync editable state when lock toggles
   useEffect(() => {
     if (!editor) return;
     editor.setEditable(!isLocked);
+    if (isLocked) setOpenPicker(null);
   }, [editor, isLocked]);
 
   // Keep dark attribute in sync for syntax highlighting colors
@@ -193,44 +285,50 @@ export function NoteEditor({
     }
   }, [editor, tabId, initialContent]);
 
-  // Native Tauri drag-drop files & folders -> inline FileChip or Image
+  // Native Tauri drag-drop files & folders -> copy images to $APPDATA/attachments or insert FileChip
   useEffect(() => {
     if (!editor) return;
     let unlisten: (() => void) | undefined;
 
-    stashApi.onFilesDropped((droppedItems) => {
-      if (!editor.isEditable || droppedItems.length === 0) return;
-      void (async () => {
-        for (const item of droppedItems) {
-          if (!item.is_dir && isImageFilename(item.name)) {
-            try {
-              const assetSrc = await stashApi.copyDroppedImage(item.path);
-              editorRef.current?.chain().focus().setImage({ src: assetSrc }).run();
-            } catch (err) {
-              console.error("Bırakılan görsel kopyalanamadı:", err);
-            }
-          } else {
-            editorRef.current
-              ?.chain()
-              .focus()
-              .insertContent([
-                {
-                  type: "fileChip",
-                  attrs: {
-                    path: item.path,
-                    name: item.name,
-                    isDir: item.is_dir,
+    stashApi
+      .onFilesDropped((droppedItems) => {
+        if (!editor.isEditable || droppedItems.length === 0) return;
+        void (async () => {
+          for (const item of droppedItems) {
+            if (!item.is_dir && isImageFilename(item.name)) {
+              try {
+                const assetSrc = await stashApi.copyDroppedImage(item.path);
+                editorRef.current
+                  ?.chain()
+                  .focus()
+                  .setImage({ src: assetSrc })
+                  .run();
+              } catch (err) {
+                console.error("Bırakılan görsel kopyalanamadı:", err);
+              }
+            } else {
+              editorRef.current
+                ?.chain()
+                .focus()
+                .insertContent([
+                  {
+                    type: "fileChip",
+                    attrs: {
+                      path: item.path,
+                      name: item.name,
+                      isDir: item.is_dir,
+                    },
                   },
-                },
-                { type: "text", text: " " },
-              ])
-              .run();
+                  { type: "text", text: " " },
+                ])
+                .run();
+            }
           }
-        }
-      })();
-    }).then((fn) => {
-      unlisten = fn;
-    });
+        })();
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
 
     return () => unlisten?.();
   }, [editor]);
@@ -241,6 +339,7 @@ export function NoteEditor({
       const ed = ctx.editor;
       if (!ed) {
         return {
+          heading: false,
           taskList: false,
           bulletList: false,
           codeBlock: false,
@@ -248,9 +347,12 @@ export function NoteEditor({
           italic: false,
           strike: false,
           code: false,
+          textColor: null as string | null,
+          highlightColor: null as string | null,
         };
       }
       return {
+        heading: ed.isActive("heading"),
         taskList: ed.isActive("taskList"),
         bulletList: ed.isActive("bulletList"),
         codeBlock: ed.isActive("codeBlock"),
@@ -258,11 +360,21 @@ export function NoteEditor({
         italic: ed.isActive("italic"),
         strike: ed.isActive("strike"),
         code: ed.isActive("code"),
+        textColor:
+          (ed.getAttributes("textStyle").color as string | undefined) ?? null,
+        highlightColor:
+          (ed.getAttributes("highlight").color as string | undefined) ?? null,
       };
     },
   });
 
   const formatActions = [
+    {
+      label: "Başlık (H2)",
+      icon: Heading2,
+      active: editorState?.heading ?? false,
+      run: () => editor?.chain().focus().toggleHeading({ level: 2 }).run(),
+    },
     {
       label: "Kontrol Listesi",
       icon: CheckSquare,
@@ -329,9 +441,47 @@ export function NoteEditor({
     },
   ];
 
+  const textPalette = theme.isDark ? TEXT_COLORS_DARK : TEXT_COLORS_LIGHT;
+  const highlightPalette = theme.isDark
+    ? HIGHLIGHT_COLORS_DARK
+    : HIGHLIGHT_COLORS_LIGHT;
+
+  const activeTextColor = isTitleFocused
+    ? titleColor
+    : (editorState?.textColor ?? null);
+  const activeHighlight = editorState?.highlightColor ?? null;
+  const barVisible = showFormatBar || openPicker !== null || isTitleFocused;
+
+  const applyTextColor = (hex: string | null) => {
+    if (isTitleFocused && onChangeTitleColor) {
+      onChangeTitleColor(hex);
+      setOpenPicker(null);
+      return;
+    }
+    if (!editor) return;
+    const chain = editor.chain().focus();
+    if (editor.isActive("code")) chain.unsetCode();
+    if (hex) {
+      chain.setColor(hex).run();
+    } else {
+      chain.unsetColor().run();
+    }
+    setOpenPicker(null);
+  };
+
+  const applyHighlight = (hex: string | null) => {
+    if (!editor) return;
+    if (hex) {
+      editor.chain().focus().setHighlight({ color: hex }).run();
+    } else {
+      editor.chain().focus().unsetHighlight().run();
+    }
+    setOpenPicker(null);
+  };
+
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col"
+      className="relative flex min-h-0 flex-1 flex-col"
       style={
         {
           "--stash-accent": theme.accent,
@@ -354,16 +504,137 @@ export function NoteEditor({
         <EditorContent editor={editor} className="h-full" />
       </div>
 
-      {/* Whisper-quiet bottom formatting strip (only on hover & unlocked) */}
+      {/* Whisper-quiet bottom formatting strip (only on hover / picker open / title focused & unlocked) */}
       {!isLocked && (
         <div
-          className="mt-1.5 flex shrink-0 items-center gap-0.5 border-t pt-1.5 transition-opacity duration-150 select-none"
+          ref={pickerRef}
+          className="relative mt-1.5 flex shrink-0 items-center gap-0.5 border-t pt-1.5 transition-opacity duration-150 select-none"
           style={{
-            borderColor: showFormatBar ? theme.border : "transparent",
-            opacity: showFormatBar ? 1 : 0,
-            pointerEvents: showFormatBar ? "auto" : "none",
+            borderColor: barVisible ? theme.border : "transparent",
+            opacity: barVisible ? 1 : 0,
+            pointerEvents: barVisible ? "auto" : "none",
           }}
         >
+          {/* Floating Color / Highlight Popover */}
+          {openPicker === "color" && (
+            <div
+              className="absolute bottom-8 left-0 z-40 rounded-xl p-2 shadow-lg"
+              style={{
+                backgroundColor: theme.popoverBg,
+                border: `1px solid ${theme.border}`,
+                boxShadow: theme.isDark
+                  ? "0 10px 24px rgba(0,0,0,0.45)"
+                  : "0 8px 20px rgba(15,23,42,0.14)",
+              }}
+            >
+              <div
+                className="mb-1.5 text-[10px] font-medium uppercase tracking-wide"
+                style={{ color: theme.muted }}
+              >
+                {isTitleFocused ? "Başlık Rengi" : "Yazı Rengi"}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  title="Varsayılan Renk"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applyTextColor(null);
+                  }}
+                  className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-110"
+                  style={{
+                    backgroundColor: theme.hoverBg,
+                    color: theme.text,
+                    border: !activeTextColor
+                      ? `2px solid ${theme.accent}`
+                      : `1px solid ${theme.border}`,
+                  }}
+                >
+                  <RotateCcw size={10} />
+                </button>
+                {textPalette.map((swatch) => (
+                  <button
+                    key={swatch.hex}
+                    type="button"
+                    title={swatch.label}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyTextColor(swatch.hex);
+                    }}
+                    className="h-5 w-5 cursor-pointer rounded-full transition-transform hover:scale-110"
+                    style={{
+                      backgroundColor: swatch.hex,
+                      border:
+                        activeTextColor?.toLowerCase() ===
+                        swatch.hex.toLowerCase()
+                          ? `2px solid ${theme.text}`
+                          : "1px solid rgba(0,0,0,0.12)",
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {openPicker === "highlight" && (
+            <div
+              className="absolute bottom-8 left-6 z-40 rounded-xl p-2 shadow-lg"
+              style={{
+                backgroundColor: theme.popoverBg,
+                border: `1px solid ${theme.border}`,
+                boxShadow: theme.isDark
+                  ? "0 10px 24px rgba(0,0,0,0.45)"
+                  : "0 8px 20px rgba(15,23,42,0.14)",
+              }}
+            >
+              <div
+                className="mb-1.5 text-[10px] font-medium uppercase tracking-wide"
+                style={{ color: theme.muted }}
+              >
+                Vurgu Rengi
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  title="Vurguyu Temizle"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applyHighlight(null);
+                  }}
+                  className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-110"
+                  style={{
+                    backgroundColor: theme.hoverBg,
+                    color: theme.text,
+                    border: !activeHighlight
+                      ? `2px solid ${theme.accent}`
+                      : `1px solid ${theme.border}`,
+                  }}
+                >
+                  <RotateCcw size={10} />
+                </button>
+                {highlightPalette.map((swatch) => (
+                  <button
+                    key={swatch.hex}
+                    type="button"
+                    title={swatch.label}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyHighlight(swatch.hex);
+                    }}
+                    className="h-5 w-5 cursor-pointer rounded-full transition-transform hover:scale-110"
+                    style={{
+                      backgroundColor: swatch.hex,
+                      border:
+                        activeHighlight === swatch.hex
+                          ? `2px solid ${theme.text}`
+                          : `1px solid ${theme.border}`,
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
           {formatActions.map(({ label, icon: Icon, active, run }) => (
             <button
               key={label}
@@ -384,6 +655,66 @@ export function NoteEditor({
               <Icon size={13} />
             </button>
           ))}
+
+          {/* Divider */}
+          <span
+            className="mx-0.5 h-3.5 w-px"
+            style={{ backgroundColor: theme.border }}
+          />
+
+          {/* Text / Title Color Picker Button */}
+          <button
+            type="button"
+            title={isTitleFocused ? "Başlık Rengi" : "Yazı Rengi"}
+            aria-pressed={Boolean(activeTextColor)}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              setOpenPicker((p) => (p === "color" ? null : "color"));
+            }}
+            className="relative flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+            style={{
+              color:
+                openPicker === "color" || activeTextColor
+                  ? (activeTextColor ?? theme.accent)
+                  : theme.muted,
+              backgroundColor:
+                openPicker === "color" ? theme.activeBg : "transparent",
+            }}
+          >
+            <Baseline size={13} />
+            {activeTextColor && (
+              <span
+                className="absolute bottom-0.5 h-0.5 w-3.5 rounded-full"
+                style={{ backgroundColor: activeTextColor }}
+              />
+            )}
+          </button>
+
+          {/* Highlight Picker Button */}
+          {!isTitleFocused && (
+            <button
+              type="button"
+              title="Vurgu Rengi"
+              aria-pressed={Boolean(activeHighlight)}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setOpenPicker((p) => (p === "highlight" ? null : "highlight"));
+              }}
+              className="relative flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+              style={{
+                color:
+                  openPicker === "highlight" || activeHighlight
+                    ? theme.accent
+                    : theme.muted,
+                backgroundColor:
+                  openPicker === "highlight" || activeHighlight
+                    ? theme.activeBg
+                    : "transparent",
+              }}
+            >
+              <Highlighter size={13} />
+            </button>
+          )}
         </div>
       )}
     </div>

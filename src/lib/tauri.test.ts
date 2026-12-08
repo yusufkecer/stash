@@ -257,6 +257,17 @@ describe("stashApi — Tauri Rust IPC command contract", () => {
       color: "amber",
     });
 
+    await stashApi.applyBulkNoteStyle({ opacity: 0.8, fontScale: 1.1 });
+    expect(invokeMock).toHaveBeenLastCalledWith("apply_bulk_note_style", {
+      opacity: 0.8,
+      fontScale: 1.1,
+    });
+
+    await stashApi.dockAllNotes("right");
+    expect(invokeMock).toHaveBeenLastCalledWith("dock_all_notes", {
+      side: "right",
+    });
+
     invokeMock.mockResolvedValueOnce("C:\\Users\\test\\AppData\\attachments\\drop.png");
     const droppedAsset = await stashApi.copyDroppedImage("C:\\Users\\test\\Desktop\\drop.png");
     expect(invokeMock).toHaveBeenLastCalledWith("copy_dropped_image", {

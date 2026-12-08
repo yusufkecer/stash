@@ -80,6 +80,8 @@ pub struct NoteTab {
 pub struct NoteRecord {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub title_color: Option<String>,
     pub color: String,
     pub is_archived: bool,
     pub deleted_at: Option<String>,
@@ -113,6 +115,8 @@ pub struct UpdateTabContentInput {
 pub struct UpdateStyleInput {
     pub id: String,
     pub color: Option<String>,
+    pub title_color: Option<String>,
+    pub clear_title_color: Option<bool>,
     pub opacity: Option<f64>,
     pub font_scale: Option<f64>,
 }

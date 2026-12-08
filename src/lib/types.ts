@@ -46,6 +46,7 @@ export interface NoteTab {
 export interface NoteRecord {
   id: string;
   title: string;
+  title_color?: string | null;
   color: ThemeId | string;
   is_archived: boolean;
   deleted_at: string | null;

@@ -53,4 +53,65 @@ describe("NoteEditor — instant formatting mark transitions", () => {
       expect(italicBtn).toHaveAttribute("aria-pressed", "false");
     });
   });
+
+  it("supports Heading toggle, Text Color and Highlight color selection", async () => {
+    render(
+      <NoteEditor
+        tabId="t1"
+        initialContent="<p>Renkli başlık ve yazı</p>"
+        theme={getTheme("pearl")}
+        fontScale={1}
+        isLocked={false}
+        showFormatBar={true}
+        onChange={vi.fn()}
+      />
+    );
+
+    // Toggle Heading H2
+    const headingBtn = screen.getByTitle("Başlık (H2)");
+    fireEvent.mouseDown(headingBtn);
+    await waitFor(() => {
+      expect(headingBtn).toHaveAttribute("aria-pressed", "true");
+    });
+
+    // Open Text Color picker and choose Mavi
+    const colorBtn = screen.getByTitle("Yazı Rengi");
+    fireEvent.mouseDown(colorBtn);
+    fireEvent.mouseDown(screen.getByTitle("Mavi"));
+    await waitFor(() => {
+      expect(colorBtn).toHaveAttribute("aria-pressed", "true");
+    });
+
+    // Open Highlight picker and choose Sarı Vurgu
+    const highlightBtn = screen.getByTitle("Vurgu Rengi");
+    fireEvent.mouseDown(highlightBtn);
+    fireEvent.mouseDown(screen.getByTitle("Sarı Vurgu"));
+    await waitFor(() => {
+      expect(highlightBtn).toHaveAttribute("aria-pressed", "true");
+    });
+  });
+
+  it("applies selected color to the Note Main Title when title input is focused", () => {
+    const onTitleColor = vi.fn();
+    render(
+      <NoteEditor
+        tabId="t1"
+        initialContent="<p>İçerik</p>"
+        theme={getTheme("pearl")}
+        fontScale={1}
+        isLocked={false}
+        showFormatBar={false}
+        isTitleFocused={true}
+        titleColor={null}
+        onChangeTitleColor={onTitleColor}
+        onChange={vi.fn()}
+      />
+    );
+
+    const titleColorBtn = screen.getByTitle("Başlık Rengi");
+    fireEvent.mouseDown(titleColorBtn);
+    fireEvent.mouseDown(screen.getByTitle("Kırmızı"));
+
+    expect(onTitleColor).toHaveBeenCalledWith("#DC2626");
+  });
 });

@@ -86,16 +86,48 @@ describe("HubApp — notes library, search, archive, trash, autostart and backup
     ).toBeInTheDocument();
   });
 
-  it("allows changing and persisting the Hub main theme", async () => {
+  it("changes Hub-only theme and applies bulk opacity, font scale and edge docking to active notes", async () => {
     const user = userEvent.setup();
+    const second = await stashApi.createNote({
+      title: "İkinci Not",
+      color: "sky",
+    });
+
     render(<HubApp />);
     await screen.findByText("Stash'e Hoş Geldin");
 
     await user.click(screen.getByTitle("Yönetici Ana Teması"));
     await user.click(screen.getByTitle("Adaçayı"));
 
+    // Hub theme changes to sage, while individual note color stays untouched (sky)
     await waitFor(async () => {
       expect(await stashApi.getHubTheme()).toBe("sage");
+      expect((await stashApi.getNote(second.id)).color).toBe("sky");
+    });
+
+    // Bulk font scale +10%
+    await user.click(screen.getByTitle("Tüm Notları Büyüt"));
+    await waitFor(async () => {
+      expect((await stashApi.getNote(second.id)).window.font_scale).toBe(1.1);
+      expect((await stashApi.getNote("welcome-preview")).window.font_scale).toBe(
+        1.1
+      );
+    });
+
+    // Bulk opacity slider
+    const opacitySlider = screen.getByLabelText("Toplu Opaklık");
+    fireEvent.change(opacitySlider, { target: { value: "70" } });
+    await waitFor(async () => {
+      expect((await stashApi.getNote(second.id)).window.opacity).toBe(0.7);
+    });
+
+    // Bulk dock all open notes to Left edge
+    await user.click(screen.getByRole("button", { name: "Sol" }));
+    await waitFor(async () => {
+      expect((await stashApi.getNote(second.id)).window.dock_side).toBe("left");
+      expect((await stashApi.getNote("welcome-preview")).window.dock_side).toBe(
+        "left"
+      );
     });
   });
 

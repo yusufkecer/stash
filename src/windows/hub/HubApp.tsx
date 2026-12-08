@@ -12,6 +12,7 @@ import {
   Minus,
   Palette,
   PanelLeft,
+  PanelRight,
   Pin,
   Plus,
   Power,
@@ -25,7 +26,7 @@ import {
 
 import { stashApi } from "@/lib/tauri";
 import { getTheme, THEME_LIST } from "@/lib/themes";
-import type { NoteRecord, ThemeId } from "@/lib/types";
+import type { DockSide, NoteRecord, ThemeId } from "@/lib/types";
 
 type HubSection = "active" | "archive" | "trash";
 
@@ -65,6 +66,8 @@ export function HubApp() {
   const [section, setSection] = useState<HubSection>("active");
   const [hubColor, setHubColor] = useState<string>("midnight");
   const [isThemePickerOpen, setIsThemePickerOpen] = useState(false);
+  const [bulkOpacity, setBulkOpacity] = useState<number>(0.93);
+  const [bulkFontScale, setBulkFontScale] = useState<number>(1.0);
   const [autostart, setAutostart] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -75,6 +78,7 @@ export function HubApp() {
   const themePickerRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
+  const bulkOpacityTimerRef = useRef<number | null>(null);
 
   const hubTheme = getTheme(hubColor);
 
@@ -125,6 +129,9 @@ export function HubApp() {
       unlisten?.();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+      if (bulkOpacityTimerRef.current) {
+        window.clearTimeout(bulkOpacityTimerRef.current);
+      }
     };
   }, [refreshNotes]);
 
@@ -197,12 +204,44 @@ export function HubApp() {
 
   const handleSelectHubTheme = async (color: ThemeId) => {
     setHubColor(color);
-    setIsThemePickerOpen(false);
     try {
       await stashApi.setHubTheme(color);
     } catch {
       // ignore
     }
+  };
+
+  const handleBulkOpacityChange = (nextOpacity: number) => {
+    setBulkOpacity(nextOpacity);
+    if (bulkOpacityTimerRef.current) {
+      window.clearTimeout(bulkOpacityTimerRef.current);
+    }
+    bulkOpacityTimerRef.current = window.setTimeout(() => {
+      void stashApi
+        .applyBulkNoteStyle({ opacity: nextOpacity })
+        .then(() => refreshNotes());
+    }, 100);
+  };
+
+  const handleBulkFontScaleChange = (nextScale: number) => {
+    const clamped = Math.min(1.75, Math.max(0.75, +nextScale.toFixed(2)));
+    setBulkFontScale(clamped);
+    void stashApi
+      .applyBulkNoteStyle({ fontScale: clamped })
+      .then((n) => {
+        void refreshNotes();
+        showToast(`${n} notun yazı boyutu %${Math.round(clamped * 100)} yapıldı`);
+      });
+  };
+
+  const handleBulkDock = (side: DockSide | null) => {
+    void stashApi.dockAllNotes(side).then((n) => {
+      void refreshNotes();
+      setIsThemePickerOpen(false);
+      if (side === "left") showToast(`${n} açık not sol kenara sabitlendi`);
+      else if (side === "right") showToast(`${n} açık not sağ kenara sabitlendi`);
+      else showToast(`${n} sabitli not serbest bırakıldı`);
+    });
   };
 
   const handleToggleAutostart = async () => {
@@ -355,7 +394,7 @@ export function HubApp() {
 
             {isThemePickerOpen && (
               <div
-                className="absolute right-0 top-9 z-50 w-52 rounded-xl p-3 shadow-xl select-none"
+                className="absolute right-0 top-9 z-50 w-60 rounded-xl p-3 shadow-xl select-none"
                 style={{
                   backgroundColor: hubTheme.popoverBg,
                   border: `1px solid ${hubTheme.border}`,
@@ -365,43 +404,178 @@ export function HubApp() {
                     : "0 12px 28px rgba(15,23,42,0.14)",
                 }}
               >
-                <div
-                  className="mb-2 text-[11px] font-medium uppercase tracking-wide"
-                  style={{ color: hubTheme.muted }}
-                >
-                  Yönetici Teması
+                {/* Hub-Only Color Theme */}
+                <div className="mb-3">
+                  <div
+                    className="mb-2 text-[11px] font-medium uppercase tracking-wide"
+                    style={{ color: hubTheme.muted }}
+                  >
+                    Yönetici Teması
+                  </div>
+                  <div className="grid grid-cols-4 gap-2">
+                    {THEME_LIST.map((item) => {
+                      const active = item.id === hubTheme.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          title={item.label}
+                          onClick={() => void handleSelectHubTheme(item.id)}
+                          className="flex h-7 w-full cursor-pointer items-center justify-center rounded-lg transition-transform duration-100 hover:scale-105"
+                          style={{
+                            backgroundColor: item.swatch,
+                            border: active
+                              ? `2px solid ${hubTheme.accent}`
+                              : `1px solid ${
+                                  item.isDark
+                                    ? "rgba(255,255,255,0.16)"
+                                    : "rgba(0,0,0,0.08)"
+                                }`,
+                          }}
+                        >
+                          {active && (
+                            <Check
+                              size={12}
+                              strokeWidth={2.6}
+                              color={item.isDark ? "#FFFFFF" : "#1C1917"}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="grid grid-cols-4 gap-2">
-                  {THEME_LIST.map((item) => {
-                    const active = item.id === hubTheme.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        title={item.label}
-                        onClick={() => void handleSelectHubTheme(item.id)}
-                        className="flex h-7 w-full cursor-pointer items-center justify-center rounded-lg transition-transform duration-100 hover:scale-105"
-                        style={{
-                          backgroundColor: item.swatch,
-                          border: active
-                            ? `2px solid ${hubTheme.accent}`
-                            : `1px solid ${
-                                item.isDark
-                                  ? "rgba(255,255,255,0.16)"
-                                  : "rgba(0,0,0,0.08)"
-                              }`,
-                        }}
-                      >
-                        {active && (
-                          <Check
-                            size={12}
-                            strokeWidth={2.6}
-                            color={item.isDark ? "#FFFFFF" : "#1C1917"}
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
+
+                {/* Bulk Opacity for All Active Notes */}
+                <div
+                  className="mb-2.5 border-t pt-2.5"
+                  style={{ borderColor: hubTheme.border }}
+                >
+                  <div className="mb-1 flex items-center justify-between text-[11px]">
+                    <span className="font-medium" style={{ color: hubTheme.muted }}>
+                      Toplu Opaklık
+                    </span>
+                    <span className="tabular-nums font-medium">
+                      {Math.round(bulkOpacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Toplu Opaklık"
+                    min={45}
+                    max={100}
+                    step={1}
+                    value={Math.round(bulkOpacity * 100)}
+                    onChange={(e) =>
+                      handleBulkOpacityChange(Number(e.target.value) / 100)
+                    }
+                    className="stash-range w-full cursor-pointer"
+                    style={{
+                      color: hubTheme.accent,
+                      background: hubTheme.isDark
+                        ? "rgba(255,255,255,0.12)"
+                        : "rgba(0,0,0,0.1)",
+                    }}
+                  />
+                </div>
+
+                {/* Bulk Font Size for All Active Notes */}
+                <div
+                  className="mb-2.5 border-t pt-2.5"
+                  style={{ borderColor: hubTheme.border }}
+                >
+                  <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                    <span className="font-medium" style={{ color: hubTheme.muted }}>
+                      Toplu Yazı Boyutu
+                    </span>
+                    <span className="tabular-nums font-medium">
+                      {Math.round(bulkFontScale * 100)}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleBulkFontScaleChange(bulkFontScale - 0.1)
+                      }
+                      className="flex h-6 flex-1 cursor-pointer items-center justify-center rounded-md transition-colors"
+                      style={{ backgroundColor: hubTheme.hoverBg }}
+                      title="Tüm Notları Küçült"
+                    >
+                      <Minus size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBulkFontScaleChange(1)}
+                      className="flex h-6 flex-1 cursor-pointer items-center justify-center rounded-md transition-colors"
+                      style={{ backgroundColor: hubTheme.hoverBg }}
+                      title="Tüm Notları Sıfırla (100%)"
+                    >
+                      <RotateCcw size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleBulkFontScaleChange(bulkFontScale + 0.1)
+                      }
+                      className="flex h-6 flex-1 cursor-pointer items-center justify-center rounded-md transition-colors"
+                      style={{ backgroundColor: hubTheme.hoverBg }}
+                      title="Tüm Notları Büyüt"
+                    >
+                      <Plus size={12} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Bulk Edge Docking for All Open Notes */}
+                <div
+                  className="border-t pt-2.5"
+                  style={{ borderColor: hubTheme.border }}
+                >
+                  <div
+                    className="mb-1.5 text-[11px] font-medium"
+                    style={{ color: hubTheme.muted }}
+                  >
+                    Tümünü Kenara Sabitle
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleBulkDock("left")}
+                      className="flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors"
+                      style={{
+                        backgroundColor: hubTheme.hoverBg,
+                        color: hubTheme.text,
+                      }}
+                    >
+                      <PanelLeft size={12} />
+                      Sol
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBulkDock("right")}
+                      className="flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors"
+                      style={{
+                        backgroundColor: hubTheme.hoverBg,
+                        color: hubTheme.text,
+                      }}
+                    >
+                      Sağ
+                      <PanelRight size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBulkDock(null)}
+                      className="flex cursor-pointer items-center justify-center rounded-lg py-1.5 text-[11px] font-medium transition-colors"
+                      style={{
+                        backgroundColor: hubTheme.hoverBg,
+                        color: hubTheme.muted,
+                      }}
+                      title="Sabitli notları serbest bırak"
+                    >
+                      Çöz
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -613,7 +787,7 @@ export function HubApp() {
                     <div className="mb-1.5 flex items-center justify-between gap-2">
                       <h3
                         className="truncate text-[13px] font-semibold"
-                        style={{ color: hubTheme.text }}
+                        style={{ color: item.title_color || hubTheme.text }}
                       >
                         {item.title.trim() || "Başlıksız Not"}
                       </h3>
