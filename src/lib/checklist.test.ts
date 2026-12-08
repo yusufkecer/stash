@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { countChecklistProgress } from "./checklist";
+import { foldForMatch } from "./i18n";
 import { hydrateLocalAssets, normalizeTagClient, normalizeTagListClient } from "./tauri";
 import { getNoteTemplates } from "./templates";
 
@@ -22,9 +23,15 @@ describe("checklist, templates, Turkish tags, and asset hydration helpers", () =
     });
   });
 
-  it("normalizes Turkish tags with tr-TR casing (I -> ı, İ -> i) and 28-char limit", () => {
-    expect(normalizeTagClient(" #Işık ")).toBe("ışık");
-    expect(normalizeTagClient("#İstanbul")).toBe("istanbul");
+  it("normalizes tags per active locale and folds I/İ/ı/i consistently for matching", () => {
+    expect(normalizeTagClient(" #Işık ", "tr")).toBe("ışık");
+    expect(normalizeTagClient("#İstanbul", "tr")).toBe("istanbul");
+    expect(normalizeTagClient(" #IDEAS ", "en")).toBe("ideas");
+
+    expect(foldForMatch("IDEAS")).toBe("ideas");
+    expect(foldForMatch("Işık")).toBe(foldForMatch("ışık"));
+    expect(foldForMatch("İstanbul")).toBe("istanbul");
+
     const list = normalizeTagListClient([
       "#Işık",
       "ışık",
@@ -32,13 +39,17 @@ describe("checklist, templates, Turkish tags, and asset hydration helpers", () =
       "çok-uzun-yirmi-sekiz-karakteri-aşan-etiket", // dropped
     ]);
     expect(list).toEqual(["ışık", "öğretmen-görüşmeleri-planı"]);
+
+    const enList = normalizeTagListClient(["#IDEAS", "ideas"], "en");
+    expect(enList).toEqual(["ideas"]);
   });
 
-  it("hydrates only safe local <img src=\"stash-local://...\"> and blocks HTML/scheme injection", () => {
+  it("hydrates only safe local <img src=\"stash-local://...\"> including apostrophes in usernames", () => {
     const raw =
-      '<p><img src="stash-local://C%3A%5CUsers%5Ctest%5Cshot.png" alt="Pano" /></p>';
+      '<p><img src="stash-local://C%3A%5CUsers%5CO%27Brien%5CAppData%5CRoaming%5CStash%5Cattachments%5Cshot.png" alt="Pano" /></p>';
     const hydrated = hydrateLocalAssets(raw);
-    expect(hydrated).toContain("C:\\Users\\test\\shot.png");
+    expect(hydrated).toContain("O'Brien");
+    expect(hydrated).toContain("shot.png");
     expect(hydrated).not.toContain("stash-local://");
 
     // Plain text mentioning stash-local:// with encoded FileChip payload MUST NOT be decoded into HTML

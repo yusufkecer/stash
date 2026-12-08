@@ -5,6 +5,33 @@ import type { ThemeId } from "./types";
 
 export type AppLocale = "tr" | "en";
 
+const LOCALE_CACHE_KEY = "stash_ui_locale";
+
+/**
+ * Locale-independent case folding for search and tag matching:
+ * folds `İ`, `I`, `ı`, and `i` all to `i` so English (`IDEAS` <-> `ideas`)
+ * and Turkish (`Işık` <-> `ışık`, `İstanbul` <-> `istanbul`) match reliably.
+ */
+export function foldForMatch(input: string): string {
+  return input.replace(/[İIı]/g, "i").toLowerCase();
+}
+
+function readCachedLocale(): AppLocale {
+  try {
+    return localStorage.getItem(LOCALE_CACHE_KEY) === "en" ? "en" : "tr";
+  } catch {
+    return "tr";
+  }
+}
+
+function writeCachedLocale(locale: AppLocale): void {
+  try {
+    localStorage.setItem(LOCALE_CACHE_KEY, locale);
+  } catch {
+    // ignore
+  }
+}
+
 export const THEME_NAMES: Record<AppLocale, Record<ThemeId, string>> = {
   tr: {
     amber: "Kehribar",
@@ -80,7 +107,7 @@ export interface Messages {
   removeReminderTooltip: string;
 
   // Side Note
-  sideNoteExpandTitle: string;
+  sideNoteDragTitle: string;
 
   // Tabs & Tags
   addPageTooltip: string;
@@ -255,7 +282,7 @@ const MESSAGES: Record<AppLocale, Messages> = {
     clearReminder: "Hatırlatıcıyı Kaldır",
     removeReminderTooltip: "Hatırlatıcıyı Kaldır",
 
-    sideNoteExpandTitle: "Taşımak için tut ve sürükle",
+    sideNoteDragTitle: "Taşımak için tut ve sürükle",
 
     addPageTooltip: "Yeni Sekme Ekle (En fazla 3)",
     tabRenameHint: "Yeniden adlandırmak için çift tıkla",
@@ -427,7 +454,7 @@ const MESSAGES: Record<AppLocale, Messages> = {
     clearReminder: "Clear Reminder",
     removeReminderTooltip: "Remove Reminder",
 
-    sideNoteExpandTitle: "Click to expand · Drag to move",
+    sideNoteDragTitle: "Hold and drag to move",
 
     addPageTooltip: "Add new page",
     tabRenameHint: "Double-click to rename",
@@ -565,10 +592,11 @@ export function useAppLocale(): {
   t: Messages;
   setLocale: (next: AppLocale) => Promise<void>;
 } {
-  const [locale, setLocaleState] = useState<AppLocale>("tr");
+  const [locale, setLocaleState] = useState<AppLocale>(() => readCachedLocale());
 
   useEffect(() => {
     document.documentElement.lang = locale;
+    writeCachedLocale(locale);
   }, [locale]);
 
   useEffect(() => {
@@ -576,14 +604,20 @@ export function useAppLocale(): {
     stashApi
       .getAppLocale()
       .then((loc) => {
-        if (active) setLocaleState(loc);
+        if (active) {
+          writeCachedLocale(loc);
+          setLocaleState(loc);
+        }
       })
       .catch(() => {});
 
     let unlisten: (() => void) | undefined;
     stashApi
       .onLocaleChanged((loc) => {
-        if (active) setLocaleState(loc);
+        if (active) {
+          writeCachedLocale(loc);
+          setLocaleState(loc);
+        }
       })
       .then((fn) => {
         if (!active) fn();
@@ -597,6 +631,7 @@ export function useAppLocale(): {
   }, []);
 
   const setLocale = async (next: AppLocale) => {
+    writeCachedLocale(next);
     setLocaleState(next);
     try {
       await stashApi.setAppLocale(next);

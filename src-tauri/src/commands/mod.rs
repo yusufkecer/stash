@@ -10,12 +10,14 @@ use crate::attachments;
 use crate::backups;
 use crate::clipboard;
 use crate::models::{
-    normalize_iso, normalize_tags, utc_now_iso, CreateNoteInput, DockSide, NoteRecord, NoteSummary,
-    NoteTab, SaveImageInput, UpdateStyleInput, UpdateTabContentInput,
+    canonicalize_tags, normalize_iso, normalize_tags_for_locale, utc_now_iso, CreateNoteInput,
+    DockSide, NoteRecord, NoteSummary, NoteTab, SaveImageInput, UpdateStyleInput,
+    UpdateTabContentInput,
 };
 use crate::state::{
     AppState, APP_LOCALE_SETTING_KEY, HUB_THEME_SETTING_KEY, MAX_TABS_PER_NOTE,
 };
+use crate::tray;
 use crate::windows;
 
 const DANGEROUS_EXECUTABLE_EXTENSIONS: &[&str] = &[
@@ -116,30 +118,30 @@ fn validate_external_url(url: &str) -> Result<String, String> {
     {
         Ok(trimmed.to_string())
     } else {
-        Err("Yalnızca http, https ve mailto bağlantıları açılabilir".to_string())
+        Err("Only http, https and mailto links can be opened".to_string())
     }
 }
 
 fn validate_local_path(path: &str, allow_executable: bool) -> Result<String, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("Dosya yolu boş".to_string());
+        return Err("File path is empty".to_string());
     }
     if attachments::is_network_or_unc_path(trimmed) {
-        return Err("Güvenlik nedeniyle ağ (UNC) yolları açılamaz".to_string());
+        return Err("Network (UNC) paths cannot be opened for security reasons".to_string());
     }
     if has_ntfs_ads_colon(trimmed) {
-        return Err("Güvenlik nedeniyle alternatif veri akışı (ADS) yolları açılamaz".to_string());
+        return Err("Alternate data stream (ADS) paths cannot be opened for security reasons".to_string());
     }
     let p = Path::new(trimmed);
     if !p.exists() {
-        return Err("Dosya veya klasör bulunamadı".to_string());
+        return Err("File or folder not found".to_string());
     }
     let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     if !allow_executable
         && (is_dangerous_executable_path(p) || is_dangerous_executable_path(&resolved))
     {
-        return Err("Çalıştırılabilir dosya için kullanıcı onayı gereklidir".to_string());
+        return Err("Opening an executable file requires user confirmation".to_string());
     }
     Ok(trimmed.to_string())
 }
@@ -149,7 +151,7 @@ pub fn get_note(state: State<'_, AppState>, id: String) -> Result<NoteRecord, St
     state
         .db
         .get_note(&id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())
+        .ok_or_else(|| "Note not found".to_string())
 }
 
 #[tauri::command]
@@ -189,7 +191,7 @@ pub async fn open_note(
     let mut record = state
         .db
         .get_note(&id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     let was_hidden_from_active = record.is_archived || record.deleted_at.is_some();
     record.window.is_open = true;
@@ -226,7 +228,7 @@ pub fn update_tab_content(
     let record = state
         .db
         .get_note(&input.note_id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     if let Some(win) = app.get_webview_window(&windows::note_window_label(&record.id)) {
         let title = if record.title.trim().is_empty() {
@@ -252,7 +254,7 @@ pub fn add_note_tab(
     let mut record = state
         .db
         .get_note(&note_id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     if record.tabs.len() >= MAX_TABS_PER_NOTE {
         return Err(format!(
@@ -296,7 +298,7 @@ pub fn rename_note_tab(
     let mut record = state
         .db
         .get_note(&note_id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     let trimmed = title.trim();
     if trimmed.is_empty() {
@@ -308,7 +310,7 @@ pub fn rename_note_tab(
         tab.title = trimmed.to_string();
         tab.updated_at = now.clone();
     } else {
-        return Err("Sekme bulunamadı".to_string());
+        return Err("Tab not found".to_string());
     }
     record.updated_at = now;
 
@@ -328,7 +330,7 @@ pub fn delete_note_tab(
     let mut record = state
         .db
         .get_note(&note_id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     if record.tabs.len() <= 1 {
         return Err("Son sekme silinemez".to_string());
@@ -362,7 +364,7 @@ pub fn set_active_tab(
     let mut record = state
         .db
         .get_note(&note_id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     if record.tabs.iter().any(|t| t.id == tab_id) {
         record.active_tab_id = tab_id;
@@ -382,7 +384,7 @@ pub fn update_note_style(
     let mut record = state
         .db
         .get_note(&input.id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     let mut note_meta_changed = false;
     if let Some(color) = input.color {
@@ -420,14 +422,14 @@ pub fn update_note_tags(
     id: String,
     tags: Vec<String>,
 ) -> Result<NoteRecord, String> {
-    let normalized = normalize_tags(tags);
+    let normalized = state.db.normalize_tags(tags);
     let now = utc_now_iso();
     state.db.update_note_tags(&id, &normalized, &now)?;
 
     let record = state
         .db
         .get_note(&id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     windows::emit_note_updated(&app, &record);
     Ok(record)
@@ -446,7 +448,7 @@ pub fn get_hub_theme(state: State<'_, AppState>) -> Result<String, String> {
 pub fn set_hub_theme(state: State<'_, AppState>, color: String) -> Result<String, String> {
     let trimmed = color.trim().to_string();
     if trimmed.is_empty() {
-        return Err("Geçersiz tema".to_string());
+        return Err("Invalid theme".to_string());
     }
     state.db.set_setting(HUB_THEME_SETTING_KEY, &trimmed)?;
     Ok(trimmed)
@@ -470,11 +472,13 @@ pub fn set_app_locale(
     let normalized = match locale.trim().to_ascii_lowercase().as_str() {
         "en" => "en".to_string(),
         "tr" => "tr".to_string(),
-        _ => return Err("Desteklenmeyen dil".to_string()),
+        _ => return Err("Unsupported language".to_string()),
     };
     state
         .db
         .set_setting(APP_LOCALE_SETTING_KEY, &normalized)?;
+    tray::update_tray_locale(&app, &normalized);
+    windows::update_hub_title(&app, &normalized);
     let _ = app.emit("settings:locale-changed", &normalized);
     Ok(normalized)
 }
@@ -546,7 +550,7 @@ pub fn restore_note_from_trash(
     let mut record = state
         .db
         .get_note(&id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     record.deleted_at = None;
     record.is_archived = false;
@@ -598,7 +602,7 @@ pub fn set_note_reminder(
     let record = state
         .db
         .get_note(&id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     windows::emit_note_updated(&app, &record);
     Ok(record)
@@ -629,7 +633,7 @@ pub fn open_external_path(
     let validated = validate_local_path(&path, allow_executable.unwrap_or(false))?;
     app.opener()
         .open_path(validated, None::<&str>)
-        .map_err(|e| format!("Dosya açılamadı: {e}"))
+        .map_err(|e| format!("Failed to open file: {e}"))
 }
 
 #[tauri::command]
@@ -637,7 +641,7 @@ pub fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
     let validated = validate_external_url(&url)?;
     app.opener()
         .open_url(validated, None::<&str>)
-        .map_err(|e| format!("Bağlantı açılamadı: {e}"))
+        .map_err(|e| format!("Failed to open link: {e}"))
 }
 
 #[tauri::command]
@@ -659,10 +663,16 @@ pub fn export_notes(
             serde_json::to_string_pretty(&notes).map_err(|e| e.to_string())?,
         ),
         _ => {
-            let mut md = String::from("# Stash Notları\n\n");
+            let is_en = state.db.get_app_locale() == "en";
+            let mut md = String::from(if is_en {
+                "# Stash Notes\n\n"
+            } else {
+                "# Stash Notları\n\n"
+            });
+            let untitled = if is_en { "Untitled Note" } else { "Başlıksız Not" };
             for note in &notes {
                 let heading = if note.title.trim().is_empty() {
-                    "Başlıksız Not"
+                    untitled
                 } else {
                     note.title.trim()
                 };
@@ -691,7 +701,7 @@ pub fn export_notes(
 
     let stamp = Utc::now().format("%Y%m%d-%H%M%S");
     let file_path = target_dir.join(format!("stash-export-{stamp}.{ext}"));
-    std::fs::write(&file_path, payload).map_err(|e| format!("Dışa aktarılamadı: {e}"))?;
+    std::fs::write(&file_path, payload).map_err(|e| format!("Export failed: {e}"))?;
 
     Ok(file_path.to_string_lossy().to_string())
 }
@@ -703,13 +713,19 @@ pub fn import_notes_json(
     json_content: String,
 ) -> Result<usize, String> {
     let mut imported: Vec<NoteRecord> = serde_json::from_str(&json_content)
-        .map_err(|e| format!("Geçersiz JSON yedek dosyası: {e}"))?;
+        .map_err(|e| format!("Invalid JSON backup file: {e}"))?;
 
+    let locale = state.db.get_app_locale();
+    // Imported spellings are matched against existing tags (and earlier imported notes)
+    // so a backup made under the other UI locale does not split tags in two.
+    let mut known_tags = state.db.list_tags().unwrap_or_default();
     for note in &mut imported {
         if note.id.trim().is_empty() {
             note.id = Uuid::new_v4().to_string();
         }
-        note.tags = normalize_tags(std::mem::take(&mut note.tags));
+        let normalized = normalize_tags_for_locale(std::mem::take(&mut note.tags), &locale);
+        note.tags = canonicalize_tags(normalized, &known_tags);
+        known_tags.extend(note.tags.iter().cloned());
         if note.tabs.is_empty() {
             let tab_id = Uuid::new_v4().to_string();
             let now = utc_now_iso();
@@ -747,7 +763,7 @@ pub fn import_notes_json(
 pub fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
     app.autolaunch()
         .is_enabled()
-        .map_err(|e| format!("Autostart durumu alınamadı: {e}"))
+        .map_err(|e| format!("Failed to read autostart state: {e}"))
 }
 
 #[tauri::command]
@@ -756,11 +772,11 @@ pub fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, Stri
     if enabled {
         manager
             .enable()
-            .map_err(|e| format!("Autostart açılamadı: {e}"))?;
+            .map_err(|e| format!("Failed to enable autostart: {e}"))?;
     } else {
         manager
             .disable()
-            .map_err(|e| format!("Autostart kapatılamadı: {e}"))?;
+            .map_err(|e| format!("Failed to disable autostart: {e}"))?;
     }
     manager.is_enabled().map_err(|e| e.to_string())
 }
@@ -781,6 +797,11 @@ pub async fn open_hub(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn reveal_window(app: AppHandle, window: tauri::WebviewWindow) {
+    windows::reveal_window(&app, &window);
+}
+
+#[tauri::command]
 pub async fn capture_clipboard_note(app: AppHandle) -> Result<NoteRecord, String> {
     clipboard::capture_clipboard_to_note(&app)
 }
@@ -789,11 +810,11 @@ pub async fn capture_clipboard_note(app: AppHandle) -> Result<NoteRecord, String
 pub fn open_backups_folder(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let _ = backups::run_daily_backup(&state.db, &state.backups_dir);
     std::fs::create_dir_all(&state.backups_dir)
-        .map_err(|e| format!("Yedekleme klasörü oluşturulamadı: {e}"))?;
+        .map_err(|e| format!("Failed to create backups directory: {e}"))?;
     let path_str = state.backups_dir.to_string_lossy().to_string();
     app.opener()
         .open_path(path_str.clone(), None::<&str>)
-        .map_err(|e| format!("Yedek klasörü açılamadı: {e}"))?;
+        .map_err(|e| format!("Failed to open backups folder: {e}"))?;
     Ok(path_str)
 }
 
@@ -844,16 +865,19 @@ mod tests {
 
     #[test]
     fn normalize_tags_handles_turkish_chars_and_char_length_limit() {
-        let tags = normalize_tags(vec![
-            " #İş ".to_string(),
-            "iş".to_string(),
-            "#Işık".to_string(),
-            "ışık".to_string(),
-            "öğretmen-görüşmeleri-planı".to_string(), // 26 Turkish chars (>28 UTF-8 bytes) -> MUST be kept!
-            "çok-uzun-türkçe-etiket-karakter-sınırı".to_string(), // >28 chars -> dropped
-            "   ".to_string(),
-            "#".to_string(),
-        ]);
+        let tags = normalize_tags_for_locale(
+            vec![
+                " #İş ".to_string(),
+                "iş".to_string(),
+                "#Işık".to_string(),
+                "ışık".to_string(),
+                "öğretmen-görüşmeleri-planı".to_string(), // 26 Turkish chars (>28 UTF-8 bytes) -> MUST be kept!
+                "çok-uzun-türkçe-etiket-karakter-sınırı".to_string(), // >28 chars -> dropped
+                "   ".to_string(),
+                "#".to_string(),
+            ],
+            "tr",
+        );
         assert_eq!(
             tags,
             vec![
@@ -862,5 +886,9 @@ mod tests {
                 "öğretmen-görüşmeleri-planı".to_string(),
             ]
         );
+
+        let en_tags =
+            normalize_tags_for_locale(vec!["#IDEAS".to_string(), "ideas".to_string()], "en");
+        assert_eq!(en_tags, vec!["ideas".to_string()]);
     }
 }

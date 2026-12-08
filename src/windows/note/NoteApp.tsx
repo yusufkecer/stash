@@ -208,7 +208,8 @@ export function NoteApp() {
       .catch((err) => {
         console.error("Not yüklenemedi:", err);
         if (!active) return;
-        setLoadError(err instanceof Error ? err.message : "Not yüklenemedi");
+        // Backend errors are English developer text: keep them as a detail line only
+        setLoadError(err instanceof Error ? err.message : String(err));
         void stashApi.revealCurrentWindow();
       });
 
@@ -399,7 +400,10 @@ export function NoteApp() {
           </button>
         </div>
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-5 text-center">
-          <p className="text-xs text-white/75">{loadError}</p>
+          <p className="text-xs text-white/75">
+            {locale === "en" ? "Could not load this note." : "Not yüklenemedi."}
+          </p>
+          <p className="max-w-full break-words text-[10px] text-white/45">{loadError}</p>
           <div className="flex items-center gap-2">
             <button
               type="button"

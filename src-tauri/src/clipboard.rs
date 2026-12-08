@@ -67,7 +67,12 @@ pub fn looks_like_code(text: &str) -> bool {
     if trimmed.contains("=>") || trimmed.contains("::") || trimmed.contains("->") {
         score += 1;
     }
-    if lines.iter().filter(|l| l.starts_with("  ") || l.starts_with('\t')).count() >= 1 {
+    if lines
+        .iter()
+        .filter(|l| l.starts_with("  ") || l.starts_with('\t'))
+        .count()
+        >= 1
+    {
         score += 1;
     }
     if lines
@@ -84,19 +89,26 @@ pub fn looks_like_code(text: &str) -> bool {
     score >= 3
 }
 
-pub fn text_to_note_payload(text: &str) -> (String, String, String) {
+pub fn text_to_note_payload(text: &str, locale: &str) -> (String, String, String) {
+    let is_en = locale == "en";
     let normalized = text.replace("\r\n", "\n");
     let trimmed = normalized.trim();
 
     if looks_like_code(trimmed) {
         let html = format!("<pre><code>{}</code></pre>", escape_html(trimmed));
-        return ("Pano — Kod".to_string(), html, trimmed.to_string());
+        let title = if is_en {
+            "Clipboard — Code"
+        } else {
+            "Pano — Kod"
+        };
+        return (title.to_string(), html, trimmed.to_string());
     }
 
+    let fallback_title = if is_en { "Clipboard Note" } else { "Pano Notu" };
     let first_line = trimmed
         .lines()
         .find(|l| !l.trim().is_empty())
-        .unwrap_or("Pano Notu")
+        .unwrap_or(fallback_title)
         .trim();
     let title: String = if first_line.chars().count() > 42 {
         let mut s: String = first_line.chars().take(42).collect();
@@ -123,14 +135,14 @@ pub fn text_to_note_payload(text: &str) -> (String, String, String) {
 
 pub fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
-        return Err("Geçersiz görsel boyutu".to_string());
+        return Err("Invalid image dimensions".to_string());
     }
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| "Görsel boyutu taşması".to_string())?;
+        .ok_or_else(|| "Image size overflow".to_string())?;
     if rgba.len() < expected {
-        return Err("Eksik piksel verisi".to_string());
+        return Err("Incomplete pixel data".to_string());
     }
 
     let mut buf = Vec::new();
@@ -140,70 +152,53 @@ pub fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder
             .write_header()
-            .map_err(|e| format!("PNG başlığı yazılamadı: {e}"))?;
+            .map_err(|e| format!("Failed to write PNG header: {e}"))?;
         writer
             .write_image_data(&rgba[..expected])
-            .map_err(|e| format!("PNG verisi yazılamadı: {e}"))?;
+            .map_err(|e| format!("Failed to write PNG image data: {e}"))?;
         writer
             .finish()
-            .map_err(|e| format!("PNG sonlandırılamadı: {e}"))?;
+            .map_err(|e| format!("Failed to finalize PNG: {e}"))?;
     }
     Ok(buf)
 }
 
 fn save_png_attachment(attachments_dir: &Path, png_bytes: &[u8]) -> Result<String, String> {
     std::fs::create_dir_all(attachments_dir)
-        .map_err(|e| format!("Ek dosya klasörü oluşturulamadı: {e}"))?;
+        .map_err(|e| format!("Failed to create attachments directory: {e}"))?;
     let path = attachments_dir.join(format!("{}.png", Uuid::new_v4()));
-    std::fs::write(&path, png_bytes).map_err(|e| format!("Pano görseli kaydedilemedi: {e}"))?;
+    std::fs::write(&path, png_bytes)
+        .map_err(|e| format!("Failed to save clipboard image: {e}"))?;
     Ok(path.to_string_lossy().to_string())
 }
 
-/// Captures the current OS clipboard (image or text/code) and creates + opens a new sticky note.
-/// Falls back to an empty note if the clipboard is empty.
+/// Captures the current OS clipboard and creates + opens a new sticky note.
+/// Prefers non-empty text over bitmap images so rich copies from Word/Excel/browsers
+/// capture editable text instead of a bitmap rendering; falls back to image if no text.
 pub fn capture_clipboard_to_note(app: &AppHandle) -> Result<NoteRecord, String> {
     let state = app.state::<AppState>();
+    let locale = state.db.get_app_locale();
+    let is_en = locale == "en";
+    let clip_tag = clipboard_tag(&state.db.list_tags().unwrap_or_default(), is_en);
+    let tag = clip_tag.as_str();
 
     let input = match arboard::Clipboard::new() {
         Ok(mut cb) => {
-            if let Ok(img) = cb.get_image() {
-                let dims = u32::try_from(img.width)
-                    .ok()
-                    .zip(u32::try_from(img.height).ok());
-                if let Some((w, h)) = dims {
-                    if let Ok(png_bytes) = encode_rgba_to_png(w, h, img.bytes.as_ref()) {
-                        let saved_path = save_png_attachment(&state.attachments_dir, &png_bytes)?;
-                        let encoded = encode_uri_component_simple(&saved_path);
-                        CreateNoteInput {
-                            title: Some("Pano — Ekran Görüntüsü".to_string()),
-                            content: Some(format!(
-                                "<p><img src=\"stash-local://{encoded}\" alt=\"Pano görseli\" /></p>"
-                            )),
-                            plain_text: Some("[Ekran görüntüsü]".to_string()),
-                            color: None,
-                            tags: Some(vec!["pano".to_string()]),
-                        }
-                    } else {
-                        CreateNoteInput::default()
-                    }
-                } else {
-                    CreateNoteInput::default()
-                }
-            } else if let Ok(text) = cb.get_text() {
-                if text.trim().is_empty() {
-                    CreateNoteInput::default()
-                } else {
-                    let (title, html, plain) = text_to_note_payload(&text);
+            if let Ok(text) = cb.get_text() {
+                if !text.trim().is_empty() {
+                    let (title, html, plain) = text_to_note_payload(&text, &locale);
                     CreateNoteInput {
                         title: Some(title),
                         content: Some(html),
                         plain_text: Some(plain),
                         color: None,
-                        tags: Some(vec!["pano".to_string()]),
+                        tags: Some(vec![tag.to_string()]),
                     }
+                } else {
+                    capture_image_from_clipboard(&mut cb, &state.attachments_dir, is_en, tag)?
                 }
             } else {
-                CreateNoteInput::default()
+                capture_image_from_clipboard(&mut cb, &state.attachments_dir, is_en, tag)?
             }
         }
         Err(_) => CreateNoteInput::default(),
@@ -215,6 +210,58 @@ pub fn capture_clipboard_to_note(app: &AppHandle) -> Result<NoteRecord, String> 
     Ok(note)
 }
 
+/// Picks the tag for clipboard notes. Once either `pano` or `clipboard` is in use it keeps
+/// being reused, so switching the UI language does not split clipboard notes across two tags.
+fn clipboard_tag(known_tags: &[String], is_en: bool) -> String {
+    let (preferred, other) = if is_en {
+        ("clipboard", "pano")
+    } else {
+        ("pano", "clipboard")
+    };
+    let in_use = |name: &str| known_tags.iter().any(|t| t == name);
+    if in_use(preferred) || !in_use(other) {
+        preferred.to_string()
+    } else {
+        other.to_string()
+    }
+}
+
+fn capture_image_from_clipboard(
+    cb: &mut arboard::Clipboard,
+    attachments_dir: &Path,
+    is_en: bool,
+    tag: &str,
+) -> Result<CreateNoteInput, String> {
+    let Ok(img) = cb.get_image() else {
+        return Ok(CreateNoteInput::default());
+    };
+    let Some((w, h)) = u32::try_from(img.width)
+        .ok()
+        .zip(u32::try_from(img.height).ok())
+    else {
+        return Ok(CreateNoteInput::default());
+    };
+    let Ok(png_bytes) = encode_rgba_to_png(w, h, img.bytes.as_ref()) else {
+        return Ok(CreateNoteInput::default());
+    };
+    let saved_path = save_png_attachment(attachments_dir, &png_bytes)?;
+    let encoded = encode_uri_component_simple(&saved_path);
+    let (title, alt, plain) = if is_en {
+        ("Clipboard — Screenshot", "Clipboard image", "[Screenshot]")
+    } else {
+        ("Pano — Ekran Görüntüsü", "Pano görseli", "[Ekran görüntüsü]")
+    };
+    Ok(CreateNoteInput {
+        title: Some(title.to_string()),
+        content: Some(format!(
+            "<p><img src=\"stash-local://{encoded}\" alt=\"{alt}\" /></p>"
+        )),
+        plain_text: Some(plain.to_string()),
+        color: None,
+        tags: Some(vec![tag.to_string()]),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,7 +269,7 @@ mod tests {
     #[test]
     fn converts_plain_text_and_escapes_html_safely() {
         let (title, html, plain) =
-            text_to_note_payload("Alışveriş <script>alert(1)</script>\n\nSüt & Ekmek");
+            text_to_note_payload("Alışveriş <script>alert(1)</script>\n\nSüt & Ekmek", "tr");
         assert!(title.starts_with("Alışveriş"));
         assert!(html.contains("&lt;script&gt;"));
         assert!(html.contains("Süt &amp; Ekmek"));
@@ -231,17 +278,31 @@ mod tests {
     }
 
     #[test]
-    fn detects_code_snippets_and_wraps_in_pre_code() {
+    fn detects_code_snippets_and_localizes_title() {
         let snippet = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}";
-        let (title, html, _) = text_to_note_payload(snippet);
-        assert_eq!(title, "Pano — Kod");
+        let (title_tr, html, _) = text_to_note_payload(snippet, "tr");
+        assert_eq!(title_tr, "Pano — Kod");
         assert!(html.starts_with("<pre><code>"));
         assert!(html.contains("pub fn add"));
+
+        let (title_en, _, _) = text_to_note_payload(snippet, "en");
+        assert_eq!(title_en, "Clipboard — Code");
+    }
+
+    #[test]
+    fn clipboard_tag_reuses_the_tag_already_in_use() {
+        assert_eq!(clipboard_tag(&[], true), "clipboard");
+        assert_eq!(clipboard_tag(&[], false), "pano");
+        assert_eq!(clipboard_tag(&["pano".to_string()], true), "pano");
+        assert_eq!(clipboard_tag(&["clipboard".to_string()], false), "clipboard");
+        assert_eq!(
+            clipboard_tag(&["pano".to_string(), "clipboard".to_string()], true),
+            "clipboard"
+        );
     }
 
     #[test]
     fn encodes_rgba_pixels_into_valid_png() {
-        // 2x2 RGBA pixels (16 bytes)
         let rgba = [255u8, 0, 0, 255].repeat(4);
         let bytes = encode_rgba_to_png(2, 2, &rgba).expect("encode 2x2 png");
         assert_eq!(&bytes[0..8], b"\x89PNG\r\n\x1a\n");

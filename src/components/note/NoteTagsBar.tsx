@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Hash, Plus, X } from "lucide-react";
 
-import { getMessages, type AppLocale } from "@/lib/i18n";
+import { foldForMatch, getMessages, type AppLocale } from "@/lib/i18n";
 import { normalizeTagClient } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
 
@@ -41,10 +41,11 @@ export function NoteTagsBar({
   }, [isAdding]);
 
   const filteredSuggestions = useMemo(() => {
-    const q = normalizeTagClient(draft);
+    const q = foldForMatch(draft.trim().replace(/^#+/, "").trim());
+    const existingFolded = new Set(tags.map(foldForMatch));
     return suggestions
-      .filter((s) => !tags.includes(s))
-      .filter((s) => (!q ? true : s.toLocaleLowerCase("tr-TR").includes(q)))
+      .filter((s) => !existingFolded.has(foldForMatch(s)))
+      .filter((s) => (!q ? true : foldForMatch(s).includes(q)))
       .slice(0, 5);
   }, [suggestions, tags, draft]);
 
@@ -53,11 +54,12 @@ export function NoteTagsBar({
   }
 
   const addTag = (raw: string) => {
-    const cleaned = normalizeTagClient(raw);
+    const cleaned = normalizeTagClient(raw, locale);
+    const cleanedFold = foldForMatch(cleaned);
     if (
       !cleaned ||
       Array.from(cleaned).length > 28 ||
-      tags.includes(cleaned) ||
+      tags.some((existing) => foldForMatch(existing) === cleanedFold) ||
       tags.length >= 10
     ) {
       setDraft("");

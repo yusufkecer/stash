@@ -31,6 +31,7 @@ import {
 
 import { CommandPalette } from "@/components/command/CommandPalette";
 import {
+  foldForMatch,
   getThemeLabel,
   useAppLocale,
   type AppLocale,
@@ -269,7 +270,8 @@ export function HubApp() {
   }, [selectedTag, allTags]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().replace(/^#+/, "").toLocaleLowerCase("tr-TR");
+    const q = foldForMatch(query.trim().replace(/^#+/, ""));
+    const selectedTagFold = selectedTag ? foldForMatch(selectedTag) : null;
     return notes.filter((n) => {
       if (section === "active" && (n.is_archived || n.deleted_at)) return false;
       if (section === "archive" && (!n.is_archived || n.deleted_at)) {
@@ -279,21 +281,21 @@ export function HubApp() {
 
       if (
         section !== "trash" &&
-        selectedTag &&
-        !(n.tags ?? []).includes(selectedTag)
+        selectedTagFold &&
+        !(n.tags ?? []).some((tag) => foldForMatch(tag) === selectedTagFold)
       ) {
         return false;
       }
 
       if (!q) return true;
-      if (n.title.toLocaleLowerCase("tr-TR").includes(q)) return true;
-      if ((n.tags ?? []).some((t) => t.toLocaleLowerCase("tr-TR").includes(q))) {
+      if (foldForMatch(n.title).includes(q)) return true;
+      if ((n.tags ?? []).some((tag) => foldForMatch(tag).includes(q))) {
         return true;
       }
       return n.tabs.some(
-        (t) =>
-          t.title.toLocaleLowerCase("tr-TR").includes(q) ||
-          t.plain_text.toLocaleLowerCase("tr-TR").includes(q)
+        (tab) =>
+          foldForMatch(tab.title).includes(q) ||
+          foldForMatch(tab.plain_text).includes(q)
       );
     });
   }, [notes, query, section, selectedTag]);
@@ -956,7 +958,7 @@ export function HubApp() {
                     className="text-[10px]"
                     style={{ color: hubTheme.muted }}
                   >
-                    Ctrl+Alt+V
+                    Alt+Shift+V
                   </span>
                 </button>
               </div>

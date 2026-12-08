@@ -48,7 +48,7 @@ Built with **Rust + Tauri v2**, **React 19 + TypeScript + Tailwind CSS v4**, **T
 #### Speed, Search & Automation
 - **Quick Command Palette (`Ctrl + K`):** Spotlight-style keyboard launcher in both Notes and Hub to jump to any note, filter by `#tag`, create templates, switch language, or run quick window actions.
 - **Ready-Made Templates:** Spin up *Daily Plan*, *Meeting Notes*, *Code / Snippet*, or *Quick Checklist* notes in one click.
-- **Global Clipboard Capture (`Ctrl + Alt + V`):** Turn clipboard text, code snippets, or screenshots into a new `#pano` sticky note from anywhere in Windows without interfering with `Ctrl+Shift+V`.
+- **Global Clipboard Capture (`Alt + Shift + V`):** Turn clipboard text, code snippets, or screenshots into a new sticky note from anywhere in Windows without interfering with `Ctrl+Shift+V` or `AltGr+V`.
 - **In-Note Search (`Ctrl + F`):** Live cross-mark search with inline match highlighting, active match navigation (`Enter` / `Shift+Enter`), and match counter.
 - **Reminders & Native Notifications:** Quick presets (15m, 1h, 3h, Tomorrow 09:00) or custom date/time with native Windows notifications.
 - **Central Notes Hub:** Manage Active, Archive, and Trash sections, search across all titles/tabs/tags, apply bulk opacity/font/docking settings, toggle Windows Autostart, and switch UI language live (**EN / TR**).
@@ -64,7 +64,7 @@ Built with **Rust + Tauri v2**, **React 19 + TypeScript + Tailwind CSS v4**, **T
 | Shortcut | Scope | Action |
 | :--- | :--- | :--- |
 | `Ctrl + Shift + N` | Global (Windows) | Create & open a new sticky note |
-| `Ctrl + Alt + V` | Global (Windows) | Create a sticky note from clipboard (text, code, or screenshot) |
+| `Alt + Shift + V` | Global (Windows) | Create a sticky note from clipboard (text, code, or screenshot) |
 | `Ctrl + K` | Note & Hub | Open Quick Command Palette |
 | `Ctrl + F` | Note & Hub | Find in active note / Focus Hub search |
 | `Ctrl + N` | Note & Hub | Create a new sticky note |
@@ -135,7 +135,7 @@ npm run tauri build
 #### Hız, Arama & Otomasyon
 - **Hızlı Komut Paleti (`Ctrl + K`):** Not içinde veya Hub'da anında not ara/aç, `#etiket` filtrele, hazır şablon oluştur, dil değiştir veya pencere aksiyonu çalıştır.
 - **Hazır Not Şablonları:** Tek tıkla *Günlük Plan*, *Toplantı Notu*, *Kod / Snippet* veya *Hızlı Checklist* oluştur.
-- **Global Pano Yakalama (`Ctrl + Alt + V`):** Windows'ta neredeysen panodaki metni, kodu veya ekran görüntüsünü tek kısayolla anında yeni yapışkan nota dönüştür (standart `Ctrl+Shift+V` düz yapıştırma kısayolunu bozmaz).
+- **Global Pano Yakalama (`Alt + Shift + V`):** Windows'ta neredeysen panodaki metni, kodu veya ekran görüntüsünü tek kısayolla anında yeni yapışkan nota dönüştür (`Ctrl+Shift+V` veya `AltGr+V` kısayollarını bozmaz).
 - **Not İçi Arama (`Ctrl + F`):** Stil/işaretler arası eşleşme bulma, canlı sarı/turuncu vurgulama, eşleşme sayacı (`1/4`) ve `Enter` / `Shift+Enter` ile geçiş.
 - **Hatırlatıcılar & Yerel Bildirimler:** Hazır kısayollar (15 dk, 1 sa, 3 sa, Yarın 09:00) veya özel tarih/saat ile yerel Windows bildirimleri.
 - **Merkezi Not Yöneticisi (Hub):** Aktif / Arşiv / Çöp sekmeleri, tüm sekme ve etiketlerde anlık arama, toplu görünüm/sabitleme ayarları, Windows ile otomatik başlatma ve canlı **TR / EN** dil değişimi.
@@ -151,7 +151,7 @@ npm run tauri build
 | Kısayol | Kapsam | İşlev |
 | :--- | :--- | :--- |
 | `Ctrl + Shift + N` | Global (Windows) | Yeni yapışkan not oluştur ve aç |
-| `Ctrl + Alt + V` | Global (Windows) | Panodaki metin, kod veya ekran görüntüsünden not oluştur |
+| `Alt + Shift + V` | Global (Windows) | Panodaki metin, kod veya ekran görüntüsünden not oluştur |
 | `Ctrl + K` | Not & Hub | Hızlı Komut Paletini aç |
 | `Ctrl + F` | Not & Hub | Not içinde ara / Hub aramasına odaklan |
 | `Ctrl + N` | Not & Hub | Yeni not oluştur |

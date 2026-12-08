@@ -39,7 +39,9 @@ export function toDisplayAssetUrl(filePathOrDataUrl: string): string {
 function isSafeLocalAttachmentPath(decoded: string): boolean {
   const trimmed = decoded.trim();
   if (!trimmed) return false;
-  if (/[<>"'\0]/.test(trimmed)) return false;
+  // Note: apostrophe (') is legal in Windows usernames (e.g. C:\Users\O'Brien\...)
+  // and safe here because we assign the resolved URL via DOM img.setAttribute("src", ...).
+  if (/[<>"\0]/.test(trimmed)) return false;
   // Reject UNC or mixed-slash network paths (\\, //, \/, /\)
   if (/^[/\\]{2}/.test(trimmed)) return false;
   // Reject URI schemes (http:, https:, data:, javascript:, asset:, file:, etc.)
@@ -87,17 +89,27 @@ export function hydrateLocalAssets(html: string): string {
   }
 }
 
-export function normalizeTagClient(raw: string): string {
-  return raw.trim().replace(/^#+/, "").trim().toLocaleLowerCase("tr-TR");
+export function normalizeTagClient(
+  raw: string,
+  locale: "tr" | "en" = "tr"
+): string {
+  const stripped = raw.trim().replace(/^#+/, "").trim();
+  return locale === "en"
+    ? stripped.replace(/İ/g, "i").toLowerCase()
+    : stripped.toLocaleLowerCase("tr-TR");
 }
 
-export function normalizeTagListClient(rawList: string[]): string[] {
+export function normalizeTagListClient(
+  rawList: string[],
+  locale: "tr" | "en" = "tr"
+): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of rawList) {
-    const norm = normalizeTagClient(item);
-    if (!norm || Array.from(norm).length > 28 || seen.has(norm)) continue;
-    seen.add(norm);
+    const norm = normalizeTagClient(item, locale);
+    const foldKey = norm.replace(/[İIı]/g, "i").toLowerCase();
+    if (!norm || Array.from(norm).length > 28 || seen.has(foldKey)) continue;
+    seen.add(foldKey);
     out.push(norm);
     if (out.length >= 10) break;
   }
@@ -197,7 +209,7 @@ function updateMockNote(
 ): NoteRecord {
   const list = loadMockNotes();
   const idx = list.findIndex((n) => n.id === id);
-  if (idx === -1) throw new Error("Not bulunamadı");
+  if (idx === -1) throw new Error("Note not found");
   const next = updater(list[idx]);
   list[idx] = next;
   saveMockNotes(list);
@@ -339,7 +351,7 @@ export const stashApi = {
       const now = new Date().toISOString();
       return updateMockNote(input.note_id, (n) => {
         if (!n.tabs.some((t) => t.id === input.tab_id)) {
-          throw new Error("Sekme bulunamadı");
+          throw new Error("Tab not found");
         }
         return {
           ...n,
@@ -580,7 +592,9 @@ export const stashApi = {
 
   async updateNoteTags(id: string, tags: string[]): Promise<NoteRecord> {
     if (!isTauriRuntime()) {
-      const cleaned = normalizeTagListClient(tags);
+      const mockLocale =
+        localStorage.getItem(MOCK_LOCALE_KEY) === "en" ? "en" : "tr";
+      const cleaned = normalizeTagListClient(tags, mockLocale);
       return updateMockNote(id, (n) => ({
         ...n,
         tags: cleaned,
@@ -843,9 +857,7 @@ export const stashApi = {
   async revealCurrentWindow(): Promise<void> {
     if (!isTauriRuntime()) return;
     try {
-      const win = getCurrentWindow();
-      await win.show();
-      await win.setFocus();
+      await invoke("reveal_window");
     } catch {
       // ignore if window already closed
     }

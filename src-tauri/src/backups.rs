@@ -30,7 +30,7 @@ pub fn run_daily_backup_for_date(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     std::fs::create_dir_all(backups_dir)
-        .map_err(|e| format!("Yedekleme klasörü oluşturulamadı: {e}"))?;
+        .map_err(|e| format!("Failed to create backups directory: {e}"))?;
 
     let target = backups_dir.join(backup_filename_for_date(date_ymd));
     if target.exists() {
@@ -50,10 +50,10 @@ pub fn run_daily_backup_for_date(
 
     let payload = serde_json::to_string_pretty(&notes).map_err(|e| e.to_string())?;
     let tmp = backups_dir.join(format!(".stash-backup-{date_ymd}-{}.tmp", Uuid::new_v4()));
-    std::fs::write(&tmp, payload).map_err(|e| format!("Yedek yazılamadı: {e}"))?;
+    std::fs::write(&tmp, payload).map_err(|e| format!("Failed to write backup: {e}"))?;
     std::fs::rename(&tmp, &target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        format!("Yedek dosyası taşınamadı: {e}")
+        format!("Failed to move backup file into place: {e}")
     })?;
 
     prune_old_backups(backups_dir, MAX_DAILY_BACKUPS);
@@ -99,7 +99,7 @@ pub fn start_backup_loop(app: AppHandle) {
         loop {
             if let Some(state) = app.try_state::<AppState>() {
                 if let Err(err) = run_daily_backup(&state.db, &state.backups_dir) {
-                    eprintln!("Otomatik yedekleme hatası: {err}");
+                    eprintln!("Automatic backup failed: {err}");
                 }
                 let _ = attachments::cleanup_orphan_attachments(&state.db, &state.attachments_dir);
             }

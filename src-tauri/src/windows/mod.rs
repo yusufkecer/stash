@@ -96,14 +96,24 @@ pub fn start_geometry_flush_loop(app: AppHandle) {
 fn schedule_reveal_fallback(app: &AppHandle, label: String, should_focus: bool) {
     let hide_gen = app
         .try_state::<AppState>()
-        .map(|s| s.hide_generation.load(Ordering::SeqCst))
+        .map(|s| {
+            let gen = s.hide_generation.load(Ordering::SeqCst);
+            let mut map = s
+                .window_open_generation
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            map.insert(label.clone(), gen);
+            gen
+        })
         .unwrap_or(0);
     let handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(1600));
-        if let Some(state) = handle.try_state::<AppState>() {
-            if state.hide_generation.load(Ordering::SeqCst) != hide_gen {
-                return;
+        if label.starts_with("note-") {
+            if let Some(state) = handle.try_state::<AppState>() {
+                if state.hide_generation.load(Ordering::SeqCst) != hide_gen {
+                    return;
+                }
             }
         }
         if let Some(win) = handle.get_webview_window(&label) {
@@ -115,6 +125,45 @@ fn schedule_reveal_fallback(app: &AppHandle, label: String, should_focus: bool) 
             }
         }
     });
+}
+
+pub fn hub_window_title(locale: &str) -> &'static str {
+    if locale == "en" {
+        "Stash — Notes Manager"
+    } else {
+        "Stash — Not Yöneticisi"
+    }
+}
+
+/// Keeps the Hub's OS window title (taskbar / Alt+Tab) in the active UI language.
+pub fn update_hub_title(app: &AppHandle, locale: &str) {
+    if let Some(hub) = app.get_webview_window("hub") {
+        let _ = hub.set_title(hub_window_title(locale));
+    }
+}
+
+/// Reveals a window after React finishes painting, respecting `hide_all_notes`
+/// if invoked while a note window was still bootstrapping.
+pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) {
+    let label = window.label();
+    if label.starts_with("note-") {
+        if let Some(state) = app.try_state::<AppState>() {
+            let current_gen = state.hide_generation.load(Ordering::SeqCst);
+            let open_gen = state
+                .window_open_generation
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(label)
+                .copied();
+            if let Some(recorded) = open_gen {
+                if recorded != current_gen {
+                    return;
+                }
+            }
+        }
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 fn monitor_logical_rect(m: &Monitor) -> (f64, f64, f64, f64) {
@@ -209,7 +258,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         .always_on_top(note.window.is_pinned || is_docked)
         .resizable(!is_docked && !is_collapsed)
         .build()
-        .map_err(|e| format!("Not penceresi oluşturulamadı: {e}"))?;
+        .map_err(|e| format!("Failed to create note window: {e}"))?;
 
     apply_window_vibrancy(&window);
     schedule_reveal_fallback(app, label.clone(), true);
@@ -275,6 +324,11 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             // Flush any pending Move/Resize before closing or exiting so last geometry is never lost.
             let state = app_handle.state::<AppState>();
             state.flush_window_geometry(&tracked_id);
+            state
+                .window_open_generation
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&tracked_label);
             // Preserve `is_open = true` during app exit / OS reboot so notes reopen automatically.
             if state.is_exiting.load(Ordering::SeqCst) {
                 return;
@@ -325,7 +379,7 @@ pub fn set_note_pinned(app: &AppHandle, note_id: &str, pinned: bool) -> Result<N
     let mut record = state
         .db
         .get_note(note_id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     record.window.is_pinned = pinned;
     state.db.update_window_state(note_id, &record.window)?;
@@ -345,7 +399,7 @@ pub fn set_note_locked(app: &AppHandle, note_id: &str, locked: bool) -> Result<N
     let mut record = state
         .db
         .get_note(note_id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     record.window.is_locked = locked;
     state.db.update_window_state(note_id, &record.window)?;
@@ -367,7 +421,7 @@ pub fn set_note_collapsed(
     let mut record = state
         .db
         .get_note(note_id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     let mut was_docked = false;
     let mut restored_pos: Option<(f64, f64)> = None;
@@ -474,7 +528,7 @@ pub fn set_note_docked(
     let mut record = state
         .db
         .get_note(note_id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     let (target_x, target_y, target_w, target_h) = match side {
         Some(dock_side) => {
@@ -803,8 +857,13 @@ pub fn open_hub_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
+    let locale = app
+        .try_state::<AppState>()
+        .map(|state| state.db.get_app_locale())
+        .unwrap_or_else(|| "tr".to_string());
+    let hub_title = hub_window_title(&locale);
     let window = WebviewWindowBuilder::new(app, "hub", WebviewUrl::App("hub.html".into()))
-        .title("Stash — Not Yöneticisi")
+        .title(hub_title)
         .inner_size(900.0, 620.0)
         .min_inner_size(680.0, 440.0)
         .center()
@@ -814,7 +873,7 @@ pub fn open_hub_window(app: &AppHandle) -> Result<(), String> {
         .shadow(true)
         .resizable(true)
         .build()
-        .map_err(|e| format!("Hub penceresi açılamadı: {e}"))?;
+        .map_err(|e| format!("Failed to open Hub window: {e}"))?;
 
     apply_window_vibrancy(&window);
     schedule_reveal_fallback(app, "hub".to_string(), true);
@@ -827,7 +886,7 @@ pub fn archive_note(app: &AppHandle, note_id: &str, archived: bool) -> Result<No
     let mut record = state
         .db
         .get_note(note_id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     record.is_archived = archived;
     record.updated_at = utc_now_iso();
@@ -852,7 +911,7 @@ pub fn trash_note(app: &AppHandle, note_id: &str) -> Result<NoteRecord, String> 
     let mut record = state
         .db
         .get_note(note_id)?
-        .ok_or_else(|| "Not bulunamadı".to_string())?;
+        .ok_or_else(|| "Note not found".to_string())?;
 
     let now = utc_now_iso();
     record.deleted_at = Some(now.clone());

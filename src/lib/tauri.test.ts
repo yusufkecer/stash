@@ -176,7 +176,7 @@ describe("stashApi — offline mock lifecycle", () => {
         content: "<p>Ezilen</p>",
         plain_text: "Ezilen",
       })
-    ).rejects.toThrow("Sekme bulunamadı");
+    ).rejects.toThrow("Tab not found");
 
     const intact = await stashApi.getNote(note.id);
     expect(intact.tabs[0].plain_text).toBe("Orijinal");
@@ -310,5 +310,12 @@ describe("stashApi — Tauri Rust IPC command contract", () => {
     expect(welcome?.checklist_done).toBe(1);
     expect(welcome?.checklist_total).toBe(3);
     expect("content" in (welcome?.tabs[0] ?? {})).toBe(false);
+  });
+
+  it("routes revealCurrentWindow through backend reveal_window command in Tauri runtime", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    invokeMock.mockResolvedValueOnce(undefined);
+    await stashApi.revealCurrentWindow();
+    expect(invokeMock).toHaveBeenLastCalledWith("reveal_window");
   });
 });

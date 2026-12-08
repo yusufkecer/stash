@@ -1,14 +1,16 @@
+use std::collections::HashMap;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use uuid::Uuid;
 
 use crate::db::Database;
 
-/// Minimum age before an unreferenced attachment may be removed (8 days:
-/// daily JSON backups are kept for 7 days and do not embed image binaries).
-pub const ORPHAN_ATTACHMENT_MAX_AGE: Duration = Duration::from_secs(8 * 24 * 60 * 60);
+/// Minimum continuous orphan duration before an unreferenced attachment may be removed
+/// (8 days: daily JSON backups are kept for 7 days and do not embed image binaries).
+pub const ORPHAN_ATTACHMENT_MAX_AGE_SECS: u64 = 8 * 24 * 60 * 60;
+const ORPHANS_STATE_FILENAME: &str = ".orphans.json";
 
 pub fn is_network_or_unc_path(path: &str) -> bool {
     let trimmed = path.trim();
@@ -24,7 +26,7 @@ pub fn save_pasted_image(
     mime_type: &str,
 ) -> Result<String, String> {
     std::fs::create_dir_all(attachments_dir)
-        .map_err(|e| format!("Ek dosya klasörü oluşturulamadı: {e}"))?;
+        .map_err(|e| format!("Failed to create attachments directory: {e}"))?;
 
     let cleaned = match base64_data.split_once(",") {
         Some((_, raw)) => raw,
@@ -33,7 +35,7 @@ pub fn save_pasted_image(
 
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(cleaned.trim())
-        .map_err(|e| format!("Görsel verisi çözümlenemedi: {e}"))?;
+        .map_err(|e| format!("Failed to decode image data: {e}"))?;
 
     let ext = match mime_type.to_lowercase().as_str() {
         "image/jpeg" | "image/jpg" => "jpg",
@@ -46,21 +48,21 @@ pub fn save_pasted_image(
     let file_path = attachments_dir.join(filename);
 
     std::fs::write(&file_path, bytes)
-        .map_err(|e| format!("Görsel diske kaydedilemedi: {e}"))?;
+        .map_err(|e| format!("Failed to save image to disk: {e}"))?;
 
     Ok(file_path.to_string_lossy().to_string())
 }
 
-/// Copies a locally dropped image file into `$APPDATA/attachments` so it stays
-/// within Tauri's assetProtocol scope and survives if the original file is moved or deleted.
+/// Copies a locally dropped image file into `$DATA/Stash/attachments` by writing fresh bytes
+/// (never preserving an old source mtime) so it stays within Tauri's assetProtocol scope.
 pub fn copy_dropped_image(attachments_dir: &Path, source_path: &str) -> Result<String, String> {
     if is_network_or_unc_path(source_path) {
-        return Err("Ağ yollarından görsel kopyalanamaz".to_string());
+        return Err("Images cannot be copied from network paths".to_string());
     }
 
     let src = Path::new(source_path);
     if !src.is_file() {
-        return Err("Kaynak görsel dosyası bulunamadı".to_string());
+        return Err("Source image file not found".to_string());
     }
 
     let ext = src
@@ -68,38 +70,72 @@ pub fn copy_dropped_image(attachments_dir: &Path, source_path: &str) -> Result<S
         .and_then(|e| e.to_str())
         .map(|e| e.to_lowercase())
         .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif"))
-        .ok_or_else(|| "Desteklenmeyen görsel uzantısı".to_string())?;
+        .ok_or_else(|| "Unsupported image extension".to_string())?;
 
     std::fs::create_dir_all(attachments_dir)
-        .map_err(|e| format!("Ek dosya klasörü oluşturulamadı: {e}"))?;
+        .map_err(|e| format!("Failed to create attachments directory: {e}"))?;
 
+    let bytes = std::fs::read(src).map_err(|e| format!("Failed to read image: {e}"))?;
     let dest = attachments_dir.join(format!("{}.{ext}", Uuid::new_v4()));
-    // Stream into a freshly created file instead of `fs::copy`: on Windows `fs::copy` keeps the
-    // source's modified time, which would let orphan cleanup treat a just-dropped old photo as stale.
-    let copy_result = std::fs::File::open(src).and_then(|mut reader| {
-        let mut writer = std::fs::File::create(&dest)?;
-        std::io::copy(&mut reader, &mut writer)?;
-        Ok(())
-    });
-    if let Err(e) = copy_result {
-        let _ = std::fs::remove_file(&dest);
-        return Err(format!("Görsel kopyalanamadı: {e}"));
-    }
+    std::fs::write(&dest, bytes).map_err(|e| format!("Failed to save image: {e}"))?;
 
     Ok(dest.to_string_lossy().to_string())
 }
 
-/// Removes unreferenced files directly inside `attachments_dir` whose modified time
-/// is older than 8 days and whose filename does not appear in any tab's `content`
-/// (including archived and trashed notes). Never recurses into subdirectories or follows symlinks.
-pub fn cleanup_orphan_attachments(db: &Database, attachments_dir: &Path) -> usize {
-    cleanup_orphan_attachments_with_age(db, attachments_dir, ORPHAN_ATTACHMENT_MAX_AGE)
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs()
 }
 
-fn cleanup_orphan_attachments_with_age(
+fn load_orphan_state(attachments_dir: &Path) -> HashMap<String, u64> {
+    let state_path = attachments_dir.join(ORPHANS_STATE_FILENAME);
+    let Ok(raw) = std::fs::read_to_string(state_path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_orphan_state(attachments_dir: &Path, orphans: &HashMap<String, u64>) {
+    let state_path = attachments_dir.join(ORPHANS_STATE_FILENAME);
+    if orphans.is_empty() {
+        let _ = std::fs::remove_file(&state_path);
+        return;
+    }
+    let Ok(payload) = serde_json::to_string_pretty(orphans) else {
+        return;
+    };
+    let tmp_path = attachments_dir.join(format!(".orphans-{}.tmp", Uuid::new_v4()));
+    if std::fs::write(&tmp_path, payload).is_ok() {
+        if std::fs::rename(&tmp_path, &state_path).is_err() {
+            // Fallback on Windows if rename over existing target fails
+            let _ = std::fs::remove_file(&state_path);
+            if std::fs::rename(&tmp_path, &state_path).is_err() {
+                let _ = std::fs::remove_file(&tmp_path);
+            }
+        }
+    }
+}
+
+/// Removes unreferenced files directly inside `attachments_dir` only after they have been
+/// continuously unreferenced for at least 8 days (tracked in `.orphans.json`).
+/// If a previously orphaned file is referenced again (e.g., via undo or backup restore),
+/// its orphan timestamp is cleared. Never recurses into subdirectories or follows symlinks.
+pub fn cleanup_orphan_attachments(db: &Database, attachments_dir: &Path) -> usize {
+    cleanup_orphan_attachments_at(
+        db,
+        attachments_dir,
+        unix_now_secs(),
+        ORPHAN_ATTACHMENT_MAX_AGE_SECS,
+    )
+}
+
+pub fn cleanup_orphan_attachments_at(
     db: &Database,
     attachments_dir: &Path,
-    min_age: Duration,
+    now_secs: u64,
+    min_orphan_age_secs: u64,
 ) -> usize {
     if !attachments_dir.is_dir() {
         return 0;
@@ -113,7 +149,8 @@ fn cleanup_orphan_attachments_with_age(
         return 0;
     };
 
-    let now = SystemTime::now();
+    let mut orphans = load_orphan_state(attachments_dir);
+    let mut existing_files = std::collections::HashSet::new();
     let mut removed = 0usize;
 
     for entry in entries.flatten() {
@@ -126,28 +163,41 @@ fn cleanup_orphan_attachments_with_age(
             continue;
         }
 
-        let Ok(modified) = meta.modified() else {
-            continue;
-        };
-        let Ok(age) = now.duration_since(modified) else {
-            continue;
-        };
-        if age < min_age {
-            continue;
-        }
-
         let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if file_name.is_empty() {
+        if file_name.is_empty() || file_name.starts_with('.') {
             continue;
         }
 
+        existing_files.insert(file_name.to_string());
+
         let is_referenced = contents.iter().any(|html| html.contains(file_name));
-        if !is_referenced && std::fs::remove_file(&path).is_ok() {
-            removed += 1;
+        if is_referenced {
+            orphans.remove(file_name);
+            continue;
+        }
+
+        match orphans.get(file_name).copied() {
+            None => {
+                // First time observed as unreferenced — start the 8-day grace clock regardless of file mtime
+                orphans.insert(file_name.to_string(), now_secs);
+            }
+            Some(first_seen) => {
+                if now_secs.saturating_sub(first_seen) >= min_orphan_age_secs {
+                    if std::fs::remove_file(&path).is_ok() {
+                        orphans.remove(file_name);
+                        existing_files.remove(file_name);
+                        removed += 1;
+                    }
+                }
+            }
         }
     }
+
+    // Prune tracking entries for files that no longer exist on disk
+    orphans.retain(|name, _| existing_files.contains(name));
+    save_orphan_state(attachments_dir, &orphans);
 
     removed
 }
@@ -193,34 +243,20 @@ mod tests {
 
         let src_png = src_dir.join("shot.png");
         std::fs::write(&src_png, b"png-bytes").unwrap();
-        // Source is a year old; the copy must still get a fresh modified time
-        let year_ago = SystemTime::now() - Duration::from_secs(365 * 24 * 60 * 60);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&src_png)
-            .unwrap()
-            .set_modified(year_ago)
-            .unwrap();
 
         let copied =
             copy_dropped_image(&dir, &src_png.to_string_lossy()).expect("copy dropped image");
         assert!(copied.starts_with(&dir.to_string_lossy().to_string()));
         assert_eq!(std::fs::read(&copied).unwrap(), b"png-bytes");
-        let copied_age = SystemTime::now()
-            .duration_since(std::fs::metadata(&copied).unwrap().modified().unwrap())
-            .unwrap_or_default();
-        assert!(
-            copied_age < ORPHAN_ATTACHMENT_MAX_AGE,
-            "dropped copy must not inherit the source's old modified time"
-        );
 
         // Reject non-image extension
         let src_exe = src_dir.join("evil.exe");
         std::fs::write(&src_exe, b"mz").unwrap();
         assert!(copy_dropped_image(&dir, &src_exe.to_string_lossy()).is_err());
 
-        // Reject UNC path
+        // Reject UNC & mixed-slash paths
         assert!(copy_dropped_image(&dir, "\\\\evil\\share\\shot.png").is_err());
+        assert!(copy_dropped_image(&dir, "\\/evil\\share\\shot.png").is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&src_dir);
@@ -289,41 +325,63 @@ mod tests {
         db.upsert_note(&active_note).unwrap();
         db.upsert_note(&trashed_note).unwrap();
 
-        let nine_days_ago = SystemTime::now() - Duration::from_secs(9 * 24 * 60 * 60);
-
-        let write_aged = |name: &str, make_old: bool| {
+        let thirty_days_ago = SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60);
+        let write_aged = |name: &str, make_old_mtime: bool| {
             let p = attach_dir.join(name);
             std::fs::write(&p, b"img").unwrap();
-            if make_old {
+            if make_old_mtime {
                 let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
-                f.set_modified(nine_days_ago).unwrap();
+                f.set_modified(thirty_days_ago).unwrap();
             }
             p
         };
 
         let referenced_old = write_aged("referenced.png", true);
         let trashed_old = write_aged("trashed-ref.png", true);
-        let fresh_orphan = write_aged("fresh-orphan.png", false);
-        let stale_orphan = write_aged("stale-orphan.png", true);
+        // Old mtime (30 days) that JUST became orphaned today -> MUST NOT be deleted on day 0
+        let old_newly_orphaned = write_aged("old-newly-orphaned.png", true);
+        let re_referenced = write_aged("re-referenced.png", true);
 
         // Subdirectory inside attachments must never be entered or deleted
         let sub_dir = attach_dir.join("nested");
         std::fs::create_dir_all(&sub_dir).unwrap();
         let nested_file = sub_dir.join("keep-nested.png");
         std::fs::write(&nested_file, b"nested").unwrap();
-        let nf = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&nested_file)
-            .unwrap();
-        nf.set_modified(nine_days_ago).unwrap();
 
-        let removed = cleanup_orphan_attachments(&db, &attach_dir);
-        assert_eq!(removed, 1);
+        let day_0: u64 = 1_700_000_000;
+        let day_5: u64 = day_0 + 5 * 24 * 60 * 60;
+        let day_9: u64 = day_0 + 9 * 24 * 60 * 60;
 
+        // Pass 1 (day 0): records newly orphaned files without deleting even 30-day-old files
+        assert_eq!(
+            cleanup_orphan_attachments_at(&db, &attach_dir, day_0, ORPHAN_ATTACHMENT_MAX_AGE_SECS),
+            0
+        );
+        assert!(old_newly_orphaned.exists(), "30-day-old file newly orphaned today must stay");
+        assert!(re_referenced.exists());
+
+        // Pass 2 (day 5): re_referenced is restored into a note -> its orphan record must clear
+        let restored_note = make_note(
+            "n-restored",
+            "<p><img src=\"http://asset.localhost/re-referenced.png\" /></p>",
+            None,
+        );
+        db.upsert_note(&restored_note).unwrap();
+        assert_eq!(
+            cleanup_orphan_attachments_at(&db, &attach_dir, day_5, ORPHAN_ATTACHMENT_MAX_AGE_SECS),
+            0
+        );
+        assert!(old_newly_orphaned.exists(), "orphan under 8 days must stay");
+
+        // Pass 3 (day 9): old_newly_orphaned has been continuously orphaned >= 8 days -> deleted!
+        assert_eq!(
+            cleanup_orphan_attachments_at(&db, &attach_dir, day_9, ORPHAN_ATTACHMENT_MAX_AGE_SECS),
+            1
+        );
         assert!(referenced_old.exists(), "referenced file must stay");
         assert!(trashed_old.exists(), "trashed-note referenced file must stay");
-        assert!(fresh_orphan.exists(), "recent orphan (< 8 days) must stay");
-        assert!(!stale_orphan.exists(), "old unreferenced orphan (> 8 days) must be deleted");
+        assert!(re_referenced.exists(), "re-referenced file must stay");
+        assert!(!old_newly_orphaned.exists(), "continuously orphaned >= 8 days must be deleted");
         assert!(nested_file.exists(), "files inside subdirectories must never be touched");
 
         let _ = std::fs::remove_file(&db_path);

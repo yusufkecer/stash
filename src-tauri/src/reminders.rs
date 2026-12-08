@@ -26,17 +26,24 @@ pub fn start_reminder_loop(app: AppHandle) {
         for (note_id, title) in due {
             let _ = state.db.mark_reminder_notified(&note_id);
 
-            let display_title = if title.trim().is_empty() {
-                "Stash Hatırlatıcı".to_string()
+            let is_en = state.db.get_app_locale() == "en";
+            let display_title = match (title.trim().is_empty(), is_en) {
+                (true, true) => "Stash Reminder".to_string(),
+                (true, false) => "Stash Hatırlatıcı".to_string(),
+                (false, true) => format!("Reminder: {}", title.trim()),
+                (false, false) => format!("Hatırlatıcı: {}", title.trim()),
+            };
+            let body = if is_en {
+                "It's time for your sticky note reminder."
             } else {
-                format!("Hatırlatıcı: {}", title.trim())
+                "Yapışkan notunun hatırlatma zamanı geldi."
             };
 
             let _ = app
                 .notification()
                 .builder()
                 .title(&display_title)
-                .body("Yapışkan notunun hatırlatma zamanı geldi.")
+                .body(body)
                 .show();
 
             if let Ok(Some(mut note)) = state.db.get_note(&note_id) {

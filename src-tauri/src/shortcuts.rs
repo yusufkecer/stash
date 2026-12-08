@@ -17,11 +17,13 @@ pub fn setup_shortcuts(app: &App) {
             }
         })
     {
-        eprintln!("Global kısayol (Ctrl+Shift+N) kaydedilemedi: {err}");
+        eprintln!("Failed to register global shortcut (Ctrl+Shift+N): {err}");
     }
 
-    // Use Ctrl+Alt+V so we never hijack OS-wide Ctrl+Shift+V ("Paste as plain text")
-    let clipboard_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyV);
+    // Alt+Shift+V: no Ctrl+Alt in the chord, because Windows reports AltGr as Ctrl+Alt and any
+    // Ctrl+Alt(+Shift) combination would swallow AltGr characters on some layouts. It also
+    // leaves Ctrl+Shift+V (paste as plain text) alone.
+    let clipboard_shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyV);
     if let Err(err) = app
         .global_shortcut()
         .on_shortcut(clipboard_shortcut, |app_handle, _shortcut, event| {
@@ -33,6 +35,6 @@ pub fn setup_shortcuts(app: &App) {
             }
         })
     {
-        eprintln!("Global kısayol (Ctrl+Alt+V) kaydedilemedi: {err}");
+        eprintln!("Failed to register global shortcut (Alt+Shift+V): {err}");
     }
 }

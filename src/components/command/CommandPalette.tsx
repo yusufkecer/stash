@@ -12,7 +12,7 @@ import {
   StickyNote,
 } from "lucide-react";
 
-import { getMessages, type AppLocale } from "@/lib/i18n";
+import { foldForMatch, getMessages, type AppLocale } from "@/lib/i18n";
 import { stashApi } from "@/lib/tauri";
 import { getNoteTemplates, type NoteTemplate } from "@/lib/templates";
 import { getTheme, type NoteTheme } from "@/lib/themes";
@@ -112,13 +112,13 @@ export function CommandPalette({
   }, [open]);
 
   const entries = useMemo<PaletteEntry[]>(() => {
-    const q = query.trim().replace(/^#+/, "").toLocaleLowerCase("tr-TR");
+    const q = foldForMatch(query.trim().replace(/^#+/, ""));
     const items: PaletteEntry[] = [];
     const templates = getNoteTemplates(locale);
 
     const matches = (...fields: Array<string | undefined>) => {
       if (!q) return true;
-      return fields.some((f) => f && f.toLocaleLowerCase("tr-TR").includes(q));
+      return fields.some((f) => f && foldForMatch(f).includes(q));
     };
 
     for (const act of extraActions) {
@@ -154,14 +154,14 @@ export function CommandPalette({
         "clipboard",
         "pano",
         "paste",
-        "ctrl+alt+v"
+        "alt+shift+v"
       )
     ) {
       items.push({
         id: "act-clip-note",
         group: t.groupActions,
         label: t.actClipboardNote,
-        subtitle: "Ctrl+Alt+V",
+        subtitle: "Alt+Shift+V",
         icon: "clipboard",
         run: async () => {
           await stashApi.captureClipboardNote();

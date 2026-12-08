@@ -5,7 +5,8 @@ use std::sync::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::{
-    count_checklist_progress, normalize_iso, DockSide, NoteRecord, NoteSummary, NoteTab,
+    canonicalize_tags, count_checklist_progress, fold_for_match, normalize_iso,
+    normalize_tags_for_locale, DockSide, NoteRecord, NoteSummary, NoteTab,
     NoteTabSummary, NoteWindowState, WindowBounds,
 };
 
@@ -17,11 +18,11 @@ impl Database {
     pub fn init(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Veritabanı klasörü oluşturulamadı: {e}"))?;
+                .map_err(|e| format!("Failed to create database directory: {e}"))?;
         }
 
         let conn = Connection::open(path)
-            .map_err(|e| format!("SQLite bağlantısı açılamadı: {e}"))?;
+            .map_err(|e| format!("Failed to open SQLite connection: {e}"))?;
 
         conn.execute_batch(
             "
@@ -85,7 +86,7 @@ impl Database {
             );
             ",
         )
-        .map_err(|e| format!("SQLite şeması oluşturulamadı: {e}"))?;
+        .map_err(|e| format!("Failed to create SQLite schema: {e}"))?;
 
         // Safe migrations for databases created before newer columns were added
         let _ = conn.execute("ALTER TABLE notes ADD COLUMN title_color TEXT", []);
@@ -108,6 +109,14 @@ impl Database {
         )
         .optional()
         .map_err(|e| e.to_string())
+    }
+
+    pub fn get_app_locale(&self) -> String {
+        self.get_setting("app_locale")
+            .ok()
+            .flatten()
+            .filter(|s| matches!(s.as_str(), "tr" | "en"))
+            .unwrap_or_else(|| "tr".to_string())
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
@@ -293,7 +302,7 @@ impl Database {
             .map_err(|e| e.to_string())?;
 
         if rows == 0 {
-            return Err("Sekme bulunamadı".to_string());
+            return Err("Tab not found".to_string());
         }
 
         if let Some(title) = note_title {
@@ -328,7 +337,7 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
         if rows == 0 {
-            return Err("Not bulunamadı".to_string());
+            return Err("Note not found".to_string());
         }
         Ok(())
     }
@@ -344,19 +353,29 @@ impl Database {
             .query_map([], |row| row.get::<_, String>(0))
             .map_err(|e| e.to_string())?;
 
-        let mut set = std::collections::BTreeSet::new();
+        // Keyed by the folded form so spellings that differ only by I/ı/İ/i casing
+        // (e.g. saved under different UI locales) show up as one tag.
+        let mut by_fold = std::collections::BTreeMap::new();
         for row in rows {
             if let Ok(raw) = row {
                 if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&raw) {
                     for tag in parsed {
                         if !tag.is_empty() {
-                            set.insert(tag);
+                            by_fold.entry(fold_for_match(&tag)).or_insert(tag);
                         }
                     }
                 }
             }
         }
-        Ok(set.into_iter().collect())
+        Ok(by_fold.into_values().collect())
+    }
+
+    /// Normalizes user/import tags for the active locale, then reuses the spelling of any
+    /// existing tag that folds to the same key so one word never becomes two tags.
+    pub fn normalize_tags(&self, raw: Vec<String>) -> Vec<String> {
+        let normalized = normalize_tags_for_locale(raw, &self.get_app_locale());
+        let known = self.list_tags().unwrap_or_default();
+        canonicalize_tags(normalized, &known)
     }
 
     /// Returns the raw HTML `content` of every tab across all notes (active, archived, and trashed)
@@ -390,7 +409,7 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
         if rows == 0 {
-            return Err("Not bulunamadı".to_string());
+            return Err("Note not found".to_string());
         }
         Ok(())
     }
@@ -508,39 +527,6 @@ impl Database {
             ],
         )
         .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    pub fn update_window_position(&self, note_id: &str, x: f64, y: f64) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "UPDATE note_windows SET x = ?2, y = ?3 WHERE note_id = ?1",
-            params![note_id, x, y],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    pub fn update_window_size(
-        &self,
-        note_id: &str,
-        width: f64,
-        height_opt: Option<f64>,
-    ) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
-        if let Some(h) = height_opt {
-            conn.execute(
-                "UPDATE note_windows SET width = ?2, height = ?3 WHERE note_id = ?1",
-                params![note_id, width, h],
-            )
-            .map_err(|e| e.to_string())?;
-        } else {
-            conn.execute(
-                "UPDATE note_windows SET width = ?2 WHERE note_id = ?1",
-                params![note_id, width],
-            )
-            .map_err(|e| e.to_string())?;
-        }
         Ok(())
     }
 
@@ -1045,8 +1031,20 @@ mod tests {
         assert!(loaded.window.is_pinned);
         assert_eq!(loaded.window.pre_dock_bounds.unwrap().width, 350.0);
 
-        db.update_window_position("n1", 500.0, 300.0).unwrap();
-        db.update_window_size("n1", 420.0, Some(480.0)).unwrap();
+        // While docked, flush_window_geometry updates position but ignores size
+        db.flush_window_geometry("n1", Some((500.0, 300.0)), Some((420.0, 480.0)))
+            .unwrap();
+        let while_docked = db.get_note("n1").unwrap().unwrap();
+        assert_eq!(while_docked.window.x, 500.0);
+        assert_eq!(while_docked.window.y, 300.0);
+        assert_eq!(while_docked.window.width, 350.0);
+
+        // Once undocked & expanded, flush_window_geometry persists both width and height
+        let mut undocked = while_docked;
+        undocked.window.dock_side = None;
+        db.update_window_state("n1", &undocked.window).unwrap();
+        db.flush_window_geometry("n1", None, Some((420.0, 480.0)))
+            .unwrap();
         db.set_window_open("n1", false).unwrap();
 
         let reloaded = db.get_note("n1").unwrap().unwrap();

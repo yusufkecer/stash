@@ -42,7 +42,7 @@ import {
   X,
 } from "lucide-react";
 
-import { getMessages, type AppLocale } from "@/lib/i18n";
+import { foldForMatch, getMessages, type AppLocale } from "@/lib/i18n";
 import { stashApi } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
 import { FileChipExtension } from "./FileChipExtension";
@@ -173,7 +173,7 @@ const SearchHighlightExtension = Extension.create({
  * flattening each textblock into a parallel character -> document-position map.
  */
 function findEditorMatches(editor: Editor, rawQuery: string): TextMatchRange[] {
-  const q = rawQuery.trim().toLocaleLowerCase("tr-TR");
+  const q = foldForMatch(rawQuery.trim());
   if (!q) return [];
   const matches: TextMatchRange[] = [];
 
@@ -186,9 +186,9 @@ function findEditorMatches(editor: Editor, rawQuery: string): TextMatchRange[] {
       if (child.isText && child.text) {
         const basePos = pos + 1 + childOffset;
         for (let i = 0; i < child.text.length; i++) {
-          const lower = child.text[i].toLocaleLowerCase("tr-TR");
-          for (let j = 0; j < lower.length; j++) {
-            chars.push(lower[j]);
+          const folded = foldForMatch(child.text[i]);
+          for (let j = 0; j < folded.length; j++) {
+            chars.push(folded[j]);
             positions.push(basePos + i);
           }
         }

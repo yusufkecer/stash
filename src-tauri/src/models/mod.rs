@@ -14,23 +14,32 @@ pub fn normalize_iso(input: &str) -> String {
         .unwrap_or_else(|_| input.to_string())
 }
 
-/// Normalizes note tags with Turkish-aware lowercasing (`İ` -> `i`, `I` -> `ı`),
-/// character-based length validation (max 28 chars), deduplication, and max 10 tags.
-pub fn normalize_tags(raw: Vec<String>) -> Vec<String> {
+/// Locale-independent case folding for search and tag matching:
+/// folds `İ`, `I`, `ı`, and `i` all to `i` so English (`IDEAS` <-> `ideas`)
+/// and Turkish (`Işık` <-> `ışık`, `İstanbul` <-> `istanbul`) match reliably.
+pub fn fold_for_match(input: &str) -> String {
+    input.replace(['İ', 'I', 'ı'], "i").to_lowercase()
+}
+
+/// Normalizes note tags using the active UI locale (`"en"` keeps ASCII `I` -> `i`;
+/// `"tr"` maps `I` -> `ı` and `İ` -> `i`), deduplicating via `fold_for_match`
+/// with a 28-character limit and max 10 tags.
+pub fn normalize_tags_for_locale(raw: Vec<String>, locale: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
+    let is_en = locale == "en";
     for item in raw {
-        let cleaned = item
-            .trim()
-            .trim_start_matches('#')
-            .trim()
-            .replace('İ', "i")
-            .replace('I', "ı")
-            .to_lowercase();
+        let stripped = item.trim().trim_start_matches('#').trim();
+        let cleaned = if is_en {
+            stripped.replace('İ', "i").to_lowercase()
+        } else {
+            stripped.replace('İ', "i").replace('I', "ı").to_lowercase()
+        };
         if cleaned.is_empty() || cleaned.chars().count() > 28 {
             continue;
         }
-        if seen.insert(cleaned.clone()) {
+        let fold_key = fold_for_match(&cleaned);
+        if seen.insert(fold_key) {
             out.push(cleaned);
         }
         if out.len() >= 10 {
@@ -38,6 +47,21 @@ pub fn normalize_tags(raw: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+/// Replaces each tag with the spelling already in use when one folds to the same key, so the
+/// same word never splits into two tags because the UI locale changed (`ıdeas` vs `ideas`).
+pub fn canonicalize_tags(tags: Vec<String>, known: &[String]) -> Vec<String> {
+    let known_by_fold: std::collections::HashMap<String, &String> = known
+        .iter()
+        .map(|tag| (fold_for_match(tag), tag))
+        .collect();
+    tags.into_iter()
+        .map(|tag| match known_by_fold.get(&fold_for_match(&tag)) {
+            Some(existing) => (*existing).clone(),
+            None => tag,
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,6 +404,36 @@ mod tests {
             (0, 0)
         );
         assert_eq!(count_checklist_progress("<p>Sadece metin</p>"), (0, 0));
+    }
+
+    #[test]
+    fn fold_for_match_and_locale_aware_tag_normalization_handle_tr_and_en() {
+        assert_eq!(fold_for_match("IDEAS"), "ideas");
+        assert_eq!(fold_for_match("Işık"), "işik");
+        assert_eq!(fold_for_match("ışık"), "işik");
+        assert_eq!(fold_for_match("İstanbul"), "istanbul");
+
+        assert_eq!(
+            normalize_tags_for_locale(vec!["#IDEAS".to_string(), "ideas".to_string()], "en"),
+            vec!["ideas".to_string()]
+        );
+        assert_eq!(
+            normalize_tags_for_locale(vec!["#Işık".to_string(), "ışık".to_string()], "tr"),
+            vec!["ışık".to_string()]
+        );
+    }
+
+    #[test]
+    fn canonicalize_tags_reuses_existing_spelling_across_locales() {
+        let known = vec!["ıdeas".to_string(), "iş".to_string()];
+        assert_eq!(
+            canonicalize_tags(vec!["ideas".to_string(), "yeni".to_string()], &known),
+            vec!["ıdeas".to_string(), "yeni".to_string()]
+        );
+        assert_eq!(
+            canonicalize_tags(vec!["IŞ".to_string()], &known),
+            vec!["iş".to_string()]
+        );
     }
 
     #[test]

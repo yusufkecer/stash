@@ -50,7 +50,7 @@ export function SideNoteTab({
           e.preventDefault();
           void stashApi.startWindowDragging();
         }}
-        title={t.sideNoteExpandTitle}
+        title={t.sideNoteDragTitle}
         className="flex h-8 w-full cursor-grab items-center justify-center rounded-md opacity-55 transition-all hover:opacity-100 active:cursor-grabbing"
         style={{ color: theme.muted }}
       >

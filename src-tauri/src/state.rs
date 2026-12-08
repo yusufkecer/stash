@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::db::Database;
 use crate::models::{
-    normalize_tags, utc_now_iso, CreateNoteInput, NoteRecord, NoteTab, NoteWindowState,
+    utc_now_iso, CreateNoteInput, NoteRecord, NoteTab, NoteWindowState,
 };
 
 pub const DEFAULT_NOTE_WIDTH: f64 = 340.0;
@@ -35,6 +35,7 @@ pub struct AppState {
     pub backups_dir: PathBuf,
     pub is_exiting: AtomicBool,
     pub hide_generation: AtomicU64,
+    pub window_open_generation: Mutex<HashMap<String, u64>>,
     pub pending_geometry: Arc<(Mutex<HashMap<String, PendingGeometry>>, Condvar)>,
     cascade_index: Mutex<u32>,
 }
@@ -47,6 +48,7 @@ impl AppState {
             backups_dir,
             is_exiting: AtomicBool::new(false),
             hide_generation: AtomicU64::new(0),
+            window_open_generation: Mutex::new(HashMap::new()),
             pending_geometry: Arc::new((Mutex::new(HashMap::new()), Condvar::new())),
             cascade_index: Mutex::new(0),
         }
@@ -249,7 +251,7 @@ impl AppState {
             title: input.title.unwrap_or_default(),
             title_color: None,
             color,
-            tags: normalize_tags(input.tags.unwrap_or_default()),
+            tags: self.db.normalize_tags(input.tags.unwrap_or_default()),
             is_archived: false,
             deleted_at: None,
             reminder_at: None,
