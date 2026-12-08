@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, GripHorizontal } from "lucide-react";
 
+import { stashApi } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
 import type { DockSide } from "@/lib/types";
 
@@ -40,12 +41,16 @@ export function SideNoteTab({
     >
       {/* Drag grip to reposition vertically along screen edge */}
       <div
-        data-tauri-drag-region
-        title="Dikey taşımak için sürükle"
-        className="flex h-5 w-full cursor-grab items-center justify-center opacity-45 transition-opacity group-hover:opacity-90 active:cursor-grabbing"
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          void stashApi.startWindowDragging();
+        }}
+        title="Taşımak için tut ve sürükle"
+        className="flex h-8 w-full cursor-grab items-center justify-center rounded-md opacity-55 transition-all hover:opacity-100 active:cursor-grabbing"
         style={{ color: theme.muted }}
       >
-        <GripHorizontal size={13} />
+        <GripHorizontal size={15} className="pointer-events-none" />
       </div>
 
       {/* Vertical note title button — click to expand back */}

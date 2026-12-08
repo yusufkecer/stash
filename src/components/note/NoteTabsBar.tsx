@@ -28,7 +28,7 @@ export function NoteTabsBar({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
 
-  if (tabs.length <= 1) {
+  if (tabs.length === 0) {
     return null;
   }
 
