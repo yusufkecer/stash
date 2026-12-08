@@ -1,0 +1,212 @@
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
+
+use uuid::Uuid;
+
+use crate::db::Database;
+use crate::models::{utc_now_iso, CreateNoteInput, NoteRecord, NoteTab, NoteWindowState};
+
+pub const DEFAULT_NOTE_WIDTH: f64 = 340.0;
+pub const DEFAULT_NOTE_HEIGHT: f64 = 370.0;
+pub const MAX_TABS_PER_NOTE: usize = 3;
+
+const PALETTE_CYCLE: &[&str] = &[
+    "graphite", "amber", "sage", "sky", "lavender", "rose", "pearl", "midnight",
+];
+
+pub struct AppState {
+    pub db: Database,
+    pub attachments_dir: PathBuf,
+    pub is_exiting: AtomicBool,
+    cascade_index: Mutex<u32>,
+}
+
+impl AppState {
+    pub fn new(db: Database, attachments_dir: PathBuf) -> Self {
+        Self {
+            db,
+            attachments_dir,
+            is_exiting: AtomicBool::new(false),
+            cascade_index: Mutex::new(0),
+        }
+    }
+
+    pub fn seed_welcome_note(&self) -> Result<NoteRecord, String> {
+        let now = utc_now_iso();
+        let note_id = Uuid::new_v4().to_string();
+        let tab1_id = Uuid::new_v4().to_string();
+        let tab2_id = Uuid::new_v4().to_string();
+
+        let tab1_html = concat!(
+            "<p>Masaüstünde hafif, cam efektli ve tamamen yerel yapışkan notların hazır.</p>",
+            "<ul data-type=\"taskList\">",
+            "<li data-type=\"taskItem\" data-checked=\"true\"><label><input type=\"checkbox\" checked=\"checked\"><span></span></label><div><p>Üst kısma gelerek araç çubuğunu aç</p></div></li>",
+            "<li data-type=\"taskItem\" data-checked=\"false\"><label><input type=\"checkbox\"><span></span></label><div><p><strong>Ctrl + V</strong> ile ekran görüntüsü veya kod yapıştır</p></div></li>",
+            "<li data-type=\"taskItem\" data-checked=\"false\"><label><input type=\"checkbox\"><span></span></label><div><p>Bir dosya veya klasörü sürükleyip bırak</p></div></li>",
+            "<li data-type=\"taskItem\" data-checked=\"false\"><label><input type=\"checkbox\"><span></span></label><div><p><strong>Ctrl + Shift + N</strong> ile her yerden yeni not aç</p></div></li>",
+            "</ul>"
+        )
+        .to_string();
+
+        let tab1_plain = concat!(
+            "Masaüstünde hafif, cam efektli ve tamamen yerel yapışkan notların hazır. ",
+            "Üst kısma gelerek araç çubuğunu aç. Ctrl + V ile ekran görüntüsü veya kod yapıştır. ",
+            "Bir dosya veya klasörü sürükleyip bırak. Ctrl + Shift + N ile her yerden yeni not aç."
+        )
+        .to_string();
+
+        let tab2_html = concat!(
+            "<p>Tek bir yapışkan not içinde <strong>3 sekmeye kadar</strong> farklı sayfalar tutabilirsin.</p>",
+            "<pre><code class=\"language-typescript\">// Kısayollar\n",
+            "Ctrl + Shift + N  // Yeni not\n",
+            "Ctrl + L          // Kilitle / Aç\n",
+            "Ctrl + M          // Daralt / Genişlet\n",
+            "Ctrl + Scroll     // Yazı boyutu</code></pre>"
+        )
+        .to_string();
+
+        let tab2_plain = "Tek bir yapışkan not içinde 3 sekmeye kadar farklı sayfalar tutabilirsin. Kısayollar: Ctrl+Shift+N, Ctrl+L, Ctrl+M, Ctrl+Scroll.".to_string();
+
+        let note = NoteRecord {
+            id: note_id.clone(),
+            title: "Stash'e Hoş Geldin".to_string(),
+            color: "amber".to_string(),
+            is_archived: false,
+            deleted_at: None,
+            reminder_at: None,
+            reminder_notified: false,
+            active_tab_id: tab1_id.clone(),
+            tabs: vec![
+                NoteTab {
+                    id: tab1_id,
+                    note_id: note_id.clone(),
+                    title: "Başlangıç".to_string(),
+                    content: tab1_html,
+                    plain_text: tab1_plain,
+                    position: 0,
+                    updated_at: now.clone(),
+                },
+                NoteTab {
+                    id: tab2_id,
+                    note_id: note_id.clone(),
+                    title: "Kısayollar".to_string(),
+                    content: tab2_html,
+                    plain_text: tab2_plain,
+                    position: 1,
+                    updated_at: now.clone(),
+                },
+            ],
+            created_at: now.clone(),
+            updated_at: now,
+            window: NoteWindowState {
+                x: 110.0,
+                y: 96.0,
+                width: 360.0,
+                height: 400.0,
+                is_pinned: false,
+                is_open: true,
+                is_collapsed: false,
+                is_locked: false,
+                dock_side: None,
+                opacity: 0.94,
+                font_scale: 1.0,
+                pre_collapse_height: None,
+                pre_dock_bounds: None,
+            },
+        };
+
+        self.db.upsert_note(&note)?;
+        if let Ok(mut idx) = self.cascade_index.lock() {
+            *idx = 1;
+        }
+        Ok(note)
+    }
+
+    pub fn create_note(&self, input: CreateNoteInput) -> Result<NoteRecord, String> {
+        let idx = {
+            let mut guard = self.cascade_index.lock().unwrap();
+            let current = *guard;
+            *guard = current.wrapping_add(1);
+            current
+        };
+
+        let offset = ((idx % 8) as f64) * 32.0;
+        let color = input
+            .color
+            .unwrap_or_else(|| PALETTE_CYCLE[(idx as usize) % PALETTE_CYCLE.len()].to_string());
+
+        let now = utc_now_iso();
+        let note_id = Uuid::new_v4().to_string();
+        let tab_id = Uuid::new_v4().to_string();
+
+        let note = NoteRecord {
+            id: note_id.clone(),
+            title: input.title.unwrap_or_default(),
+            color,
+            is_archived: false,
+            deleted_at: None,
+            reminder_at: None,
+            reminder_notified: false,
+            active_tab_id: tab_id.clone(),
+            tabs: vec![NoteTab {
+                id: tab_id,
+                note_id: note_id.clone(),
+                title: "Sayfa 1".to_string(),
+                content: input.content.unwrap_or_default(),
+                plain_text: input.plain_text.unwrap_or_default(),
+                position: 0,
+                updated_at: now.clone(),
+            }],
+            created_at: now.clone(),
+            updated_at: now,
+            window: NoteWindowState {
+                x: 120.0 + offset,
+                y: 100.0 + offset,
+                width: DEFAULT_NOTE_WIDTH,
+                height: DEFAULT_NOTE_HEIGHT,
+                is_pinned: false,
+                is_open: true,
+                is_collapsed: false,
+                is_locked: false,
+                dock_side: None,
+                opacity: 0.93,
+                font_scale: 1.0,
+                pre_collapse_height: None,
+                pre_dock_bounds: None,
+            },
+        };
+
+        self.db.upsert_note(&note)?;
+        Ok(note)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_and_create_notes_cascade_positions_and_persist() {
+        let db_path = std::env::temp_dir().join(format!("stash-state-{}.sqlite", Uuid::new_v4()));
+        let attach_dir = std::env::temp_dir().join(format!("stash-state-att-{}", Uuid::new_v4()));
+        let db = Database::init(&db_path).expect("init db");
+        let state = AppState::new(db, attach_dir.clone());
+
+        let welcome = state.seed_welcome_note().expect("seed welcome");
+        assert_eq!(welcome.tabs.len(), 2);
+        assert_eq!(welcome.active_tab_id, welcome.tabs[0].id);
+
+        let n1 = state.create_note(Default::default()).expect("create n1");
+        let n2 = state.create_note(Default::default()).expect("create n2");
+
+        assert_ne!(n1.id, n2.id);
+        assert!(n2.window.x > n1.window.x);
+        assert!(n2.window.y > n1.window.y);
+        assert_ne!(n1.color, n2.color);
+        assert_eq!(state.db.count_notes().unwrap(), 3);
+
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_dir_all(&attach_dir);
+    }
+}

@@ -1,0 +1,576 @@
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+
+import type {
+  CreateNoteInput,
+  DockSide,
+  DroppedFileItem,
+  NoteRecord,
+} from "./types";
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: unknown;
+  }
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
+}
+
+export function toDisplayAssetUrl(filePathOrDataUrl: string): string {
+  if (
+    filePathOrDataUrl.startsWith("data:") ||
+    filePathOrDataUrl.startsWith("http://") ||
+    filePathOrDataUrl.startsWith("https://") ||
+    filePathOrDataUrl.startsWith("asset:")
+  ) {
+    return filePathOrDataUrl;
+  }
+  if (!isTauriRuntime()) {
+    return filePathOrDataUrl;
+  }
+  return convertFileSrc(filePathOrDataUrl);
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Browser Preview Fallback (for `npm run dev` preview without Rust binary)  */
+/* -------------------------------------------------------------------------- */
+
+const MOCK_KEY = "stash_phase2_mock_notes_v1";
+const MOCK_AUTOSTART_KEY = "stash_phase2_mock_autostart";
+
+function loadMockNotes(): NoteRecord[] {
+  try {
+    const raw = localStorage.getItem(MOCK_KEY);
+    if (raw) return JSON.parse(raw) as NoteRecord[];
+  } catch {
+    // ignore
+  }
+  const now = new Date().toISOString();
+  const seed: NoteRecord[] = [
+    {
+      id: "welcome-preview",
+      title: "Stash'e Hoş Geldin",
+      color: "amber",
+      is_archived: false,
+      deleted_at: null,
+      reminder_at: null,
+      reminder_notified: false,
+      active_tab_id: "tab-1",
+      tabs: [
+        {
+          id: "tab-1",
+          note_id: "welcome-preview",
+          title: "Başlangıç",
+          content:
+            "<p>Masaüstünde hafif, cam efektli ve tamamen yerel yapışkan notların hazır.</p>" +
+            '<ul data-type="taskList">' +
+            '<li data-type="taskItem" data-checked="true"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Üst kısma gelerek araç çubuğunu aç</p></div></li>' +
+            '<li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p><strong>Ctrl + V</strong> ile ekran görüntüsü veya kod yapıştır</p></div></li>' +
+            '<li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p>Bir dosya veya klasörü sürükleyip bırak</p></div></li>' +
+            "</ul>",
+          plain_text:
+            "Masaüstünde hafif, cam efektli ve tamamen yerel yapışkan notların hazır.",
+          position: 0,
+          updated_at: now,
+        },
+        {
+          id: "tab-2",
+          note_id: "welcome-preview",
+          title: "Kısayollar",
+          content:
+            "<p>Tek not içinde <strong>3 sekmeye kadar</strong> sayfa tutabilirsin.</p>" +
+            '<pre><code class="language-typescript">Ctrl + Shift + N // Yeni not\nCtrl + L // Kilitle\nCtrl + M // Daralt</code></pre>',
+          plain_text: "Tek not içinde 3 sekmeye kadar sayfa tutabilirsin.",
+          position: 1,
+          updated_at: now,
+        },
+      ],
+      created_at: now,
+      updated_at: now,
+      window: {
+        x: 120,
+        y: 100,
+        width: 360,
+        height: 400,
+        is_pinned: false,
+        is_open: true,
+        is_collapsed: false,
+        is_locked: false,
+        dock_side: null,
+        opacity: 0.94,
+        font_scale: 1.0,
+      },
+    },
+  ];
+  saveMockNotes(seed);
+  return seed;
+}
+
+function saveMockNotes(notes: NoteRecord[]): void {
+  try {
+    localStorage.setItem(MOCK_KEY, JSON.stringify(notes));
+  } catch {
+    // ignore
+  }
+}
+
+function updateMockNote(
+  id: string,
+  updater: (note: NoteRecord) => NoteRecord
+): NoteRecord {
+  const list = loadMockNotes();
+  const idx = list.findIndex((n) => n.id === id);
+  if (idx === -1) throw new Error("Not bulunamadı");
+  const next = updater(list[idx]);
+  list[idx] = next;
+  saveMockNotes(list);
+  return next;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Typed Stash Backend API                                                   */
+/* -------------------------------------------------------------------------- */
+
+export const stashApi = {
+  async getNote(id: string): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      const notes = loadMockNotes();
+      return notes.find((n) => n.id === id) ?? notes[0];
+    }
+    return invoke<NoteRecord>("get_note", { id });
+  },
+
+  async listNotes(): Promise<NoteRecord[]> {
+    if (!isTauriRuntime()) return loadMockNotes();
+    return invoke<NoteRecord[]>("list_notes");
+  },
+
+  async createNote(input?: CreateNoteInput): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      const notes = loadMockNotes();
+      const now = new Date().toISOString();
+      const noteId = crypto.randomUUID();
+      const tabId = crypto.randomUUID();
+      const created: NoteRecord = {
+        id: noteId,
+        title: input?.title ?? "",
+        color: input?.color ?? "graphite",
+        is_archived: false,
+        deleted_at: null,
+        reminder_at: null,
+        reminder_notified: false,
+        active_tab_id: tabId,
+        tabs: [
+          {
+            id: tabId,
+            note_id: noteId,
+            title: "Sayfa 1",
+            content: input?.content ?? "",
+            plain_text: input?.plain_text ?? "",
+            position: 0,
+            updated_at: now,
+          },
+        ],
+        created_at: now,
+        updated_at: now,
+        window: {
+          x: 140,
+          y: 120,
+          width: 340,
+          height: 370,
+          is_pinned: false,
+          is_open: true,
+          is_collapsed: false,
+          is_locked: false,
+          dock_side: null,
+          opacity: 0.93,
+          font_scale: 1.0,
+        },
+      };
+      notes.unshift(created);
+      saveMockNotes(notes);
+      return created;
+    }
+    return invoke<NoteRecord>("create_note", { input: input ?? null });
+  },
+
+  async openNote(id: string): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(id, (n) => ({
+        ...n,
+        is_archived: false,
+        deleted_at: null,
+        window: { ...n.window, is_open: true },
+      }));
+    }
+    return invoke<NoteRecord>("open_note", { id });
+  },
+
+  async updateTabContent(input: {
+    note_id: string;
+    tab_id: string;
+    note_title?: string;
+    content: string;
+    plain_text: string;
+  }): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      const now = new Date().toISOString();
+      return updateMockNote(input.note_id, (n) => ({
+        ...n,
+        title: input.note_title ?? n.title,
+        updated_at: now,
+        tabs: n.tabs.map((t) =>
+          t.id === input.tab_id
+            ? {
+                ...t,
+                content: input.content,
+                plain_text: input.plain_text,
+                updated_at: now,
+              }
+            : t
+        ),
+      }));
+    }
+    return invoke<NoteRecord>("update_tab_content", { input });
+  },
+
+  async addNoteTab(noteId: string, title?: string): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      const now = new Date().toISOString();
+      return updateMockNote(noteId, (n) => {
+        if (n.tabs.length >= 3) return n;
+        const tabId = crypto.randomUUID();
+        return {
+          ...n,
+          active_tab_id: tabId,
+          updated_at: now,
+          tabs: [
+            ...n.tabs,
+            {
+              id: tabId,
+              note_id: noteId,
+              title: title?.trim() || `Sayfa ${n.tabs.length + 1}`,
+              content: "",
+              plain_text: "",
+              position: n.tabs.length,
+              updated_at: now,
+            },
+          ],
+        };
+      });
+    }
+    return invoke<NoteRecord>("add_note_tab", {
+      noteId,
+      title: title ?? null,
+    });
+  },
+
+  async renameNoteTab(
+    noteId: string,
+    tabId: string,
+    title: string
+  ): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(noteId, (n) => ({
+        ...n,
+        tabs: n.tabs.map((t) =>
+          t.id === tabId ? { ...t, title: title.trim() || t.title } : t
+        ),
+      }));
+    }
+    return invoke<NoteRecord>("rename_note_tab", { noteId, tabId, title });
+  },
+
+  async deleteNoteTab(noteId: string, tabId: string): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(noteId, (n) => {
+        if (n.tabs.length <= 1) return n;
+        const remaining = n.tabs
+          .filter((t) => t.id !== tabId)
+          .map((t, i) => ({ ...t, position: i }));
+        return {
+          ...n,
+          active_tab_id:
+            n.active_tab_id === tabId ? remaining[0].id : n.active_tab_id,
+          tabs: remaining,
+        };
+      });
+    }
+    return invoke<NoteRecord>("delete_note_tab", { noteId, tabId });
+  },
+
+  async setActiveTab(noteId: string, tabId: string): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(noteId, (n) => ({ ...n, active_tab_id: tabId }));
+    }
+    return invoke<NoteRecord>("set_active_tab", { noteId, tabId });
+  },
+
+  async updateStyle(
+    id: string,
+    payload: { color?: string; opacity?: number; font_scale?: number }
+  ): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(id, (n) => ({
+        ...n,
+        color: payload.color ?? n.color,
+        updated_at: new Date().toISOString(),
+        window: {
+          ...n.window,
+          opacity: payload.opacity ?? n.window.opacity,
+          font_scale: payload.font_scale ?? n.window.font_scale,
+        },
+      }));
+    }
+    return invoke<NoteRecord>("update_note_style", {
+      input: { id, ...payload },
+    });
+  },
+
+  async setPinned(id: string, pinned: boolean): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(id, (n) => ({
+        ...n,
+        window: { ...n.window, is_pinned: pinned },
+      }));
+    }
+    return invoke<NoteRecord>("set_note_pinned", { id, pinned });
+  },
+
+  async setLocked(id: string, locked: boolean): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(id, (n) => ({
+        ...n,
+        window: { ...n.window, is_locked: locked },
+      }));
+    }
+    return invoke<NoteRecord>("set_note_locked", { id, locked });
+  },
+
+  async setCollapsed(id: string, collapsed: boolean): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(id, (n) => ({
+        ...n,
+        window: { ...n.window, is_collapsed: collapsed, dock_side: null },
+      }));
+    }
+    return invoke<NoteRecord>("set_note_collapsed", { id, collapsed });
+  },
+
+  async setDocked(id: string, side: DockSide | null): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(id, (n) => ({
+        ...n,
+        window: { ...n.window, dock_side: side, is_collapsed: false },
+      }));
+    }
+    return invoke<NoteRecord>("set_note_docked", { id, side });
+  },
+
+  async closeNote(id: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      updateMockNote(id, (n) => ({
+        ...n,
+        window: { ...n.window, is_open: false },
+      }));
+      return;
+    }
+    await invoke("close_note", { id });
+  },
+
+  async setArchived(id: string, archived: boolean): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(id, (n) => ({
+        ...n,
+        is_archived: archived,
+        window: { ...n.window, is_open: archived ? false : n.window.is_open },
+      }));
+    }
+    return invoke<NoteRecord>("set_note_archived", { id, archived });
+  },
+
+  async moveToTrash(id: string): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(id, (n) => ({
+        ...n,
+        deleted_at: new Date().toISOString(),
+        window: { ...n.window, is_open: false },
+      }));
+    }
+    return invoke<NoteRecord>("move_note_to_trash", { id });
+  },
+
+  async restoreFromTrash(id: string): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(id, (n) => ({
+        ...n,
+        deleted_at: null,
+        is_archived: false,
+      }));
+    }
+    return invoke<NoteRecord>("restore_note_from_trash", { id });
+  },
+
+  async deletePermanently(id: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      saveMockNotes(loadMockNotes().filter((n) => n.id !== id));
+      return;
+    }
+    await invoke("delete_note_permanently", { id });
+  },
+
+  async emptyTrash(): Promise<number> {
+    if (!isTauriRuntime()) {
+      const list = loadMockNotes();
+      const kept = list.filter((n) => !n.deleted_at);
+      saveMockNotes(kept);
+      return list.length - kept.length;
+    }
+    return invoke<number>("empty_trash");
+  },
+
+  async setReminder(id: string, reminderAt: string | null): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(id, (n) => ({
+        ...n,
+        reminder_at: reminderAt,
+        reminder_notified: false,
+      }));
+    }
+    return invoke<NoteRecord>("set_note_reminder", { id, reminderAt });
+  },
+
+  async savePastedImage(base64Data: string, mimeType: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      return base64Data;
+    }
+    const savedPath = await invoke<string>("save_pasted_image", {
+      input: { base64_data: base64Data, mime_type: mimeType },
+    });
+    return toDisplayAssetUrl(savedPath);
+  },
+
+  async openExternalPath(path: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("open_external_path", { path });
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    await invoke("open_external_url", { url });
+  },
+
+  async exportNotes(format: "markdown" | "json"): Promise<string> {
+    if (!isTauriRuntime()) {
+      const notes = loadMockNotes().filter((n) => !n.deleted_at);
+      const blob = new Blob(
+        [
+          format === "json"
+            ? JSON.stringify(notes, null, 2)
+            : notes
+                .map(
+                  (n) =>
+                    `## ${n.title || "Başlıksız Not"}\n\n${n.tabs
+                      .map((t) => t.plain_text)
+                      .join("\n\n")}`
+                )
+                .join("\n\n---\n\n"),
+        ],
+        { type: "text/plain;charset=utf-8" }
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `stash-export.${format === "json" ? "json" : "md"}`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return a.download;
+    }
+    return invoke<string>("export_notes", { format });
+  },
+
+  async importNotesJson(jsonContent: string): Promise<number> {
+    if (!isTauriRuntime()) {
+      const parsed = JSON.parse(jsonContent) as NoteRecord[];
+      const existing = loadMockNotes();
+      const map = new Map(existing.map((n) => [n.id, n]));
+      for (const note of parsed) {
+        map.set(note.id, { ...note, window: { ...note.window, is_open: false } });
+      }
+      saveMockNotes(Array.from(map.values()));
+      return parsed.length;
+    }
+    return invoke<number>("import_notes_json", { jsonContent });
+  },
+
+  async getAutostartEnabled(): Promise<boolean> {
+    if (!isTauriRuntime()) {
+      return localStorage.getItem(MOCK_AUTOSTART_KEY) === "true";
+    }
+    return invoke<boolean>("get_autostart_enabled");
+  },
+
+  async setAutostartEnabled(enabled: boolean): Promise<boolean> {
+    if (!isTauriRuntime()) {
+      localStorage.setItem(MOCK_AUTOSTART_KEY, String(enabled));
+      return enabled;
+    }
+    return invoke<boolean>("set_autostart_enabled", { enabled });
+  },
+
+  async showAllNotes(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("show_all_notes");
+  },
+
+  async hideAllNotes(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("hide_all_notes");
+  },
+
+  async openHub(): Promise<void> {
+    if (!isTauriRuntime()) {
+      window.open("/hub.html", "_blank");
+      return;
+    }
+    await invoke("open_hub");
+  },
+
+  async closeCurrentWindow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await getCurrentWindow().close();
+  },
+
+  async minimizeCurrentWindow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await getCurrentWindow().minimize();
+  },
+
+  async onNoteUpdated(
+    handler: (note: NoteRecord) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<NoteRecord>("note:updated", (event) => handler(event.payload));
+  },
+
+  async onNotesChanged(handler: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen("notes:changed", () => handler());
+  },
+
+  async onFilesDropped(
+    handler: (items: DroppedFileItem[]) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return getCurrentWindow().listen<DroppedFileItem[]>(
+      "note:files-dropped",
+      (event) => handler(event.payload)
+    );
+  },
+};

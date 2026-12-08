@@ -1,0 +1,144 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { stashApi } from "@/lib/tauri";
+import { HubApp } from "./HubApp";
+
+describe("HubApp — notes library, search, archive, trash, autostart and backup", () => {
+  it("lists notes and searches across both titles and secondary tabs", async () => {
+    const user = userEvent.setup();
+    await stashApi.createNote({
+      title: "Backend Planı",
+      plain_text: "SQLite WAL performans testi",
+    });
+
+    render(<HubApp />);
+
+    expect(await screen.findByText("Stash'e Hoş Geldin")).toBeInTheDocument();
+    expect(screen.getByText("Backend Planı")).toBeInTheDocument();
+
+    // Search text that ONLY exists in welcome note's 2nd tab ("3 sekmeye kadar")
+    const searchInput = screen.getByPlaceholderText(
+      "Tüm not ve sekmelerde ara... (Ctrl+F)"
+    );
+    await user.type(searchInput, "3 sekmeye kadar");
+
+    expect(screen.getByText("Stash'e Hoş Geldin")).toBeInTheDocument();
+    expect(screen.queryByText("Backend Planı")).not.toBeInTheDocument();
+
+    // Non-matching search shows empty message
+    await user.clear(searchInput);
+    await user.type(searchInput, "hiç-olmayan-kelime-xyz");
+    expect(
+      screen.getByText("Aramanla eşleşen not bulunamadı")
+    ).toBeInTheDocument();
+  });
+
+  it("creates a new note and moves notes across Active -> Archive -> Trash -> Restore -> Empty Trash", async () => {
+    const user = userEvent.setup();
+    render(<HubApp />);
+
+    expect(await screen.findByText("Stash'e Hoş Geldin")).toBeInTheDocument();
+
+    // Create a new note via "+ Yeni Not"
+    await user.click(screen.getByRole("button", { name: "Yeni Not" }));
+    expect(await screen.findByText("Başlıksız Not")).toBeInTheDocument();
+
+    // Archive the first visible note
+    const archiveButtons = screen.getAllByTitle("Arşivle");
+    await user.click(archiveButtons[0]);
+
+    // Switch to Archive section
+    await user.click(screen.getByRole("button", { name: /Arşiv \(1\)/ }));
+    expect(await screen.findByTitle("Arşivden Çıkar")).toBeInTheDocument();
+
+    // Move archived note to Trash
+    await user.click(screen.getByTitle("Çöp Kutusuna Taşı"));
+
+    // Switch to Trash section
+    await user.click(screen.getByRole("button", { name: /Çöp \(1\)/ }));
+    expect(await screen.findByTitle("Geri Yükle")).toBeInTheDocument();
+
+    // Restore note from Trash
+    await user.click(screen.getByTitle("Geri Yükle"));
+    await waitFor(() => {
+      expect(screen.getByText("Çöp kutusu boş")).toBeInTheDocument();
+    });
+
+    // Go back to Active, trash a note, then Empty Trash
+    await user.click(screen.getByRole("button", { name: /Notlar \(2\)/ }));
+    const trashButtons = await screen.findAllByTitle("Çöp Kutusuna Taşı");
+    await user.click(trashButtons[0]);
+
+    await user.click(screen.getByRole("button", { name: /Çöp \(1\)/ }));
+    await user.click(screen.getByRole("button", { name: "Çöpü Boşalt" }));
+
+    expect(
+      await screen.findByText("1 not kalıcı olarak silindi")
+    ).toBeInTheDocument();
+  });
+
+  it("toggles Windows Autostart and exports / imports backups", async () => {
+    const user = userEvent.setup();
+    const exportSpy = vi
+      .spyOn(stashApi, "exportNotes")
+      .mockResolvedValue("stash-export.md");
+
+    render(<HubApp />);
+    await screen.findByText("Stash'e Hoş Geldin");
+
+    // Toggle autostart
+    await user.click(screen.getByText("Windows ile otomatik başlat"));
+    expect(
+      await screen.findByText("Windows açılışında otomatik başlatma açıldı")
+    ).toBeInTheDocument();
+    expect(await stashApi.getAutostartEnabled()).toBe(true);
+
+    // Export Markdown
+    await user.click(screen.getByRole("button", { name: "Markdown" }));
+    expect(exportSpy).toHaveBeenCalledWith("markdown");
+    expect(
+      await screen.findByText("Dışa aktarıldı: stash-export.md")
+    ).toBeInTheDocument();
+
+    // Import JSON backup
+    const existing = await stashApi.listNotes();
+    const backupFile = new File(
+      [
+        JSON.stringify([
+          { ...existing[0], id: "backup-99", title: "Yedekten Geri Gelen Not" },
+        ]),
+      ],
+      "stash-backup.json",
+      { type: "application/json" }
+    );
+    // jsdom File.prototype.text polyfill safeguard
+    if (!backupFile.text) {
+      Object.defineProperty(backupFile, "text", {
+        value: async () =>
+          JSON.stringify([
+            {
+              ...existing[0],
+              id: "backup-99",
+              title: "Yedekten Geri Gelen Not",
+            },
+          ]),
+      });
+    }
+
+    const fileInput = document.querySelector(
+      'input[type="file"]'
+    ) as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [backupFile] } });
+
+    expect(
+      await screen.findByText("1 not başarıyla içe aktarıldı")
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Yedekten Geri Gelen Not")
+    ).toBeInTheDocument();
+
+    exportSpy.mockRestore();
+  });
+});

@@ -1,0 +1,27 @@
+[package]
+name = "stash"
+version = "0.2.0"
+description = "Modern, lightweight offline desktop sticky notes app"
+authors = ["Stash"]
+edition = "2021"
+
+[lib]
+name = "stash_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+window-vibrancy = "0.8"
+rusqlite = { version = "0.43", features = ["bundled"] }
+base64 = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }

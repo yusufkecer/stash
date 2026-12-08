@@ -1,0 +1,584 @@
+use std::sync::atomic::Ordering;
+
+use serde::Serialize;
+use tauri::{
+    AppHandle, DragDropEvent, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, Position,
+    Size, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+
+use crate::models::{utc_now_iso, DockSide, NoteRecord, WindowBounds};
+use crate::state::AppState;
+
+pub const MIN_NOTE_WIDTH: f64 = 256.0;
+pub const MIN_NOTE_HEIGHT: f64 = 190.0;
+pub const COLLAPSED_HEIGHT: f64 = 44.0;
+pub const DOCK_WIDTH: f64 = 42.0;
+pub const DOCK_HEIGHT: f64 = 196.0;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DroppedFileItem {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+}
+
+pub fn note_window_label(note_id: &str) -> String {
+    format!("note-{note_id}")
+}
+
+pub fn apply_window_vibrancy(window: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        if window_vibrancy::apply_acrylic(window, Some((18, 18, 24, 140))).is_err() {
+            let _ = window_vibrancy::apply_mica(window, Some(true));
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+    }
+}
+
+pub fn emit_note_updated(app: &AppHandle, note: &NoteRecord) {
+    let _ = app.emit("note:updated", note);
+    let _ = app.emit("notes:changed", ());
+}
+
+pub fn emit_notes_changed(app: &AppHandle) {
+    let _ = app.emit("notes:changed", ());
+}
+
+fn monitor_logical_rect(m: &Monitor) -> (f64, f64, f64, f64) {
+    let scale = m.scale_factor();
+    (
+        m.position().x as f64 / scale,
+        m.position().y as f64 / scale,
+        m.size().width as f64 / scale,
+        m.size().height as f64 / scale,
+    )
+}
+
+/// Multi-monitor aware clamping: preserves positions on secondary displays and
+/// only pulls windows back to the primary monitor if their previous display was disconnected.
+fn clamp_bounds_to_monitor(app: &AppHandle, x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
+    let cx = x + width * 0.5;
+    let cy = y + height * 0.5;
+
+    let target_monitor = app
+        .available_monitors()
+        .ok()
+        .and_then(|monitors| {
+            monitors.into_iter().find(|m| {
+                let (mx, my, mw, mh) = monitor_logical_rect(m);
+                cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh
+            })
+        })
+        .or_else(|| app.primary_monitor().ok().flatten());
+
+    let Some(monitor) = target_monitor else {
+        return (x.max(0.0), y.max(0.0));
+    };
+
+    let (mx, my, mw, mh) = monitor_logical_rect(&monitor);
+    let max_x = (mx + mw - width.min(mw)).max(mx);
+    let max_y = (my + mh - height.min(mh)).max(my);
+
+    (x.clamp(mx, max_x), y.clamp(my, max_y))
+}
+
+pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String> {
+    let label = note_window_label(&note.id);
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let is_docked = note.window.dock_side.is_some();
+    let is_collapsed = note.window.is_collapsed && !is_docked;
+
+    let (width, height, min_w, min_h) = if is_docked {
+        (DOCK_WIDTH, DOCK_HEIGHT, DOCK_WIDTH, 120.0)
+    } else if is_collapsed {
+        (
+            note.window.width.max(MIN_NOTE_WIDTH),
+            COLLAPSED_HEIGHT,
+            MIN_NOTE_WIDTH,
+            COLLAPSED_HEIGHT,
+        )
+    } else {
+        (
+            note.window.width.max(MIN_NOTE_WIDTH),
+            note.window.height.max(MIN_NOTE_HEIGHT),
+            MIN_NOTE_WIDTH,
+            MIN_NOTE_HEIGHT,
+        )
+    };
+
+    let (x, y) = clamp_bounds_to_monitor(app, note.window.x, note.window.y, width, height);
+
+    let title = if note.title.trim().is_empty() {
+        "Stash Note".to_string()
+    } else {
+        note.title.clone()
+    };
+
+    let url = WebviewUrl::App(format!("note.html?id={}", note.id).into());
+
+    let window = WebviewWindowBuilder::new(app, &label, url)
+        .title(title)
+        .inner_size(width, height)
+        .position(x, y)
+        .min_inner_size(min_w, min_h)
+        .decorations(false)
+        .transparent(true)
+        .shadow(true)
+        .skip_taskbar(true)
+        .always_on_top(note.window.is_pinned || is_docked)
+        .resizable(!is_docked && !is_collapsed)
+        .build()
+        .map_err(|e| format!("Not penceresi oluşturulamadı: {e}"))?;
+
+    apply_window_vibrancy(&window);
+
+    let app_handle = app.clone();
+    let tracked_id = note.id.clone();
+    let tracked_label = label.clone();
+
+    window.on_window_event(move |event| match event {
+        WindowEvent::Moved(pos) => {
+            // Windows sends (-32000, -32000) when minimizing a window; ignore it.
+            if pos.x <= -30000 || pos.y <= -30000 {
+                return;
+            }
+            if let Some(win) = app_handle.get_webview_window(&tracked_label) {
+                if win.is_minimized().unwrap_or(false) {
+                    return;
+                }
+                let scale = win.scale_factor().unwrap_or(1.0);
+                let lx = pos.x as f64 / scale;
+                let ly = pos.y as f64 / scale;
+
+                let state = app_handle.state::<AppState>();
+                let _ = state.db.update_window_position(&tracked_id, lx, ly);
+            }
+        }
+        WindowEvent::Resized(size) => {
+            if size.width == 0 || size.height == 0 {
+                return;
+            }
+            if let Some(win) = app_handle.get_webview_window(&tracked_label) {
+                if win.is_minimized().unwrap_or(false) {
+                    return;
+                }
+                let scale = win.scale_factor().unwrap_or(1.0);
+                let lw = size.width as f64 / scale;
+                let lh = size.height as f64 / scale;
+
+                let state = app_handle.state::<AppState>();
+                if let Ok(Some(record)) = state.db.get_note(&tracked_id) {
+                    if record.window.dock_side.is_none() && !record.window.is_collapsed {
+                        let _ = state.db.update_window_size(&tracked_id, lw, Some(lh));
+                    } else if record.window.is_collapsed && record.window.dock_side.is_none() {
+                        let _ = state.db.update_window_size(&tracked_id, lw, None);
+                    }
+                }
+            }
+        }
+        WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+            if let Some(win) = app_handle.get_webview_window(&tracked_label) {
+                let items: Vec<DroppedFileItem> = paths
+                    .iter()
+                    .map(|p| {
+                        let name = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| p.to_string_lossy().to_string());
+                        DroppedFileItem {
+                            path: p.to_string_lossy().to_string(),
+                            name,
+                            is_dir: p.is_dir(),
+                        }
+                    })
+                    .collect();
+                let _ = win.emit("note:files-dropped", items);
+            }
+        }
+        WindowEvent::Destroyed => {
+            // Preserve `is_open = true` during app exit / OS reboot so notes reopen automatically.
+            let state = app_handle.state::<AppState>();
+            if state.is_exiting.load(Ordering::SeqCst) {
+                return;
+            }
+            let _ = state.db.set_window_open(&tracked_id, false);
+            emit_notes_changed(&app_handle);
+        }
+        _ => {}
+    });
+
+    Ok(())
+}
+
+pub fn restore_open_windows(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let total = state.db.count_notes()?;
+
+    if total == 0 {
+        let welcome = state.seed_welcome_note()?;
+        open_note_window(app, &welcome)?;
+        return Ok(());
+    }
+
+    let notes = state.db.list_notes()?;
+    let open_notes: Vec<NoteRecord> = notes
+        .into_iter()
+        .filter(|n| n.window.is_open && !n.is_archived && n.deleted_at.is_none())
+        .collect();
+
+    for note in open_notes {
+        let _ = open_note_window(app, &note);
+    }
+
+    Ok(())
+}
+
+pub fn create_and_open_note(app: &AppHandle) -> Result<NoteRecord, String> {
+    let state = app.state::<AppState>();
+    let note = state.create_note(Default::default())?;
+    open_note_window(app, &note)?;
+    emit_notes_changed(app);
+    Ok(note)
+}
+
+pub fn set_note_pinned(app: &AppHandle, note_id: &str, pinned: bool) -> Result<NoteRecord, String> {
+    let state = app.state::<AppState>();
+    let mut record = state
+        .db
+        .get_note(note_id)?
+        .ok_or_else(|| "Not bulunamadı".to_string())?;
+
+    record.window.is_pinned = pinned;
+    state.db.update_window_state(note_id, &record.window)?;
+
+    if let Some(win) = app.get_webview_window(&note_window_label(note_id)) {
+        let effective_top = pinned || record.window.dock_side.is_some();
+        let _ = win.set_always_on_top(effective_top);
+    }
+
+    emit_note_updated(app, &record);
+    Ok(record)
+}
+
+pub fn set_note_locked(app: &AppHandle, note_id: &str, locked: bool) -> Result<NoteRecord, String> {
+    let state = app.state::<AppState>();
+    let mut record = state
+        .db
+        .get_note(note_id)?
+        .ok_or_else(|| "Not bulunamadı".to_string())?;
+
+    record.window.is_locked = locked;
+    state.db.update_window_state(note_id, &record.window)?;
+
+    emit_note_updated(app, &record);
+    Ok(record)
+}
+
+pub fn set_note_collapsed(
+    app: &AppHandle,
+    note_id: &str,
+    collapsed: bool,
+) -> Result<NoteRecord, String> {
+    let label = note_window_label(note_id);
+    let win = app.get_webview_window(&label);
+    let state = app.state::<AppState>();
+
+    let mut record = state
+        .db
+        .get_note(note_id)?
+        .ok_or_else(|| "Not bulunamadı".to_string())?;
+
+    if record.window.dock_side.is_some() {
+        record.window.dock_side = None;
+        if let Some(bounds) = record.window.pre_dock_bounds.take() {
+            record.window.x = bounds.x;
+            record.window.y = bounds.y;
+            record.window.width = bounds.width;
+            record.window.height = bounds.height;
+        }
+    }
+
+    let (target_width, target_height) = if collapsed && !record.window.is_collapsed {
+        record.window.pre_collapse_height = Some(record.window.height.max(MIN_NOTE_HEIGHT));
+        record.window.is_collapsed = true;
+        (record.window.width.max(MIN_NOTE_WIDTH), COLLAPSED_HEIGHT)
+    } else if !collapsed && record.window.is_collapsed {
+        record.window.is_collapsed = false;
+        let restored_h = record
+            .window
+            .pre_collapse_height
+            .take()
+            .unwrap_or(record.window.height)
+            .max(MIN_NOTE_HEIGHT);
+        record.window.height = restored_h;
+        (record.window.width.max(MIN_NOTE_WIDTH), restored_h)
+    } else {
+        let h = if record.window.is_collapsed {
+            COLLAPSED_HEIGHT
+        } else {
+            record.window.height.max(MIN_NOTE_HEIGHT)
+        };
+        (record.window.width.max(MIN_NOTE_WIDTH), h)
+    };
+
+    state.db.update_window_state(note_id, &record.window)?;
+
+    if let Some(win) = win {
+        if collapsed {
+            let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
+                MIN_NOTE_WIDTH,
+                COLLAPSED_HEIGHT,
+            ))));
+            let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
+            let _ = win.set_resizable(false);
+        } else {
+            let _ = win.set_resizable(true);
+            let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
+                MIN_NOTE_WIDTH,
+                MIN_NOTE_HEIGHT,
+            ))));
+            let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
+        }
+        let _ = win.set_always_on_top(record.window.is_pinned);
+    }
+
+    emit_note_updated(app, &record);
+    Ok(record)
+}
+
+pub fn set_note_docked(
+    app: &AppHandle,
+    note_id: &str,
+    side: Option<DockSide>,
+) -> Result<NoteRecord, String> {
+    let label = note_window_label(note_id);
+    let win = app.get_webview_window(&label);
+
+    let monitor = win
+        .as_ref()
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+
+    let (mx, my, mw, mh) = monitor
+        .as_ref()
+        .map(monitor_logical_rect)
+        .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
+
+    let state = app.state::<AppState>();
+    let mut record = state
+        .db
+        .get_note(note_id)?
+        .ok_or_else(|| "Not bulunamadı".to_string())?;
+
+    let (target_x, target_y, target_w, target_h) = match side {
+        Some(dock_side) => {
+            if record.window.dock_side.is_none() {
+                let restored_h = if record.window.is_collapsed {
+                    record
+                        .window
+                        .pre_collapse_height
+                        .unwrap_or(record.window.height)
+                        .max(MIN_NOTE_HEIGHT)
+                } else {
+                    record.window.height.max(MIN_NOTE_HEIGHT)
+                };
+                record.window.pre_dock_bounds = Some(WindowBounds {
+                    x: record.window.x,
+                    y: record.window.y,
+                    width: record.window.width.max(MIN_NOTE_WIDTH),
+                    height: restored_h,
+                });
+            }
+
+            let dock_x = match dock_side {
+                DockSide::Left => mx,
+                DockSide::Right => (mx + mw - DOCK_WIDTH).max(mx),
+            };
+            let dock_y = record
+                .window
+                .y
+                .clamp(my + 48.0, (my + mh - DOCK_HEIGHT - 48.0).max(my + 48.0));
+
+            record.window.dock_side = Some(dock_side);
+            record.window.is_collapsed = false;
+            record.window.x = dock_x;
+            record.window.y = dock_y;
+
+            (dock_x, dock_y, DOCK_WIDTH, DOCK_HEIGHT)
+        }
+        None => {
+            record.window.dock_side = None;
+            let bounds = record.window.pre_dock_bounds.take().unwrap_or(WindowBounds {
+                x: mx + 120.0,
+                y: my + 120.0,
+                width: record.window.width.max(MIN_NOTE_WIDTH),
+                height: record.window.height.max(MIN_NOTE_HEIGHT),
+            });
+            let (cx, cy) =
+                clamp_bounds_to_monitor(app, bounds.x, bounds.y, bounds.width, bounds.height);
+            record.window.x = cx;
+            record.window.y = cy;
+            record.window.width = bounds.width;
+            record.window.height = bounds.height;
+            (cx, cy, bounds.width, bounds.height)
+        }
+    };
+
+    state.db.update_window_state(note_id, &record.window)?;
+
+    if let Some(win) = win {
+        if side.is_some() {
+            let _ = win.set_resizable(false);
+            let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(DOCK_WIDTH, 120.0))));
+            let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
+            let _ = win.set_position(Position::Logical(LogicalPosition::new(target_x, target_y)));
+            let _ = win.set_always_on_top(true);
+        } else {
+            let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
+                MIN_NOTE_WIDTH,
+                MIN_NOTE_HEIGHT,
+            ))));
+            let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
+            let _ = win.set_position(Position::Logical(LogicalPosition::new(target_x, target_y)));
+            let _ = win.set_resizable(true);
+            let _ = win.set_always_on_top(record.window.is_pinned);
+            let _ = win.set_focus();
+        }
+    }
+
+    emit_note_updated(app, &record);
+    Ok(record)
+}
+
+pub fn close_note_window(app: &AppHandle, note_id: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let _ = state.db.set_window_open(note_id, false);
+
+    if let Some(win) = app.get_webview_window(&note_window_label(note_id)) {
+        let _ = win.close();
+    }
+
+    emit_notes_changed(app);
+    Ok(())
+}
+
+pub fn show_all_notes(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let active_notes: Vec<NoteRecord> = state
+        .db
+        .list_notes()?
+        .into_iter()
+        .filter(|n| !n.is_archived && n.deleted_at.is_none())
+        .collect();
+
+    if active_notes.is_empty() {
+        let _ = create_and_open_note(app)?;
+        return Ok(());
+    }
+
+    for mut note in active_notes {
+        note.window.is_open = true;
+        let _ = state.db.set_window_open(&note.id, true);
+        let _ = open_note_window(app, &note);
+    }
+
+    emit_notes_changed(app);
+    Ok(())
+}
+
+pub fn hide_all_notes(app: &AppHandle) -> Result<(), String> {
+    let labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter(|k| k.starts_with("note-"))
+        .cloned()
+        .collect();
+
+    for label in labels {
+        if let Some(win) = app.get_webview_window(&label) {
+            let _ = win.hide();
+        }
+    }
+    Ok(())
+}
+
+pub fn open_hub_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("hub") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let window = WebviewWindowBuilder::new(app, "hub", WebviewUrl::App("hub.html".into()))
+        .title("Stash — Not Yöneticisi")
+        .inner_size(900.0, 620.0)
+        .min_inner_size(680.0, 440.0)
+        .center()
+        .decorations(false)
+        .transparent(true)
+        .shadow(true)
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("Hub penceresi açılamadı: {e}"))?;
+
+    apply_window_vibrancy(&window);
+    Ok(())
+}
+
+pub fn archive_note(app: &AppHandle, note_id: &str, archived: bool) -> Result<NoteRecord, String> {
+    let state = app.state::<AppState>();
+    let mut record = state
+        .db
+        .get_note(note_id)?
+        .ok_or_else(|| "Not bulunamadı".to_string())?;
+
+    record.is_archived = archived;
+    record.updated_at = utc_now_iso();
+    if archived {
+        record.window.is_open = false;
+    }
+    state.db.upsert_note(&record)?;
+
+    if archived {
+        if let Some(win) = app.get_webview_window(&note_window_label(note_id)) {
+            let _ = win.close();
+        }
+    }
+
+    emit_note_updated(app, &record);
+    Ok(record)
+}
+
+pub fn trash_note(app: &AppHandle, note_id: &str) -> Result<NoteRecord, String> {
+    let state = app.state::<AppState>();
+    let mut record = state
+        .db
+        .get_note(note_id)?
+        .ok_or_else(|| "Not bulunamadı".to_string())?;
+
+    let now = utc_now_iso();
+    record.deleted_at = Some(now.clone());
+    record.updated_at = now;
+    record.window.is_open = false;
+    state.db.upsert_note(&record)?;
+
+    if let Some(win) = app.get_webview_window(&note_window_label(note_id)) {
+        let _ = win.close();
+    }
+
+    emit_note_updated(app, &record);
+    Ok(record)
+}
