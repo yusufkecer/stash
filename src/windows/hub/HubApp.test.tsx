@@ -193,4 +193,24 @@ describe("HubApp — notes library, search, archive, trash, autostart and backup
 
     exportSpy.mockRestore();
   });
+
+  it("filters notes by tag pills and searches by #tag", async () => {
+    const user = userEvent.setup();
+    const tagged = await stashApi.createNote({
+      title: "API Tasarımı",
+      plain_text: "Endpoint listesi",
+    });
+    await stashApi.updateNoteTags(tagged.id, ["backend"]);
+
+    render(<HubApp />);
+    expect(await screen.findByText("API Tasarımı")).toBeInTheDocument();
+    expect(screen.getByText("Stash'e Hoş Geldin")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "backend" }));
+    expect(screen.getByText("API Tasarımı")).toBeInTheDocument();
+    expect(screen.queryByText("Stash'e Hoş Geldin")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Tümü" }));
+    expect(screen.getByText("Stash'e Hoş Geldin")).toBeInTheDocument();
+  });
 });

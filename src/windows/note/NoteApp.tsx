@@ -3,6 +3,7 @@ import { Bell, Lock, X } from "lucide-react";
 
 import { NoteEditor } from "@/components/editor/NoteEditor";
 import { NoteTabsBar } from "@/components/note/NoteTabsBar";
+import { NoteTagsBar } from "@/components/note/NoteTagsBar";
 import { AppearancePopover } from "@/components/titlebar/AppearancePopover";
 import { NoteTitlebar } from "@/components/titlebar/NoteTitlebar";
 import { ReminderPopover } from "@/components/titlebar/ReminderPopover";
@@ -50,6 +51,8 @@ export function NoteApp() {
   const [title, setTitle] = useState("");
   const [isHovered, setIsHovered] = useState(false);
   const [isTitleFocused, setIsTitleFocused] = useState(false);
+  const [isAddingTag, setIsAddingTag] = useState(false);
+  const [allKnownTags, setAllKnownTags] = useState<string[]>([]);
   const [isAppearanceOpen, setIsAppearanceOpen] = useState(false);
   const [isReminderOpen, setIsReminderOpen] = useState(false);
   const [zoomToast, setZoomToast] = useState<number | null>(null);
@@ -141,7 +144,24 @@ export function NoteApp() {
         console.error("Not yüklenemedi:", err);
       });
 
+    // Collect previously used tags across all notes for autocomplete suggestions
+    const refreshTagSuggestions = () => {
+      stashApi
+        .listNotes()
+        .then((all) => {
+          if (!active) return;
+          const set = new Set<string>();
+          for (const item of all) {
+            for (const t of item.tags ?? []) set.add(t);
+          }
+          setAllKnownTags(Array.from(set).sort());
+        })
+        .catch(() => {});
+    };
+    refreshTagSuggestions();
+
     let unlisten: (() => void) | undefined;
+    let unlistenList: (() => void) | undefined;
     stashApi
       .onNoteUpdated((updated) => {
         if (updated.id !== noteIdRef.current) return;
@@ -149,6 +169,13 @@ export function NoteApp() {
       })
       .then((fn) => {
         unlisten = fn;
+      });
+    stashApi
+      .onNotesChanged(() => {
+        refreshTagSuggestions();
+      })
+      .then((fn) => {
+        unlistenList = fn;
       });
 
     const handleBeforeUnload = () => {
@@ -159,6 +186,7 @@ export function NoteApp() {
     return () => {
       active = false;
       unlisten?.();
+      unlistenList?.();
       window.removeEventListener("beforeunload", handleBeforeUnload);
       void flushPendingSave();
       if (opacityTimerRef.current) window.clearTimeout(opacityTimerRef.current);
@@ -308,6 +336,11 @@ export function NoteApp() {
     } else {
       void stashApi.updateStyle(note.id, { clear_title_color: true });
     }
+  };
+
+  const handleUpdateTags = (nextTags: string[]) => {
+    setNote((prev) => (prev ? { ...prev, tags: nextTags } : prev));
+    void stashApi.updateNoteTags(note.id, nextTags).then(mergeServerNote);
   };
 
   const handleChangeOpacity = (nextOpacity: number) => {
@@ -503,6 +536,7 @@ export function NoteApp() {
 
           <NoteEditor
             tabId={activeTab.id}
+            noteTitle={title}
             initialContent={activeTab.content}
             theme={theme}
             fontScale={font_scale}
@@ -510,7 +544,12 @@ export function NoteApp() {
             showFormatBar={isHovered}
             isTitleFocused={isTitleFocused}
             titleColor={note.title_color ?? null}
+            hasTags={(note.tags?.length ?? 0) > 0}
             onChangeTitleColor={handleChangeTitleColor}
+            onToggleAddTag={() => setIsAddingTag((a) => !a)}
+            onTrashNote={() => {
+              void flushPendingSave().then(() => stashApi.moveToTrash(note.id));
+            }}
             onChange={(html, plainText) => {
               latestBodyRef.current = {
                 tabId: activeTab.id,
@@ -531,6 +570,17 @@ export function NoteApp() {
               );
               scheduleSave(title, html, plainText, activeTab.id);
             }}
+          />
+
+          <NoteTagsBar
+            theme={theme}
+            tags={note.tags ?? []}
+            suggestions={allKnownTags}
+            isLocked={is_locked}
+            isAdding={isAddingTag}
+            onStartAdding={() => setIsAddingTag(true)}
+            onStopAdding={() => setIsAddingTag(false)}
+            onUpdateTags={handleUpdateTags}
           />
 
           {/* Quiet status strip: active reminder, lock badge, or temporary zoom badge */}

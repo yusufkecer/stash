@@ -83,6 +83,8 @@ pub struct NoteRecord {
     #[serde(default)]
     pub title_color: Option<String>,
     pub color: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub is_archived: bool,
     pub deleted_at: Option<String>,
     pub reminder_at: Option<String>,

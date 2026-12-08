@@ -295,6 +295,49 @@ pub fn update_note_style(
     Ok(record)
 }
 
+fn normalize_tags(raw: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        let cleaned = item
+            .trim()
+            .trim_start_matches('#')
+            .trim()
+            .replace('İ', "i")
+            .to_lowercase();
+        if cleaned.is_empty() || cleaned.len() > 28 {
+            continue;
+        }
+        if seen.insert(cleaned.clone()) {
+            out.push(cleaned);
+        }
+        if out.len() >= 10 {
+            break;
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub fn update_note_tags(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    tags: Vec<String>,
+) -> Result<NoteRecord, String> {
+    let normalized = normalize_tags(tags);
+    let now = utc_now_iso();
+    state.db.update_note_tags(&id, &normalized, &now)?;
+
+    let record = state
+        .db
+        .get_note(&id)?
+        .ok_or_else(|| "Not bulunamadı".to_string())?;
+
+    windows::emit_note_updated(&app, &record);
+    Ok(record)
+}
+
 #[tauri::command]
 pub fn get_hub_theme(state: State<'_, AppState>) -> Result<String, String> {
     Ok(state
@@ -634,5 +677,18 @@ mod tests {
         std::fs::write(&temp_file, b"ok").unwrap();
         assert!(validate_local_path(&temp_file.to_string_lossy()).is_ok());
         let _ = std::fs::remove_file(&temp_file);
+    }
+
+    #[test]
+    fn normalize_tags_strips_hashes_deduplicates_and_caps_count() {
+        let tags = normalize_tags(vec![
+            " #İş ".to_string(),
+            "iş".to_string(),
+            "#Kod".to_string(),
+            "kod".to_string(),
+            "   ".to_string(),
+            "#".to_string(),
+        ]);
+        assert_eq!(tags, vec!["iş".to_string(), "kod".to_string()]);
     }
 }

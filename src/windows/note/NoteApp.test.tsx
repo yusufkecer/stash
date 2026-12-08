@@ -208,4 +208,30 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     });
     archiveSpy.mockRestore();
   });
+
+  it("adds and removes tags directly inside the sticky note", async () => {
+    const user = userEvent.setup();
+    render(<NoteApp />);
+
+    await screen.findByPlaceholderText("Başlık...");
+    expect(screen.getByText("rehber")).toBeInTheDocument();
+
+    // Click "+ etiket" button and add a new tag
+    await user.click(screen.getByTitle("Etiket ekle"));
+    const tagInput = screen.getByPlaceholderText("etiket...");
+    await user.type(tagInput, "#Proje{Enter}");
+
+    expect(await screen.findByText("proje")).toBeInTheDocument();
+    await waitFor(async () => {
+      const saved = await stashApi.getNote("welcome-preview");
+      expect(saved.tags).toEqual(["rehber", "proje"]);
+    });
+
+    // Remove the "rehber" tag
+    await user.click(screen.getByTitle("#rehber etiketini kaldır"));
+    await waitFor(async () => {
+      const saved = await stashApi.getNote("welcome-preview");
+      expect(saved.tags).toEqual(["proje"]);
+    });
+  });
 });

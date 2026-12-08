@@ -48,6 +48,7 @@ export interface NoteRecord {
   title: string;
   title_color?: string | null;
   color: ThemeId | string;
+  tags?: string[];
   is_archived: boolean;
   deleted_at: string | null;
   reminder_at: string | null;

@@ -55,6 +55,7 @@ function loadMockNotes(): NoteRecord[] {
       id: "welcome-preview",
       title: "Stash'e Hoş Geldin",
       color: "amber",
+      tags: ["rehber"],
       is_archived: false,
       deleted_at: null,
       reminder_at: null,
@@ -159,6 +160,7 @@ export const stashApi = {
         id: noteId,
         title: input?.title ?? "",
         color: input?.color ?? "graphite",
+        tags: [],
         is_archived: false,
         deleted_at: null,
         reminder_at: null,
@@ -458,6 +460,31 @@ export const stashApi = {
       }));
     }
     return invoke<NoteRecord>("set_note_reminder", { id, reminderAt });
+  },
+
+  async updateNoteTags(id: string, tags: string[]): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      const seen = new Set<string>();
+      const cleaned: string[] = [];
+      for (const raw of tags) {
+        const norm = raw
+          .trim()
+          .replace(/^#+/, "")
+          .trim()
+          .replace(/İ/g, "i")
+          .toLowerCase();
+        if (!norm || norm.length > 28 || seen.has(norm)) continue;
+        seen.add(norm);
+        cleaned.push(norm);
+        if (cleaned.length >= 10) break;
+      }
+      return updateMockNote(id, (n) => ({
+        ...n,
+        tags: cleaned,
+        updated_at: new Date().toISOString(),
+      }));
+    }
+    return invoke<NoteRecord>("update_note_tags", { id, tags });
   },
 
   async getHubTheme(): Promise<string> {

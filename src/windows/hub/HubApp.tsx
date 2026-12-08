@@ -7,6 +7,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Hash,
   Layers,
   Lock,
   Minus,
@@ -63,6 +64,7 @@ function getPreviewText(note: NoteRecord): string {
 export function HubApp() {
   const [notes, setNotes] = useState<NoteRecord[]>([]);
   const [query, setQuery] = useState("");
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [section, setSection] = useState<HubSection>("active");
   const [hubColor, setHubColor] = useState<string>("midnight");
   const [isThemePickerOpen, setIsThemePickerOpen] = useState(false);
@@ -183,8 +185,17 @@ export function HubApp() {
     return { active, archive, trash };
   }, [notes]);
 
+  const allTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const n of notes) {
+      if (n.deleted_at) continue;
+      for (const t of n.tags ?? []) set.add(t);
+    }
+    return Array.from(set).sort();
+  }, [notes]);
+
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = query.trim().replace(/^#+/, "").toLowerCase();
     return notes.filter((n) => {
       if (section === "active" && (n.is_archived || n.deleted_at)) return false;
       if (section === "archive" && (!n.is_archived || n.deleted_at)) {
@@ -192,15 +203,18 @@ export function HubApp() {
       }
       if (section === "trash" && !n.deleted_at) return false;
 
+      if (selectedTag && !(n.tags ?? []).includes(selectedTag)) return false;
+
       if (!q) return true;
       if (n.title.toLowerCase().includes(q)) return true;
+      if ((n.tags ?? []).some((t) => t.toLowerCase().includes(q))) return true;
       return n.tabs.some(
         (t) =>
           t.title.toLowerCase().includes(q) ||
           t.plain_text.toLowerCase().includes(q)
       );
     });
-  }, [notes, query, section]);
+  }, [notes, query, section, selectedTag]);
 
   const handleSelectHubTheme = async (color: ThemeId) => {
     setHubColor(color);
@@ -732,6 +746,45 @@ export function HubApp() {
         </div>
       </div>
 
+      {/* Optional Tag Filter Strip (visible when notes have tags) */}
+      {allTags.length > 0 && section !== "trash" && (
+        <div
+          className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-5 py-2 select-none"
+          style={{ borderColor: hubTheme.border }}
+        >
+          <button
+            type="button"
+            onClick={() => setSelectedTag(null)}
+            className="shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors"
+            style={{
+              backgroundColor:
+                selectedTag === null ? hubTheme.activeBg : controlBg,
+              color: selectedTag === null ? hubTheme.text : hubTheme.muted,
+            }}
+          >
+            Tümü
+          </button>
+          {allTags.map((tag) => {
+            const active = selectedTag === tag;
+            return (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => setSelectedTag(active ? null : tag)}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors"
+                style={{
+                  backgroundColor: active ? hubTheme.activeBg : controlBg,
+                  color: active ? hubTheme.accent : hubTheme.muted,
+                }}
+              >
+                <Hash size={10} />
+                {tag}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Notes Card Grid */}
       <main className="stash-scroll min-h-0 flex-1 overflow-y-auto p-5">
         {filtered.length === 0 ? (
@@ -821,11 +874,29 @@ export function HubApp() {
                     </div>
 
                     <p
-                      className="line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed"
+                      className="line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed"
                       style={{ color: hubTheme.muted }}
                     >
                       {preview}
                     </p>
+
+                    {(item.tags?.length ?? 0) > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {(item.tags ?? []).slice(0, 3).map((tag) => (
+                          <span
+                            key={tag}
+                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                            style={{
+                              backgroundColor: controlBg,
+                              color: hubTheme.muted,
+                            }}
+                          >
+                            <Hash size={8} style={{ color: cardTheme.accent }} />
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div

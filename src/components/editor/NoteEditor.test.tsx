@@ -114,4 +114,49 @@ describe("NoteEditor — instant formatting mark transitions", () => {
 
     expect(onTitleColor).toHaveBeenCalledWith("#DC2626");
   });
+
+  it("copies note content to clipboard and supports Clear Content & Delete Note corner menu", async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const onChange = vi.fn();
+    const onTrashNote = vi.fn();
+
+    render(
+      <NoteEditor
+        tabId="t1"
+        noteTitle="Toplantı"
+        initialContent="<p>Önemli kararlar</p>"
+        theme={getTheme("amber")}
+        fontScale={1}
+        isLocked={false}
+        showFormatBar={true}
+        onTrashNote={onTrashNote}
+        onChange={onChange}
+      />
+    );
+
+    // 1-click Copy Content
+    fireEvent.mouseDown(screen.getByTitle("İçeriği Kopyala"));
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith("Toplantı\n\nÖnemli kararlar");
+      expect(screen.getByTitle("Kopyalandı!")).toBeInTheDocument();
+    });
+
+    // Corner Clear Content action clears body without deleting note
+    fireEvent.mouseDown(screen.getByTitle("İçeriği Temizle veya Notu Sil"));
+    fireEvent.mouseDown(screen.getByRole("button", { name: "İçeriği Temizle" }));
+    await waitFor(() => {
+      expect(onChange).toHaveBeenCalledWith("<p></p>", "");
+      expect(onTrashNote).not.toHaveBeenCalled();
+    });
+
+    // Corner Delete Note action triggers onTrashNote
+    fireEvent.mouseDown(screen.getByTitle("İçeriği Temizle veya Notu Sil"));
+    fireEvent.mouseDown(screen.getByRole("button", { name: "Notu Sil" }));
+    expect(onTrashNote).toHaveBeenCalledTimes(1);
+  });
 });

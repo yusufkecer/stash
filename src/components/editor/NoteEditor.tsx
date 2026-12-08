@@ -18,15 +18,20 @@ import { lowlight } from "./lowlight";
 import {
   Baseline,
   Bold,
+  Check,
   CheckSquare,
   Code,
+  Copy,
+  Eraser,
   FileCode,
+  Hash,
   Heading2,
   Highlighter,
   Italic,
   List,
   RotateCcw,
   Strikethrough,
+  Trash2,
 } from "lucide-react";
 
 import { stashApi } from "@/lib/tauri";
@@ -90,6 +95,7 @@ export function sanitizePastedHtml(html: string): string {
 
 interface NoteEditorProps {
   tabId: string;
+  noteTitle?: string;
   initialContent: string;
   theme: NoteTheme;
   fontScale: number;
@@ -97,12 +103,16 @@ interface NoteEditorProps {
   showFormatBar: boolean;
   isTitleFocused?: boolean;
   titleColor?: string | null;
+  hasTags?: boolean;
   onChangeTitleColor?: (hex: string | null) => void;
+  onToggleAddTag?: () => void;
+  onTrashNote?: () => void;
   onChange: (html: string, plainText: string) => void;
 }
 
 export function NoteEditor({
   tabId,
+  noteTitle = "",
   initialContent,
   theme,
   fontScale,
@@ -110,19 +120,24 @@ export function NoteEditor({
   showFormatBar,
   isTitleFocused = false,
   titleColor = null,
+  hasTags = false,
   onChangeTitleColor,
+  onToggleAddTag,
+  onTrashNote,
   onChange,
 }: NoteEditorProps) {
   const activeTabIdRef = useRef(tabId);
   const suppressEmitRef = useRef(false);
   const editorRef = useRef<Editor | null>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
-  const [openPicker, setOpenPicker] = useState<"color" | "highlight" | null>(
-    null
-  );
+  const [openPicker, setOpenPicker] = useState<
+    "color" | "highlight" | "clear" | null
+  >(null);
+  const [copied, setCopied] = useState(false);
 
   const editor = useEditor({
     extensions: [
@@ -260,6 +275,12 @@ export function NoteEditor({
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [openPicker]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   // Sync editable state when lock toggles
   useEffect(() => {
@@ -477,6 +498,44 @@ export function NoteEditor({
       editor.chain().focus().unsetHighlight().run();
     }
     setOpenPicker(null);
+  };
+
+  const handleCopyContent = async () => {
+    const bodyText = editor?.getText({ blockSeparator: "\n" }).trim() ?? "";
+    const trimmedTitle = noteTitle.trim();
+    const payload =
+      trimmedTitle && bodyText
+        ? `${trimmedTitle}\n\n${bodyText}`
+        : trimmedTitle || bodyText;
+
+    if (!payload) return;
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(payload);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = payload;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopied(true);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1400);
+    } catch (err) {
+      console.error("İçerik kopyalanamadı:", err);
+    }
+  };
+
+  const handleClearContent = () => {
+    setOpenPicker(null);
+    if (!editor || !editor.isEditable) return;
+    // Keeps undo history so Ctrl+Z restores cleared text if clicked accidentally
+    editor.chain().focus().clearContent(true).run();
   };
 
   return (
@@ -714,6 +773,113 @@ export function NoteEditor({
             >
               <Highlighter size={13} />
             </button>
+          )}
+
+          {/* Right Corner Utility Cluster: Tag, Copy Content, Clear / Delete */}
+          <div className="ml-auto flex items-center gap-0.5">
+            {onToggleAddTag && (
+              <button
+                type="button"
+                title="Etiket Ekle"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setOpenPicker(null);
+                  onToggleAddTag();
+                }}
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+                style={{
+                  color: hasTags ? theme.accent : theme.muted,
+                  backgroundColor: "transparent",
+                }}
+              >
+                <Hash size={13} />
+              </button>
+            )}
+
+            <button
+              type="button"
+              title={copied ? "Kopyalandı!" : "İçeriği Kopyala"}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                void handleCopyContent();
+              }}
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+              style={{
+                color: copied ? "#10B981" : theme.muted,
+                backgroundColor: copied
+                  ? "rgba(16, 185, 129, 0.14)"
+                  : "transparent",
+              }}
+            >
+              {copied ? <Check size={13} /> : <Copy size={12.5} />}
+            </button>
+
+            <button
+              type="button"
+              title="İçeriği Temizle veya Notu Sil"
+              aria-expanded={openPicker === "clear"}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setOpenPicker((p) => (p === "clear" ? null : "clear"));
+              }}
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+              style={{
+                color: openPicker === "clear" ? "#EF4444" : theme.muted,
+                backgroundColor:
+                  openPicker === "clear"
+                    ? "rgba(239, 68, 68, 0.14)"
+                    : "transparent",
+              }}
+            >
+              <Trash2 size={12.5} />
+            </button>
+          </div>
+
+          {/* Corner Clear Content / Delete Note Micro-Menu */}
+          {openPicker === "clear" && (
+            <div
+              className="absolute bottom-8 right-0 z-40 flex w-44 flex-col gap-1 rounded-xl p-1.5 shadow-lg"
+              style={{
+                backgroundColor: theme.popoverBg,
+                border: `1px solid ${theme.border}`,
+                boxShadow: theme.isDark
+                  ? "0 10px 24px rgba(0,0,0,0.48)"
+                  : "0 8px 20px rgba(15,23,42,0.14)",
+              }}
+            >
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  handleClearContent();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition-colors"
+                style={{ color: theme.text }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.backgroundColor = theme.hoverBg;
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.backgroundColor = "transparent";
+                }}
+              >
+                <Eraser size={13} style={{ color: theme.accent }} />
+                İçeriği Temizle
+              </button>
+              {onTrashNote && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setOpenPicker(null);
+                    onTrashNote();
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-red-500 transition-colors hover:bg-red-500/12"
+                >
+                  <Trash2 size={13} />
+                  Notu Sil
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}

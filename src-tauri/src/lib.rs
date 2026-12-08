@@ -37,6 +37,7 @@ pub fn run() {
             commands::delete_note_tab,
             commands::set_active_tab,
             commands::update_note_style,
+            commands::update_note_tags,
             commands::get_hub_theme,
             commands::set_hub_theme,
             commands::apply_bulk_note_style,
