@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { EditorContent, useEditor, type Editor } from "@tiptap/react";
+import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
 import Image from "@tiptap/extension-image";
@@ -235,48 +235,97 @@ export function NoteEditor({
     return () => unlisten?.();
   }, [editor]);
 
+  const editorState = useEditorState({
+    editor,
+    selector: (ctx) => {
+      const ed = ctx.editor;
+      if (!ed) {
+        return {
+          taskList: false,
+          bulletList: false,
+          codeBlock: false,
+          bold: false,
+          italic: false,
+          strike: false,
+          code: false,
+        };
+      }
+      return {
+        taskList: ed.isActive("taskList"),
+        bulletList: ed.isActive("bulletList"),
+        codeBlock: ed.isActive("codeBlock"),
+        bold: ed.isActive("bold"),
+        italic: ed.isActive("italic"),
+        strike: ed.isActive("strike"),
+        code: ed.isActive("code"),
+      };
+    },
+  });
+
   const formatActions = [
     {
       label: "Kontrol Listesi",
       icon: CheckSquare,
-      active: editor?.isActive("taskList") ?? false,
+      active: editorState?.taskList ?? false,
       run: () => editor?.chain().focus().toggleTaskList().run(),
     },
     {
       label: "Madde İşareti",
       icon: List,
-      active: editor?.isActive("bulletList") ?? false,
+      active: editorState?.bulletList ?? false,
       run: () => editor?.chain().focus().toggleBulletList().run(),
     },
     {
       label: "Kod Bloğu",
       icon: FileCode,
-      active: editor?.isActive("codeBlock") ?? false,
+      active: editorState?.codeBlock ?? false,
       run: () => editor?.chain().focus().toggleCodeBlock().run(),
     },
     {
       label: "Kalın (Ctrl+B)",
       icon: Bold,
-      active: editor?.isActive("bold") ?? false,
-      run: () => editor?.chain().focus().toggleBold().run(),
+      active: editorState?.bold ?? false,
+      run: () => {
+        if (!editor) return;
+        const chain = editor.chain().focus();
+        if (editor.isActive("code")) chain.unsetCode();
+        chain.toggleBold().run();
+      },
     },
     {
       label: "İtalik (Ctrl+I)",
       icon: Italic,
-      active: editor?.isActive("italic") ?? false,
-      run: () => editor?.chain().focus().toggleItalic().run(),
+      active: editorState?.italic ?? false,
+      run: () => {
+        if (!editor) return;
+        const chain = editor.chain().focus();
+        if (editor.isActive("code")) chain.unsetCode();
+        chain.toggleItalic().run();
+      },
     },
     {
       label: "Üstü Çizili",
       icon: Strikethrough,
-      active: editor?.isActive("strike") ?? false,
-      run: () => editor?.chain().focus().toggleStrike().run(),
+      active: editorState?.strike ?? false,
+      run: () => {
+        if (!editor) return;
+        const chain = editor.chain().focus();
+        if (editor.isActive("code")) chain.unsetCode();
+        chain.toggleStrike().run();
+      },
     },
     {
       label: "Satır İçi Kod",
       icon: Code,
-      active: editor?.isActive("code") ?? false,
-      run: () => editor?.chain().focus().toggleCode().run(),
+      active: editorState?.code ?? false,
+      run: () => {
+        if (!editor) return;
+        const chain = editor.chain().focus();
+        if (!editor.isActive("code")) {
+          chain.unsetBold().unsetItalic().unsetStrike();
+        }
+        chain.toggleCode().run();
+      },
     },
   ];
 
@@ -320,6 +369,7 @@ export function NoteEditor({
               key={label}
               type="button"
               title={label}
+              aria-pressed={active}
               onMouseDown={(e) => {
                 // Keep editor focus intact when clicking formatting buttons
                 e.preventDefault();
