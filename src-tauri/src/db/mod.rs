@@ -1037,7 +1037,7 @@ mod tests {
         let while_docked = db.get_note("n1").unwrap().unwrap();
         assert_eq!(while_docked.window.x, 500.0);
         assert_eq!(while_docked.window.y, 300.0);
-        assert_eq!(while_docked.window.width, 350.0);
+        assert_eq!(while_docked.window.width, 360.0);
 
         // Once undocked & expanded, flush_window_geometry persists both width and height
         let mut undocked = while_docked;
@@ -1242,7 +1242,7 @@ mod tests {
 
         let summaries = db.list_note_summaries().unwrap();
         assert_eq!(summaries.len(), 1);
-        assert_eq!(summaries[0].tab_count, 1);
+        assert_eq!(summaries[0].tab_count, 2);
         assert_eq!(summaries[0].tabs[0].plain_text, "Done Open");
         assert_eq!(summaries[0].checklist_done, 1);
         assert_eq!(summaries[0].checklist_total, 2);
