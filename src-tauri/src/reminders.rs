@@ -8,6 +8,42 @@ use crate::models::utc_now_iso;
 use crate::state::AppState;
 use crate::windows;
 
+/// Windows: shows the reminder as a toast with the Stash logo at its top left, which the
+/// notification plugin cannot set. `false` when it could not, so the plugin shows it instead.
+#[cfg(windows)]
+fn show_reminder_toast(app: &AppHandle, title: &str, body: &str) -> bool {
+    use tauri_winrt_notification::{IconCrop, Sound, Toast};
+
+    // Like the plugin: a build run from target\ has no registered app identity, so Windows
+    // would drop the toast; PowerShell's identity shows it during development
+    let from_build_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.parent()
+                .map(|dir| dir.ends_with("target/debug") || dir.ends_with("target/release"))
+        })
+        .unwrap_or(false);
+    let app_id = if from_build_dir {
+        Toast::POWERSHELL_APP_ID.to_string()
+    } else {
+        app.config().identifier.clone()
+    };
+
+    let mut toast = Toast::new(&app_id)
+        .title(title)
+        .text1(body)
+        .sound(Some(Sound::Default));
+    if let Some(icon) = crate::notify_identity::notification_icon() {
+        toast = toast.icon(icon, IconCrop::Square, "Stash");
+    }
+    toast.show().is_ok()
+}
+
+#[cfg(not(windows))]
+fn show_reminder_toast(_app: &AppHandle, _title: &str, _body: &str) -> bool {
+    false
+}
+
 pub fn start_reminder_loop(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(15));
@@ -39,12 +75,14 @@ pub fn start_reminder_loop(app: AppHandle) {
                 "Yapışkan notunun hatırlatma zamanı geldi."
             };
 
-            let _ = app
-                .notification()
-                .builder()
-                .title(&display_title)
-                .body(body)
-                .show();
+            if !show_reminder_toast(&app, &display_title, body) {
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title(&display_title)
+                    .body(body)
+                    .show();
+            }
 
             if let Ok(Some(mut note)) = state.db.get_note(&note_id) {
                 note.window.is_open = true;

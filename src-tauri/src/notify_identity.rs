@@ -5,6 +5,20 @@
 //! installer or admin rights (the approach Microsoft documents for unpackaged apps).
 
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
+#[cfg(windows)]
+use std::sync::OnceLock;
+
+/// The Stash logo on disk for toasts, set once it has been written.
+#[cfg(windows)]
+static ICON_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// The Stash logo for a toast's top-left image, once it is on disk.
+#[cfg(windows)]
+pub fn notification_icon() -> Option<&'static Path> {
+    ICON_PATH.get().map(PathBuf::as_path)
+}
 
 #[cfg(windows)]
 pub fn register_notification_identity(identifier: &str, display_name: &str, data_dir: &Path) {
@@ -14,8 +28,10 @@ pub fn register_notification_identity(identifier: &str, display_name: &str, data
     const ICON_PNG: &[u8] = include_bytes!("../icons/128x128.png");
 
     let icon_path = data_dir.join("notification-icon.png");
-    if !icon_path.exists() {
-        let _ = std::fs::write(&icon_path, ICON_PNG);
+    // Written again when a new version brings another logo
+    let up_to_date = std::fs::read(&icon_path).is_ok_and(|bytes| bytes == ICON_PNG);
+    if up_to_date || std::fs::write(&icon_path, ICON_PNG).is_ok() {
+        let _ = ICON_PATH.set(icon_path.clone());
     }
 
     let key = format!(r"HKCU\Software\Classes\AppUserModelId\{identifier}");
