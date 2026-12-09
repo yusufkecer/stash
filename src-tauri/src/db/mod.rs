@@ -1037,8 +1037,13 @@ impl Database {
     ) -> Result<(), String> {
         let conn = self.lock();
         if let Some((x, y)) = pos {
+            // A docked note's x/y is its tab's place on the edge, set only by docking and by
+            // dragging the tab. Its window can still be moved while it waits hidden, or Windows
+            // moves it when the screens change; a free note's drag position can also come due
+            // just after it docked. Saving any of those moved its tab along the edge, often to
+            // the screen's far end.
             conn.execute(
-                "UPDATE note_windows SET x = ?2, y = ?3 WHERE note_id = ?1",
+                "UPDATE note_windows SET x = ?2, y = ?3 WHERE note_id = ?1 AND dock_side IS NULL",
                 params![note_id, x, y],
             )
             .map_err(|e| e.to_string())?;
@@ -1568,12 +1573,13 @@ mod tests {
         assert!(loaded.window.is_pinned);
         assert_eq!(loaded.window.pre_dock_bounds.unwrap().width, 350.0);
 
-        // While docked, flush_window_geometry updates position but ignores size
+        // While docked, flush_window_geometry changes neither its place (that is its tab's
+        // place on the edge, set by docking and by dragging the tab) nor its size
         db.flush_window_geometry("n1", Some((500.0, 300.0)), Some((420.0, 480.0)))
             .unwrap();
         let while_docked = db.get_note("n1").unwrap().unwrap();
-        assert_eq!(while_docked.window.x, 500.0);
-        assert_eq!(while_docked.window.y, 300.0);
+        assert_eq!(while_docked.window.x, loaded.window.x);
+        assert_eq!(while_docked.window.y, loaded.window.y);
         assert_eq!(while_docked.window.width, 360.0);
 
         // Resized beside its edge: the size goes to its pre-dock bounds, not width/height
@@ -1585,11 +1591,11 @@ mod tests {
         assert_eq!(resized.window.width, 360.0);
         let while_docked = resized;
 
-        // Once undocked & expanded, flush_window_geometry persists both width and height
+        // Once undocked & expanded, flush_window_geometry persists its place, width and height
         let mut undocked = while_docked;
         undocked.window.dock_side = None;
         db.update_window_state("n1", &undocked.window).unwrap();
-        db.flush_window_geometry("n1", None, Some((420.0, 480.0)))
+        db.flush_window_geometry("n1", Some((500.0, 300.0)), Some((420.0, 480.0)))
             .unwrap();
         db.set_window_open("n1", false).unwrap();
 
@@ -1990,6 +1996,34 @@ mod tests {
         // The last tab stays
         assert!(!db.delete_tab("n", "n-t1", now).unwrap());
         assert!(db.delete_tab("n", "missing", now).is_err());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_moved_window_never_moves_a_docked_notes_tab() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+        let now = "2026-12-10T10:00:00.000Z";
+
+        let mut docked = sample_note("top", "Üst", now);
+        docked.window.dock_side = Some(DockSide::Top);
+        docked.window.x = 900.0;
+        docked.window.y = 0.0;
+        db.upsert_note(&docked).unwrap();
+        let mut free = sample_note("free", "Serbest", now);
+        free.window.dock_side = None;
+        db.upsert_note(&free).unwrap();
+
+        // Its hidden window moved to the screen's corner: the tab stays where it was
+        db.flush_window_geometry("top", Some((0.0, -8.0)), None).unwrap();
+        let after = db.get_note("top").unwrap().unwrap();
+        assert_eq!((after.window.x, after.window.y), (900.0, 0.0));
+
+        // A free note still keeps where it was moved to
+        db.flush_window_geometry("free", Some((120.0, 240.0)), None).unwrap();
+        let moved = db.get_note("free").unwrap().unwrap();
+        assert_eq!((moved.window.x, moved.window.y), (120.0, 240.0));
 
         let _ = std::fs::remove_file(&path);
     }
