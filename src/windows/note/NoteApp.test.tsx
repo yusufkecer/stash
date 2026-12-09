@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -35,46 +35,61 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     });
   });
 
-  it("a docked note's window opens beside the edge; Esc/arrow tuck it, detach undocks", async () => {
+  it("a docked note opens out of its tab once shown; Esc, spine and arrow tuck it, detach undocks", async () => {
     await stashApi.setDocked("welcome-preview", "right");
     const setDockOpen = vi.spyOn(stashApi, "setDockOpen");
+    const setCollapsed = vi.spyOn(stashApi, "setCollapsed");
     render(<NoteApp />);
 
-    // The tucked tab lives on the edge rail: this window is the note opened beside the edge
-    const titleInput = await screen.findByPlaceholderText("Başlık...");
-    expect(titleInput).toBeInTheDocument();
-    expect(screen.getByTestId("note-shell").className).toContain("dock-in-right");
+    // The tucked tab lives on the edge rail: this window is the note opened beside the edge.
+    // It slides out only once its window is on screen.
+    expect(await screen.findByPlaceholderText("Başlık...")).toBeInTheDocument();
+    const frame = screen.getByTestId("dock-frame");
+    await waitFor(() => expect(frame.className).toContain("dock-in-right"));
+
+    // Header chips instead of the title bar: title chip, tuck arrow, actions; no collapsing
+    const header = screen.getByTestId("docked-header");
+    expect(within(header).getByText("Stash'e Hoş Geldin")).toBeInTheDocument();
+    expect(screen.queryByTitle("Daralt (Ctrl+M)")).not.toBeInTheDocument();
+    fireEvent.doubleClick(header);
+    await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
+    expect(setCollapsed).not.toHaveBeenCalled();
+
+    // Tucked: drawn invisible while hidden, so showing the window again never flashes
+    await waitFor(() => expect(frame.className).toContain("dock-pre"));
+    const reopen = () => act(() => void window.dispatchEvent(new Event("focus")));
+    reopen();
+    await waitFor(() => expect(frame.className).toContain("dock-in-right"));
 
     // Esc tucks it back (the backend then hides and frees the window)
+    setDockOpen.mockClear();
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
+    await waitFor(() => expect(frame.className).toContain("dock-pre"));
 
-    // The spine on the edge side (the unfolded tab, showing the title) tucks it too
+    // The spine on the edge side (the unfolded tab) tucks it too
+    reopen();
     setDockOpen.mockClear();
-    const spine = screen.getByTestId("dock-spine");
-    expect(spine).toHaveTextContent("Stash'e Hoş Geldin");
-    fireEvent.click(spine);
+    fireEvent.click(screen.getByTestId("dock-spine"));
     await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
 
-    // And so does the header arrow
+    // And so does the arrow chip
+    reopen();
     setDockOpen.mockClear();
-    fireEvent.mouseEnter(screen.getByTestId("note-shell"));
-    const arrow = (await screen.findAllByTitle("Kenara geri kapat (Esc)")).find(
-      (el) => el.dataset.testid !== "dock-spine"
-    );
-    fireEvent.click(arrow!);
+    fireEvent.click(within(header).getByTitle("Kenara geri kapat (Esc)"));
     await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
 
-    // Detach from the header turns it back into a normal floating note
-    fireEvent.mouseEnter(screen.getByTestId("note-shell"));
-    fireEvent.click(screen.getByTitle("Kenardan ayır"));
+    // Detach turns it back into a normal floating note
+    reopen();
+    fireEvent.click(within(header).getByTitle("Kenardan ayır"));
     await waitFor(async () => {
       expect((await stashApi.getNote("welcome-preview")).window.dock_side).toBeNull();
     });
-    // Detached: no edge animation, it settles in as a free note instead
-    expect(screen.getByTestId("note-shell").className).not.toContain("dock-in-right");
+    await waitFor(() => expect(screen.queryByTestId("dock-frame")).not.toBeInTheDocument());
     expect(screen.queryByTestId("dock-spine")).not.toBeInTheDocument();
+    expect(screen.getByTestId("note-shell").className).not.toMatch(/(^|\s)dock-(in|out|pre)/);
     setDockOpen.mockRestore();
+    setCollapsed.mockRestore();
   });
 
   it("a reminder that just came due expands the note and flashes it until clicked", async () => {

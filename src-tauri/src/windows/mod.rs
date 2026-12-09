@@ -315,6 +315,10 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) {
     }
     let _ = window.show();
     let _ = window.set_focus();
+    if label.starts_with("note-") {
+        // A docked note's tab stays on its rail until the note window is really on screen
+        rail::request_sync(app);
+    }
 }
 
 fn monitor_logical_rect(m: &Monitor) -> (f64, f64, f64, f64) {
@@ -380,7 +384,9 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             let _ = existing.set_size(Size::Logical(LogicalSize::new(w, h)));
             let _ = existing.set_position(Position::Logical(LogicalPosition::new(x, y)));
             let _ = existing.set_always_on_top(true);
-            rail::request_sync(app);
+            // No system shadow beside the edge: it would outline the transparent
+            // window before the note has painted (a grey box flashing up)
+            let _ = existing.set_shadow(false);
         }
         let _ = existing.unminimize();
         let _ = existing.show();
@@ -388,6 +394,10 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         if note.window.dock_side.is_some() {
             // Back on top of the always-on-top band, above its edge's rail
             let _ = existing.set_always_on_top(true);
+            // The page kept its tucked (invisible) frame while hidden: now that it shows
+            // again, it plays the opening; its tab goes away once the window is visible
+            let _ = app.emit_to(label.as_str(), "note:dock-shown", ());
+            rail::request_sync(app);
         }
         return Ok(());
     }
@@ -448,7 +458,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         .decorations(false)
         .transparent(true)
         .visible(false)
-        .shadow(true)
+        .shadow(!is_docked)
         .skip_taskbar(true)
         .always_on_top(note.window.is_pinned || is_docked)
         .resizable(!is_docked && !is_collapsed)
@@ -744,6 +754,11 @@ pub fn set_note_collapsed(
         .get_note(note_id)?
         .ok_or_else(|| "Note not found".to_string())?;
 
+    // A note at a screen edge is never collapsed: it is opened out or tucked into its tab
+    if record.window.dock_side.is_some() {
+        return Ok(record);
+    }
+
     let mut was_docked = false;
     let mut restored_pos: Option<(f64, f64)> = None;
 
@@ -940,6 +955,7 @@ pub fn set_note_docked(
                     let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
+                    let _ = win.set_shadow(true);
                     schedule_reveal_fallback(app, label.clone(), true);
                 }
                 // Detached straight from its tab: it gets a window again
@@ -1268,6 +1284,7 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
                     )));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
+                    let _ = win.set_shadow(true);
                     schedule_reveal_fallback(app, label.clone(), true);
                 }
                 // A tucked tab turns back into a free note with a window of its own

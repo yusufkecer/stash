@@ -996,7 +996,7 @@ export const stashApi = {
    */
   async showContextMenu(items: Array<{ text: string; action: () => void }>): Promise<void> {
     if (!isTauriRuntime()) return;
-    const key = items.map((item) => item.text).join(" ");
+    const key = JSON.stringify(items.map((item) => item.text));
     contextMenuActions = items.map((item) => item.action);
     if (!contextMenu || contextMenu.key !== key) {
       const previous = contextMenu;
@@ -1018,6 +1018,19 @@ export const stashApi = {
   async onFlushRequest(handler: () => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return getCurrentWindow().listen("note:flush-now", () => handler());
+  },
+
+  /** Turns this window's system shadow off or on (off while a note fades away into its
+   *  edge tab: the shadow would linger as an empty grey box). */
+  async setCurrentWindowShadow(enable: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await getCurrentWindow().setShadow(enable);
+  },
+
+  /** The backend showed this (docked) window again beside its edge: play the opening. */
+  async onDockShown(handler: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return getCurrentWindow().listen("note:dock-shown", () => handler());
   },
 
   async onReminderDue(handler: () => void): Promise<UnlistenFn> {

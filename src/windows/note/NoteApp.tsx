@@ -9,6 +9,7 @@ import { NoteEditor } from "@/components/editor/NoteEditor";
 import { NoteTabsBar } from "@/components/note/NoteTabsBar";
 import { NoteTagsBar } from "@/components/note/NoteTagsBar";
 import { AppearancePopover } from "@/components/titlebar/AppearancePopover";
+import { DockedNoteHeader } from "@/components/titlebar/DockedNoteHeader";
 import { NoteTitlebar } from "@/components/titlebar/NoteTitlebar";
 import { ReminderPopover } from "@/components/titlebar/ReminderPopover";
 import { countChecklistProgress } from "@/lib/checklist";
@@ -70,10 +71,13 @@ export function NoteApp() {
   const [zoomToast, setZoomToast] = useState<number | null>(null);
   // A docked note's window only exists while it is opened out beside its edge (its tucked
   // tab is drawn by the shared edge rail). "closing" plays the slide-out before tucking.
-  const [dockPhase, setDockPhase] = useState<"open" | "closing">("open");
+  // A docked note's opening: "hidden" (tucked, drawn invisible so a re-shown window never
+  // flashes a stale frame), "in" (sliding out of its tab), "open", "closing" (sliding back)
+  const [dockPhase, setDockPhase] = useState<"hidden" | "in" | "open" | "closing">("open");
   // A free note shrinking away towards the edge it is being docked to
   const [dockingAway, setDockingAway] = useState<DockSide | null>(null);
   const dockPhaseRef = useRef(dockPhase);
+  const playDockInRef = useRef<() => void>(() => {});
   dockPhaseRef.current = dockPhase;
   const overlayOpenRef = useRef(false);
   // A reminder came due: the note is brought to the front once and flashes until touched
@@ -271,7 +275,11 @@ export function NoteApp() {
     revealedRef.current = true;
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        void stashApi.revealCurrentWindow();
+        // A docked note opened beside its edge slides out once its window is showing
+        void stashApi
+          .revealCurrentWindow()
+          .then(() => playDockInRef.current())
+          .catch(() => {});
       });
     });
   }, [note]);
@@ -367,7 +375,7 @@ export function NoteApp() {
   // with a short animation and show it once this new shape has painted (no white frame)
   const [isSettling, setIsSettling] = useState(false);
   useEffect(() => {
-    setDockPhase("open");
+    setDockPhase(dockSide ? "hidden" : "open");
     setDockingAway(null);
     const wasDocked = prevDockSideRef.current !== null;
     prevDockSideRef.current = dockSide;
@@ -393,9 +401,55 @@ export function NoteApp() {
     };
   }, [dockSide]);
 
+  // Slide out of the tab only once the window is really on screen (an animation started
+  // while the window is hidden would be over before anyone sees it)
+  const playDockIn = useCallback(() => {
+    if (!noteRef.current?.window.dock_side) return;
+    setDockPhase((phase) => (phase === "hidden" ? "in" : phase));
+  }, []);
+  // "in" ends when the slide really finishes (a window that was just shown may start
+  // drawing a little late; cutting the slide short on a fixed timer made the note pop in).
+  // The long timer only covers reduced motion, where no animation runs at all.
+  useEffect(() => {
+    if (dockPhase !== "in") return;
+    const timer = window.setTimeout(
+      () => setDockPhase((phase) => (phase === "in" ? "open" : phase)),
+      1500
+    );
+    return () => window.clearTimeout(timer);
+  }, [dockPhase]);
+  // Start the slide on the next frame, with a timer in case the freshly shown window is
+  // slow to produce one (playDockIn only acts once)
+  const playDockInSoon = useCallback(() => {
+    requestAnimationFrame(playDockIn);
+    window.setTimeout(playDockIn, 80);
+  }, [playDockIn]);
+  playDockInRef.current = playDockInSoon;
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void stashApi
+      .onDockShown(playDockInSoon)
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      });
+    // Backstop: a docked window that gets the focus is on screen
+    const onFocus = () => {
+      if (dockPhaseRef.current === "hidden") playDockIn();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      unlisten?.();
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [playDockIn, playDockInSoon]);
+
   const tuckToEdge = useCallback(() => {
     const current = noteRef.current;
-    if (!current?.window.dock_side || dockPhaseRef.current !== "open") return;
+    if (!current?.window.dock_side) return;
+    if (dockPhaseRef.current !== "open" && dockPhaseRef.current !== "in") return;
     setIsPaletteOpen(false);
     setIsSearchOpen(false);
     setIsAppearanceOpen(false);
@@ -410,10 +464,11 @@ export function NoteApp() {
         // again before that, the same window comes back already open
         void flushPendingSave()
           .then(() => stashApi.setDockOpen(current.id, false))
-          .catch(() => {})
-          .finally(() => setDockPhase("open"));
+          // Stays drawn invisible while hidden, ready to slide out again when reopened
+          .then(() => setDockPhase("hidden"))
+          .catch(() => setDockPhase("open"));
       },
-      reduceMotion ? 0 : 130
+      reduceMotion ? 0 : 170
     );
   }, [flushPendingSave]);
 
@@ -528,7 +583,7 @@ export function NoteApp() {
       } else if (
         e.key === "Escape" &&
         current.window.dock_side &&
-        dockPhaseRef.current === "open" &&
+        (dockPhaseRef.current === "open" || dockPhaseRef.current === "in") &&
         !overlayOpenRef.current
       ) {
         // Esc first closes whatever overlay is open; with none open it tucks the note away
@@ -606,13 +661,22 @@ export function NoteApp() {
   overlayOpenRef.current =
     isSearchOpen || isPaletteOpen || isAppearanceOpen || isReminderOpen || isAddingTag;
 
-  const dockAnimationClass = dockingAway
+  // Free notes animate the note itself; a docked note animates its whole frame (spine,
+  // header chips and note together)
+  const shellAnimationClass = dockingAway
     ? `dock-away-${dockingAway}`
-    : dock_side
-      ? `${dockPhase === "closing" ? "dock-out" : "dock-in"}-${dock_side}`
-      : isSettling
-        ? "undock-in"
-        : "";
+    : !dock_side && isSettling
+      ? "undock-in"
+      : "";
+  const frameAnimationClass = !dock_side
+    ? ""
+    : dockPhase === "hidden"
+      ? "dock-pre"
+      : dockPhase === "in"
+        ? `dock-in-${dock_side}`
+        : dockPhase === "closing"
+          ? `dock-out-${dock_side}`
+          : "";
   // Opened out of its edge tab, the note keeps a spine on the edge side in the tab's look,
   // so it reads as the tab unfolded rather than an ordinary floating note
   const spineSize = 30;
@@ -662,6 +726,8 @@ export function NoteApp() {
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     // A free note shrinks away towards its edge first; an opened-out note just moves on
     if (!note.window.dock_side && !reduceMotion) {
+      // The fading note must not leave its window's shadow behind as a grey box
+      await stashApi.setCurrentWindowShadow(false).catch(() => {});
       setDockingAway(side);
       await new Promise((resolve) => window.setTimeout(resolve, 150));
     }
@@ -672,6 +738,7 @@ export function NoteApp() {
       setNote(updated);
     } catch {
       setDockingAway(null);
+      void stashApi.setCurrentWindowShadow(true).catch(() => {});
     }
   };
 
@@ -791,62 +858,26 @@ export function NoteApp() {
       : []),
   ];
 
-  return (
+  const shell = (
     <div
       data-testid="note-shell"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      className={`relative flex h-full w-full flex-col overflow-hidden ${edgeShape} transition-colors duration-150 ${dockAnimationClass} ${isReminderFlash ? "reminder-flash" : ""}`}
+      className={`relative flex h-full w-full flex-col overflow-hidden ${edgeShape} transition-colors duration-150 ${shellAnimationClass} ${isReminderFlash ? "reminder-flash" : ""}`}
       style={{
         backgroundColor: `rgba(${theme.surfaceRgb}, ${opacity})`,
         color: theme.text,
         border: `1px solid ${theme.border}`,
-        // The screen edge side stays open and the spine takes its place
-        ...(dock_side === "right" && { borderRight: "none", paddingRight: spineSize }),
-        ...(dock_side === "left" && { borderLeft: "none", paddingLeft: spineSize }),
-        ...(dock_side === "top" && { borderTop: "none", paddingTop: spineSize }),
+        // The screen edge side joins the spine
+        ...(dock_side === "right" && { borderRight: "none" }),
+        ...(dock_side === "left" && { borderLeft: "none" }),
+        ...(dock_side === "top" && { borderTop: "none" }),
         ["--flash-color" as string]: theme.accent,
         boxShadow: theme.isDark
           ? "inset 0 1px 0 rgba(255, 255, 255, 0.08)"
           : "inset 0 1px 0 rgba(255, 255, 255, 0.72)",
       }}
     >
-      {dock_side && (
-        <button
-          type="button"
-          data-testid="dock-spine"
-          onClick={tuckToEdge}
-          title={t.dockTuck}
-          className={`absolute z-40 flex cursor-pointer items-center gap-1.5 overflow-hidden transition-[filter] duration-150 hover:brightness-[1.06] ${
-            dock_side === "top"
-              ? "inset-x-0 top-0 flex-row justify-center px-3"
-              : `inset-y-0 flex-col justify-start py-3 ${dock_side === "left" ? "left-0" : "right-0"}`
-          }`}
-          style={{
-            ...(dock_side === "top" ? { height: spineSize } : { width: spineSize }),
-            backgroundColor: `rgb(${theme.surfaceRgb})`,
-            color: theme.text,
-            borderColor: theme.border,
-            borderStyle: "solid",
-            borderWidth:
-              dock_side === "top" ? "0 0 1px 0" : dock_side === "left" ? "0 1px 0 0" : "0 0 0 1px",
-            boxShadow:
-              dock_side === "top"
-                ? `inset 0 2px 0 ${theme.accent}`
-                : dock_side === "left"
-                  ? `inset 2px 0 0 ${theme.accent}`
-                  : `inset -2px 0 0 ${theme.accent}`,
-          }}
-        >
-          <span
-            className={`truncate text-[11.5px] font-semibold tracking-wide ${
-              dock_side === "top" ? "max-w-full" : "writing-vertical max-h-full"
-            }`}
-          >
-            {title.trim() || t.untitledShort}
-          </span>
-        </button>
-      )}
       {/* Drag-to-edge preview: an accent bar on the edge the note will dock to on release */}
       {edgeDrag.edgeHint && (
         <div
@@ -874,7 +905,7 @@ export function NoteApp() {
           </span>
         </div>
       )}
-      <NoteTitlebar
+      {!dock_side && <NoteTitlebar
         theme={theme}
         locale={locale}
         title={title}
@@ -931,7 +962,7 @@ export function NoteApp() {
           setIsAppearanceOpen((o) => !o);
         }}
         onClose={() => void handleCloseNote()}
-      />
+      />}
 
       {isReminderOpen && !is_collapsed && (
         <ReminderPopover
@@ -1146,6 +1177,92 @@ export function NoteApp() {
         extraActions={paletteActions}
         onClose={() => setIsPaletteOpen(false)}
       />
+    </div>
+  );
+
+  if (!dock_side) return shell;
+
+  const isTopDock = dock_side === "top";
+  const dockedHeader = (
+    <DockedNoteHeader
+      theme={theme}
+      locale={locale}
+      title={title}
+      side={dock_side}
+      onSpine={isTopDock}
+      isLocked={is_locked}
+      isKeepOpen={keep_open}
+      hasReminder={hasActiveReminder}
+      isReminderOpen={isReminderOpen}
+      isAppearanceOpen={isAppearanceOpen}
+      onTuck={tuckToEdge}
+      onUndock={() => void undockFromEdge()}
+      onNewNote={() => void stashApi.createNote()}
+      onToggleLock={() => {
+        const next = !is_locked;
+        setNote((p) => (p ? { ...p, window: { ...p.window, is_locked: next } } : p));
+        void stashApi.setLocked(note.id, next).then(mergeServerNote);
+      }}
+      onToggleReminder={() => {
+        setIsAppearanceOpen(false);
+        setIsReminderOpen((o) => !o);
+      }}
+      onToggleAppearance={() => {
+        setIsReminderOpen(false);
+        setIsAppearanceOpen((o) => !o);
+      }}
+      onClose={() => void handleCloseNote()}
+    />
+  );
+  // The spine: the tab unfolded along the screen edge, in the tab's look. Clicking it tucks.
+  const spineStyle = {
+    backgroundColor: `rgb(${theme.surfaceRgb})`,
+    boxShadow: isTopDock
+      ? `inset 0 2px 0 ${theme.accent}`
+      : dock_side === "left"
+        ? `inset 2px 0 0 ${theme.accent}`
+        : `inset -2px 0 0 ${theme.accent}`,
+  };
+
+  return (
+    <div
+      data-testid="dock-frame"
+      onAnimationEnd={(e) => {
+        if (e.target !== e.currentTarget) return;
+        setDockPhase((phase) => (phase === "in" ? "open" : phase));
+      }}
+      className={`flex h-full w-full ${isTopDock ? "flex-col" : dock_side === "left" ? "flex-row" : "flex-row-reverse"} ${frameAnimationClass}`}
+      style={{ color: theme.text }}
+    >
+      {isTopDock ? (
+        <div
+          data-testid="dock-spine"
+          className="flex shrink-0 items-center"
+          style={{
+            ...spineStyle,
+            height: spineSize + 4,
+            borderBottom: `1px solid ${theme.border}`,
+          }}
+        >
+          {dockedHeader}
+        </div>
+      ) : (
+        <button
+          type="button"
+          data-testid="dock-spine"
+          onClick={tuckToEdge}
+          title={t.dockTuck}
+          aria-label={t.dockTuck}
+          className={`h-full shrink-0 cursor-pointer transition-[filter] duration-150 hover:brightness-[1.04] ${
+            dock_side === "left" ? "rounded-tr-xl" : "rounded-tl-xl"
+          }`}
+          style={{ ...spineStyle, width: spineSize }}
+        />
+      )}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {!isTopDock && dockedHeader}
+        <div className="min-h-0 flex-1">{shell}</div>
+      </div>
     </div>
   );
 }

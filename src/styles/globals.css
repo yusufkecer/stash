@@ -356,35 +356,38 @@
 
 /* Docked note opening out of / tucking back into its screen-edge tab */
 @keyframes dock-in-right {
-  from { opacity: 0; transform: translateX(28px); }
+  from { opacity: 0.6; transform: translateX(100%); }
   to { opacity: 1; transform: translateX(0); }
 }
 @keyframes dock-in-left {
-  from { opacity: 0; transform: translateX(-28px); }
+  from { opacity: 0.6; transform: translateX(-100%); }
   to { opacity: 1; transform: translateX(0); }
 }
 @keyframes dock-out-right {
   from { opacity: 1; transform: translateX(0); }
-  to { opacity: 0; transform: translateX(28px); }
+  to { opacity: 0.6; transform: translateX(100%); }
 }
 @keyframes dock-out-left {
   from { opacity: 1; transform: translateX(0); }
-  to { opacity: 0; transform: translateX(-28px); }
+  to { opacity: 0.6; transform: translateX(-100%); }
 }
 @keyframes dock-in-top {
-  from { opacity: 0; transform: translateY(-28px); }
+  from { opacity: 0.6; transform: translateY(-100%); }
   to { opacity: 1; transform: translateY(0); }
 }
 @keyframes dock-out-top {
   from { opacity: 1; transform: translateY(0); }
-  to { opacity: 0; transform: translateY(-28px); }
+  to { opacity: 0.6; transform: translateY(-100%); }
 }
-.dock-in-right { animation: dock-in-right 170ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
-.dock-in-left { animation: dock-in-left 170ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
-.dock-in-top { animation: dock-in-top 170ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
-.dock-out-right { animation: dock-out-right 130ms ease-in both; }
-.dock-out-left { animation: dock-out-left 130ms ease-in both; }
-.dock-out-top { animation: dock-out-top 130ms ease-in both; }
+/* A tucked note's page stays invisible while its window is hidden, so showing the window
+   again never flashes a stale frame before the slide-out starts */
+.dock-pre { opacity: 0; }
+.dock-in-right { animation: dock-in-right 240ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.dock-in-left { animation: dock-in-left 240ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.dock-in-top { animation: dock-in-top 240ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.dock-out-right { animation: dock-out-right 170ms cubic-bezier(0.5, 0, 0.75, 0) both; }
+.dock-out-left { animation: dock-out-left 170ms cubic-bezier(0.5, 0, 0.75, 0) both; }
+.dock-out-top { animation: dock-out-top 170ms cubic-bezier(0.5, 0, 0.75, 0) both; }
 
 /* A free note shrinking away into its new edge tab, and a detached note settling in */
 @keyframes dock-away-right {

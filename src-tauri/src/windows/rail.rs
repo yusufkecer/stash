@@ -301,7 +301,13 @@ fn sync_rails(app: &AppHandle) {
         .into_iter()
         .filter(|tab| !hidden.contains(&tab.id))
         .map(|tab| {
-            let open = state.is_dock_open(&tab.id);
+            // Opened out only once its window is actually showing: until then the tab stays,
+            // so opening a note never leaves a moment with neither tab nor note
+            let open = state.is_dock_open(&tab.id)
+                && app
+                    .get_webview_window(&super::note_window_label(&tab.id))
+                    .and_then(|win| win.is_visible().ok())
+                    .unwrap_or(false);
             (tab, open)
         })
         .collect();
