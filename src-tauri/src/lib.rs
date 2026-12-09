@@ -270,6 +270,8 @@ pub fn run() {
         ])
         .setup(|app| {
             let app_dir = resolve_and_migrate_data_dir(app)?;
+            // WebView data now lives in %LOCALAPPDATA%\Stash: drop the old identifier folder
+            windows::remove_legacy_webview_dir(app.handle());
 
             // Make reminder toasts visible even for a portable, non-installed stash.exe
             {

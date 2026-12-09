@@ -53,6 +53,16 @@ interface PendingSave {
   plainText: string;
 }
 
+/** Motion timings (ms); they match the animations in globals.css. */
+const FOLD_MS = 190;
+const UNFOLD_MS = 300;
+const LIFT_MS = 150;
+const SETTLE_MS = 340;
+
+function prefersReducedMotion() {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+}
+
 export function NoteApp() {
   const { locale, t, setLocale } = useAppLocale();
   const noteIdRef = useRef<string>(getNoteIdFromUrl());
@@ -76,6 +86,17 @@ export function NoteApp() {
   const [dockPhase, setDockPhase] = useState<"hidden" | "in" | "open" | "closing">("open");
   // A free note shrinking away towards the edge it is being docked to
   const [dockingAway, setDockingAway] = useState<DockSide | null>(null);
+  // The note folding into its title pill (collapse) or unfolding out of it (expand), and a
+  // note just detached from an edge settling into place ("settle-pre" until it is shown)
+  const [shellMotion, setShellMotion] = useState<
+    | { kind: "fold" | "folded" | "unfold" }
+    | { kind: "settle-pre" | "settle"; from: DockSide }
+    | null
+  >(null);
+  // A docked note lifting off its edge just before it is detached
+  const [isLifting, setIsLifting] = useState(false);
+  // A collapse, expand or detach is playing: further requests wait until it is over
+  const motionBusyRef = useRef(false);
   const dockPhaseRef = useRef(dockPhase);
   const playDockInRef = useRef<() => void>(() => {});
   dockPhaseRef.current = dockPhase;
@@ -374,33 +395,52 @@ export function NoteApp() {
 
   const dockSide = note?.window.dock_side ?? null;
   const prevDockSideRef = useRef(dockSide);
-  // Just detached from an edge: the backend hid the window while it changed shape; settle in
-  // with a short animation and show it once this new shape has painted (no white frame)
-  const [isSettling, setIsSettling] = useState(false);
+  // Just detached from an edge: the backend hid the window while it changed shape. It is
+  // shown once this new shape has painted (no white frame), then drops into place; its glass
+  // comes back only after that (behind a moving note the glass shows as a grey box).
   useEffect(() => {
     setDockPhase(dockSide ? "hidden" : "open");
     setDockingAway(null);
-    const wasDocked = prevDockSideRef.current !== null;
+    setIsLifting(false);
+    const from = prevDockSideRef.current;
     prevDockSideRef.current = dockSide;
-    if (!wasDocked || dockSide !== null) return;
-    setIsSettling(true);
+    if (from === null || dockSide !== null) return;
+    const animate = !prefersReducedMotion();
+    if (animate) setShellMotion({ kind: "settle-pre", from });
+    const timers: number[] = [];
+    let cancelled = false;
+    const settled = () => {
+      if (cancelled) return;
+      setShellMotion(null);
+      void stashApi.setWindowGlass(true).catch(() => {});
+    };
     // A hidden window may get no animation frames at all: a short timer stands in, and
     // whichever comes first shows the window
     let revealed = false;
     const reveal = () => {
-      if (revealed) return;
+      if (revealed || cancelled) return;
       revealed = true;
-      void stashApi.revealCurrentWindow();
+      void stashApi.revealCurrentWindow().then(() => {
+        if (cancelled) return;
+        if (!animate) return settled();
+        // The drop starts once the window is on screen, so none of it is played unseen
+        const start = () => {
+          if (cancelled) return;
+          setShellMotion((m) => (m?.kind === "settle-pre" ? { kind: "settle", from } : m));
+        };
+        requestAnimationFrame(start);
+        timers.push(window.setTimeout(start, 50));
+        timers.push(window.setTimeout(settled, SETTLE_MS + 80));
+      });
     };
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(reveal);
     });
-    const revealTimer = window.setTimeout(reveal, 60);
-    const timer = window.setTimeout(() => setIsSettling(false), 220);
+    timers.push(window.setTimeout(reveal, 60));
     return () => {
+      cancelled = true;
       cancelAnimationFrame(frame);
-      window.clearTimeout(revealTimer);
-      window.clearTimeout(timer);
+      timers.forEach((t) => window.clearTimeout(t));
     };
   }, [dockSide]);
 
@@ -436,17 +476,6 @@ export function NoteApp() {
       else unlisteners.push(fn);
     };
     void stashApi.onDockShown(playDockInSoon).then(keep);
-    // Tucked by the backend (another note opened on this edge): draw it tucked too
-    void stashApi
-      .onDockHidden(() => {
-        setIsPaletteOpen(false);
-        setIsSearchOpen(false);
-        setIsAppearanceOpen(false);
-        setIsReminderOpen(false);
-        setIsAddingTag(false);
-        setDockPhase("hidden");
-      })
-      .then(keep);
     // Backstop: a docked window that gets the focus is on screen
     const onFocus = () => {
       if (dockPhaseRef.current === "hidden") playDockIn();
@@ -468,8 +497,7 @@ export function NoteApp() {
     setIsAppearanceOpen(false);
     setIsReminderOpen(false);
     setIsAddingTag(false);
-    const reduceMotion =
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    const reduceMotion = prefersReducedMotion();
     setDockPhase("closing");
     window.setTimeout(
       () => {
@@ -549,11 +577,94 @@ export function NoteApp() {
 
   const undockFromEdge = useCallback(async () => {
     const current = noteRef.current;
-    if (!current) return;
+    if (!current?.window.dock_side || motionBusyRef.current) return;
+    motionBusyRef.current = true;
+    setIsPaletteOpen(false);
+    setIsSearchOpen(false);
+    setIsAppearanceOpen(false);
+    setIsReminderOpen(false);
     await flushPendingSave();
-    const updated = await stashApi.setDocked(current.id, null);
-    mergeServerNote(updated);
+    // It lifts off its edge, then the backend hides it while it turns into a free note
+    if (!prefersReducedMotion()) {
+      setIsLifting(true);
+      await new Promise((resolve) => window.setTimeout(resolve, LIFT_MS));
+    }
+    try {
+      mergeServerNote(await stashApi.setDocked(current.id, null));
+    } catch {
+      setIsLifting(false);
+    } finally {
+      motionBusyRef.current = false;
+    }
   }, [flushPendingSave, mergeServerNote]);
+
+  // Collapse folds the note into its title pill before the window shrinks; expand grows the
+  // window first and unfolds the note out of the pill. The glass is off meanwhile: it fills
+  // the whole window, so it would show as a grey box around the folding note.
+  const setCollapsedAnimated = useCallback(
+    async (collapsed: boolean) => {
+      const current = noteRef.current;
+      if (
+        !current ||
+        current.window.dock_side ||
+        current.window.is_collapsed === collapsed ||
+        motionBusyRef.current
+      ) {
+        return;
+      }
+      motionBusyRef.current = true;
+      const done = () => {
+        motionBusyRef.current = false;
+      };
+      setIsPaletteOpen(false);
+      setIsSearchOpen(false);
+      setIsAppearanceOpen(false);
+      setIsReminderOpen(false);
+      setIsAddingTag(false);
+      try {
+        await flushPendingSave();
+        if (prefersReducedMotion()) {
+          mergeServerNote(await stashApi.setCollapsed(current.id, collapsed));
+          return done();
+        }
+      } catch {
+        return done();
+      }
+      await stashApi.setWindowGlass(false).catch(() => {});
+      const restoreGlass = () => void stashApi.setWindowGlass(true).catch(() => {});
+      if (collapsed) {
+        setShellMotion({ kind: "fold" });
+        await new Promise((resolve) => window.setTimeout(resolve, FOLD_MS));
+        try {
+          mergeServerNote(await stashApi.setCollapsed(current.id, true));
+        } catch {
+          // Stays expanded
+        }
+        setShellMotion(null);
+        restoreGlass();
+        return done();
+      }
+      // Held folded (only the pill shows) while the window grows and the full note paints
+      setShellMotion({ kind: "folded" });
+      try {
+        mergeServerNote(await stashApi.setCollapsed(current.id, false));
+      } catch {
+        setShellMotion(null);
+        restoreGlass();
+        return done();
+      }
+      const start = () =>
+        setShellMotion((m) => (m?.kind === "folded" ? { kind: "unfold" } : m));
+      requestAnimationFrame(() => requestAnimationFrame(start));
+      window.setTimeout(start, 60);
+      window.setTimeout(() => {
+        setShellMotion((m) => (m?.kind === "unfold" || m?.kind === "folded" ? null : m));
+        restoreGlass();
+        done();
+      }, UNFOLD_MS + 100);
+    },
+    [flushPendingSave, mergeServerNote]
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -583,13 +694,7 @@ export function NoteApp() {
           tuckToEdge();
           return;
         }
-        setIsPaletteOpen(false);
-        setIsSearchOpen(false);
-        void flushPendingSave().then(() =>
-          stashApi
-            .setCollapsed(current.id, !current.window.is_collapsed)
-            .then(mergeServerNote)
-        );
+        void setCollapsedAnimated(!current.window.is_collapsed);
       } else if (e.ctrlKey && e.key === "0") {
         e.preventDefault();
         handleFontScaleChange(1.0);
@@ -606,7 +711,7 @@ export function NoteApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [flushPendingSave, handleFontScaleChange, mergeServerNote, tuckToEdge]);
+  }, [handleFontScaleChange, mergeServerNote, setCollapsedAnimated, tuckToEdge]);
 
   if (loadError) {
     return (
@@ -678,12 +783,18 @@ export function NoteApp() {
   // chips and note together)
   const shellAnimationClass = dockingAway
     ? `dock-away-${dockingAway}`
-    : !dock_side && isSettling
-      ? "undock-in"
-      : "";
+    : dock_side || !shellMotion
+      ? ""
+      : shellMotion.kind === "settle-pre"
+        ? "undock-pre"
+        : shellMotion.kind === "settle"
+          ? `undock-in-${shellMotion.from}`
+          : `note-${shellMotion.kind}`;
   const frameAnimationClass = !dock_side
     ? ""
-    : dockPhase === "hidden"
+    : isLifting
+      ? `dock-lift-${dock_side}`
+      : dockPhase === "hidden"
       ? "dock-pre"
       : dockPhase === "in"
         ? `dock-in-${dock_side}`
@@ -732,10 +843,8 @@ export function NoteApp() {
     }
     setIsPaletteOpen(false);
     setIsSearchOpen(false);
-    const reduceMotion =
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     // A free note shrinks away towards its edge first; an opened-out note just moves on
-    if (!note.window.dock_side && !reduceMotion) {
+    if (!note.window.dock_side && !prefersReducedMotion()) {
       // The fading note must not leave its window's glass behind as a grey box
       await stashApi.setWindowGlass(false).catch(() => {});
       setDockingAway(side);
@@ -950,15 +1059,7 @@ export function NoteApp() {
           );
           void stashApi.setLocked(note.id, next).then(mergeServerNote);
         }}
-        onToggleCollapse={() => {
-          setIsAppearanceOpen(false);
-          setIsReminderOpen(false);
-          setIsPaletteOpen(false);
-          setIsSearchOpen(false);
-          void flushPendingSave().then(() =>
-            stashApi.setCollapsed(note.id, !is_collapsed).then(mergeServerNote)
-          );
-        }}
+        onToggleCollapse={() => void setCollapsedAnimated(!is_collapsed)}
         onToggleReminder={() => {
           setIsAppearanceOpen(false);
           setIsReminderOpen((o) => !o);

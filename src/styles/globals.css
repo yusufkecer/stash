@@ -389,7 +389,7 @@
 .dock-out-left { animation: dock-out-left 170ms cubic-bezier(0.5, 0, 0.75, 0) both; }
 .dock-out-top { animation: dock-out-top 170ms cubic-bezier(0.5, 0, 0.75, 0) both; }
 
-/* A free note shrinking away into its new edge tab, and a detached note settling in */
+/* A free note shrinking away into its new edge tab */
 @keyframes dock-away-right {
   to { opacity: 0; transform: translateX(40px) scale(0.92); }
 }
@@ -399,19 +399,73 @@
 @keyframes dock-away-top {
   to { opacity: 0; transform: translateY(-40px) scale(0.92); }
 }
-@keyframes undock-in {
-  from { opacity: 0; transform: scale(0.96); }
-  to { opacity: 1; transform: scale(1); }
-}
 .dock-away-right { animation: dock-away-right 150ms ease-in both; }
 .dock-away-left { animation: dock-away-left 150ms ease-in both; }
 .dock-away-top { animation: dock-away-top 150ms ease-in both; }
-.undock-in { animation: undock-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+/* Detaching: the opened-out note lifts off its edge (LIFT_MS), then, as a free note, drops
+   into place from that side with a soft overshoot (SETTLE_MS) */
+@keyframes dock-lift-right {
+  to { opacity: 0; transform: translateX(-14px) scale(0.95); }
+}
+@keyframes dock-lift-left {
+  to { opacity: 0; transform: translateX(14px) scale(0.95); }
+}
+@keyframes dock-lift-top {
+  to { opacity: 0; transform: translateY(14px) scale(0.95); }
+}
+.dock-lift-right { animation: dock-lift-right 150ms cubic-bezier(0.4, 0, 1, 1) both; }
+.dock-lift-left { animation: dock-lift-left 150ms cubic-bezier(0.4, 0, 1, 1) both; }
+.dock-lift-top { animation: dock-lift-top 150ms cubic-bezier(0.4, 0, 1, 1) both; }
+@keyframes undock-in-right {
+  from { opacity: 0; transform: translateX(22px) scale(0.92); }
+  45% { opacity: 1; }
+  to { opacity: 1; transform: none; }
+}
+@keyframes undock-in-left {
+  from { opacity: 0; transform: translateX(-22px) scale(0.92); }
+  45% { opacity: 1; }
+  to { opacity: 1; transform: none; }
+}
+@keyframes undock-in-top {
+  from { opacity: 0; transform: translateY(-22px) scale(0.92); }
+  45% { opacity: 1; }
+  to { opacity: 1; transform: none; }
+}
+/* Hidden until the window is on screen, so the drop is never played unseen */
+.undock-pre { opacity: 0; }
+.undock-in-right { animation: undock-in-right 340ms cubic-bezier(0.34, 1.32, 0.64, 1) both; }
+.undock-in-left { animation: undock-in-left 340ms cubic-bezier(0.34, 1.32, 0.64, 1) both; }
+.undock-in-top { animation: undock-in-top 340ms cubic-bezier(0.34, 1.32, 0.64, 1) both; }
+
+/* Collapse folds the note up into its title pill (the collapsed window: 230 x 36 px at the
+   top-left), expand unfolds it back out (FOLD_MS / UNFOLD_MS) */
+@keyframes note-fold {
+  from { clip-path: inset(0 0 0 0 round 12px); }
+  to { clip-path: inset(0 max(0px, calc(100% - 230px)) calc(100% - 36px) 0 round 12px); }
+}
+@keyframes note-unfold {
+  from { clip-path: inset(0 max(0px, calc(100% - 230px)) calc(100% - 36px) 0 round 12px); }
+  to { clip-path: inset(0 0 0 0 round 12px); }
+}
+.note-fold { animation: note-fold 190ms cubic-bezier(0.55, 0, 0.3, 1) both; }
+.note-folded { clip-path: inset(0 max(0px, calc(100% - 230px)) calc(100% - 36px) 0 round 12px); }
+.note-unfold { animation: note-unfold 300ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+/* The note's content fades in a beat behind the unfold, so it never looks cut off */
+.note-unfold > :not(:first-child) { animation: note-content-in 300ms ease-out both; }
+@keyframes note-content-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .dock-in-right, .dock-in-left, .dock-in-top,
   .dock-out-right, .dock-out-left, .dock-out-top,
-  .dock-away-right, .dock-away-left, .dock-away-top, .undock-in { animation: none; }
+  .dock-away-right, .dock-away-left, .dock-away-top,
+  .dock-lift-right, .dock-lift-left, .dock-lift-top,
+  .undock-in-right, .undock-in-left, .undock-in-top,
+  .note-fold, .note-unfold, .note-unfold > * { animation: none; }
+  .undock-pre, .note-folded { opacity: 1; clip-path: none; }
 }
 
 /* Reminder came due: pulse an accent ring around the note until the user interacts */

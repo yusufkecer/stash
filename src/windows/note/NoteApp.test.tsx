@@ -108,6 +108,56 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     setCollapsed.mockRestore();
   });
 
+  it("collapse folds the note into its pill first; expand unfolds it after the window grows", async () => {
+    const setCollapsed = vi.spyOn(stashApi, "setCollapsed");
+    render(<NoteApp />);
+    expect(await screen.findByPlaceholderText("Başlık...")).toBeInTheDocument();
+    const shell = screen.getByTestId("note-shell");
+
+    fireEvent.mouseEnter(shell);
+    // A double click folds it once
+    fireEvent.click(screen.getByTitle("Daralt (Ctrl+M)"));
+    fireEvent.click(screen.getByTitle("Daralt (Ctrl+M)"));
+    // The fold plays before the window shrinks
+    await waitFor(() => expect(shell.className).toContain("note-fold"));
+    expect(setCollapsed).not.toHaveBeenCalled();
+    await waitFor(() => expect(setCollapsed).toHaveBeenCalledWith("welcome-preview", true));
+    await waitFor(() => expect(shell.className).not.toContain("note-fold"));
+    expect(setCollapsed).toHaveBeenCalledTimes(1);
+
+    // Expanding: held folded while the window grows, then unfolds and settles
+    fireEvent.mouseEnter(shell);
+    fireEvent.click(screen.getByTitle("Genişlet (Ctrl+M)"));
+    await waitFor(() => expect(setCollapsed).toHaveBeenCalledWith("welcome-preview", false));
+    await waitFor(() => expect(shell.className).toContain("note-unfold"));
+    await waitFor(() => expect(shell.className).not.toMatch(/note-(unfold|folded)/));
+    expect(screen.getByTestId("note-shell")).toBe(shell);
+    setCollapsed.mockRestore();
+  });
+
+  it("detaching lifts the note off its edge, then drops it into place as a free note", async () => {
+    await stashApi.setDocked("welcome-preview", "left");
+    render(<NoteApp />);
+    expect(await screen.findByPlaceholderText("Başlık...")).toBeInTheDocument();
+    const frame = screen.getByTestId("dock-frame");
+    await waitFor(() => expect(frame.className).toContain("dock-in-left"));
+
+    // A double click detaches it once
+    const setDocked = vi.spyOn(stashApi, "setDocked");
+    const detach = within(screen.getByTestId("docked-header")).getByTitle("Kenardan ayır");
+    fireEvent.click(detach);
+    fireEvent.click(detach);
+    await waitFor(() => expect(frame.className).toContain("dock-lift-left"));
+    await waitFor(async () => {
+      expect((await stashApi.getNote("welcome-preview")).window.dock_side).toBeNull();
+    });
+    const shell = screen.getByTestId("note-shell");
+    await waitFor(() => expect(shell.className).toContain("undock-in-left"));
+    await waitFor(() => expect(shell.className).not.toMatch(/undock-(in|pre)/));
+    expect(setDocked).toHaveBeenCalledTimes(1);
+    setDocked.mockRestore();
+  });
+
   it("a docked note tucked away while its page was starting stays drawn tucked", async () => {
     await stashApi.setDocked("welcome-preview", "right");
     // The backend kept the window hidden (another note opened on its edge meanwhile)

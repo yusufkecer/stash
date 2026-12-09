@@ -1,5 +1,6 @@
 pub mod rail;
 
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use serde::Serialize;
@@ -61,6 +62,50 @@ pub fn set_window_glass(window: &WebviewWindow, enabled: bool) {
     }
 }
 
+/// Where every window's WebView keeps its browser data: `%LOCALAPPDATA%\Stash`, under the
+/// app's name instead of its bundle identifier (Tauri's default folder).
+pub fn webview_data_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path().local_data_dir().ok().map(|base| base.join("Stash"))
+}
+
+/// Starts a window builder that keeps its WebView data in `webview_data_dir`. Every window
+/// must use the same folder: WebView2 runs one browser per folder.
+pub fn stash_window_builder<'a>(
+    app: &'a AppHandle,
+    label: &str,
+    url: WebviewUrl,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let builder = WebviewWindowBuilder::new(app, label, url);
+    match webview_data_dir(app) {
+        Some(dir) => builder.data_directory(dir),
+        None => builder,
+    }
+}
+
+/// Removes the WebView data Tauri kept under the bundle identifier
+/// (`%LOCALAPPDATA%\com.stash.stickynotes`) before `webview_data_dir` took over. Only a
+/// folder holding nothing but that WebView data is removed.
+pub fn remove_legacy_webview_dir(app: &AppHandle) {
+    let (Ok(legacy), Some(current)) = (app.path().app_local_data_dir(), webview_data_dir(app))
+    else {
+        return;
+    };
+    if legacy == current {
+        return;
+    }
+    std::thread::spawn(move || {
+        let Ok(entries) = std::fs::read_dir(&legacy) else {
+            return;
+        };
+        let only_webview_data = entries
+            .filter_map(Result::ok)
+            .all(|entry| entry.file_name() == "EBWebView");
+        if only_webview_data {
+            let _ = std::fs::remove_dir_all(&legacy);
+        }
+    });
+}
+
 // Every note change also refreshes the edge rails (titles, colors, which tabs exist)
 pub fn emit_note_updated(app: &AppHandle, note: &NoteRecord) {
     let _ = app.emit_to(note_window_label(&note.id), "note:updated", note);
@@ -102,62 +147,24 @@ pub fn park_note_window(app: &AppHandle, note_id: &str) {
 /// Hides a note window at once and frees it shortly after, once the note has saved.
 /// Opening or detaching the note in the meantime (`cancel_park`) keeps the window.
 pub fn park_note_window_soon(app: &AppHandle, note_id: &str) {
-    park_note_window_after(app, note_id, 0);
-}
-
-/// Keeps a note window that was about to be freed: it is being shown again.
-pub fn cancel_park(app: &AppHandle, note_id: &str) {
-    if let Some(state) = app.try_state::<AppState>() {
-        state.bump_park_generation(note_id);
-    }
-}
-
-/// Like `park_note_window_soon`, but the window stays up for `hide_after_ms` first: long
-/// enough for its page to draw itself tucked (invisible) after `note:dock-hidden`, so
-/// showing it again never brings back its old frame for a moment.
-fn park_note_window_after(app: &AppHandle, note_id: &str, hide_after_ms: u64) {
     let label = note_window_label(note_id);
     let Some(win) = app.get_webview_window(&label) else {
         return;
     };
     let generation = app.state::<AppState>().bump_park_generation(note_id);
-    if hide_after_ms == 0 {
-        let _ = win.hide();
-    }
+    let _ = win.hide();
     let _ = app.emit_to(label.clone(), "note:flush-now", ());
     let handle = app.clone();
     let id = note_id.to_string();
     std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(PARK_DELAY_MS));
         // A visibility check alone is not enough: a window shown again from a background
         // thread reports itself hidden until the main thread has run the show
-        let still_wanted = |handle: &AppHandle| {
-            handle
-                .try_state::<AppState>()
-                .map(|s| s.park_generation(&id) == generation)
-                .unwrap_or(false)
-        };
-        if hide_after_ms > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(hide_after_ms));
-            if !still_wanted(&handle) {
-                return;
-            }
-            if let Some(win) = handle.get_webview_window(&label) {
-                let _ = win.hide();
-                // Opened again just as it was being hidden: it stays on screen
-                if !still_wanted(&handle) {
-                    let reopened = handle
-                        .try_state::<AppState>()
-                        .map(|s| s.is_dock_open(&id))
-                        .unwrap_or(false);
-                    if reopened {
-                        let _ = win.show();
-                    }
-                    return;
-                }
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(PARK_DELAY_MS));
-        if !still_wanted(&handle) {
+        let still_wanted = handle
+            .try_state::<AppState>()
+            .map(|s| s.park_generation(&id) == generation)
+            .unwrap_or(false);
+        if !still_wanted {
             return;
         }
         if let Some(win) = handle.get_webview_window(&label) {
@@ -166,6 +173,13 @@ fn park_note_window_after(app: &AppHandle, note_id: &str, hide_after_ms: u64) {
             }
         }
     });
+}
+
+/// Keeps a note window that was about to be freed: it is being shown again.
+pub fn cancel_park(app: &AppHandle, note_id: &str) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.bump_park_generation(note_id);
+    }
 }
 
 /// A docked note tucked into its tab: its window (while it lingers) is never shown.
@@ -232,43 +246,72 @@ fn rects_overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
     a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
 }
 
-/// One note opens out of each edge at a time: opening a docked note tucks any other note
-/// open on the same edge of the same screen, or (near a corner) on another edge where the
-/// two would overlap.
-fn tuck_others_on_edge(app: &AppHandle, note: &NoteRecord) {
-    let Some(side) = note.window.dock_side else {
-        return;
-    };
-    let state = app.state::<AppState>();
-    let screen = dock_monitor_rect(app, note);
-    let bounds = edge_open_bounds(app, note, side);
-    for other_id in state.dock_open_ids() {
-        if other_id == note.id {
-            continue;
-        }
-        let Ok(Some(other)) = state.db.get_note(&other_id) else {
-            continue;
-        };
-        let Some(other_side) = other.window.dock_side else {
-            continue;
-        };
-        if dock_monitor_rect(app, &other) != screen {
-            continue;
-        }
-        let same_edge = other_side == side;
-        if !same_edge && !rects_overlap(bounds, edge_open_bounds(app, &other, other_side)) {
-            continue;
-        }
-        state.set_dock_open(&other_id, false);
-        // Its page draws itself tucked (invisible) before the window is hidden, so opening
-        // it again before the window is freed slides it out instead of flashing its old frame
-        let _ = app.emit_to(note_window_label(&other_id), "note:dock-hidden", ());
-        park_note_window_after(app, &other_id, TUCK_REPAINT_MS);
+/// Gap left between two notes opened out side by side on an edge, logical px.
+const OPEN_NOTE_GAP: f64 = 8.0;
+
+/// Slides `bounds` along its edge (x on top, y on a side) to the nearest place on the
+/// edge `(start, extent)` where it overlaps none of `others`, sitting just past one of
+/// them. Where no such place fits on screen, `bounds` stays as it is.
+fn slide_clear_of(
+    bounds: (f64, f64, f64, f64),
+    others: &[(f64, f64, f64, f64)],
+    along_x: bool,
+    edge: (f64, f64),
+) -> (f64, f64, f64, f64) {
+    if !others.iter().any(|other| rects_overlap(bounds, *other)) {
+        return bounds;
     }
+    let (start, extent) = edge;
+    let (pos, size) = if along_x { (bounds.0, bounds.2) } else { (bounds.1, bounds.3) };
+    let mut candidates: Vec<f64> = others
+        .iter()
+        .flat_map(|other| {
+            let (o_pos, o_size) = if along_x { (other.0, other.2) } else { (other.1, other.3) };
+            [o_pos + o_size + OPEN_NOTE_GAP, o_pos - size - OPEN_NOTE_GAP]
+        })
+        .filter(|c| *c >= start && *c + size <= start + extent)
+        .collect();
+    candidates.sort_by(|a, b| {
+        (a - pos)
+            .abs()
+            .partial_cmp(&(b - pos).abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    candidates
+        .into_iter()
+        .map(|c| if along_x { (c, bounds.1, bounds.2, bounds.3) } else { (bounds.0, c, bounds.2, bounds.3) })
+        .find(|moved| !others.iter().any(|other| rects_overlap(*moved, *other)))
+        .unwrap_or(bounds)
 }
 
-/// How long a note tucked by another one stays up (drawn invisible) before it is hidden.
-const TUCK_REPAINT_MS: u64 = 60;
+/// Where a docked note opens out: beside its tab, slid along the edge just far enough to
+/// clear the notes already open on that screen, so several can be open at once.
+fn edge_open_place(app: &AppHandle, note: &NoteRecord, side: DockSide) -> (f64, f64, f64, f64) {
+    let bounds = edge_open_bounds(app, note, side);
+    let state = app.state::<AppState>();
+    let screen = dock_monitor_rect(app, note);
+    let others: Vec<(f64, f64, f64, f64)> = state
+        .dock_open_ids()
+        .into_iter()
+        .filter(|id| *id != note.id)
+        .filter_map(|id| {
+            let other = state.db.get_note(&id).ok().flatten()?;
+            if dock_monitor_rect(app, &other) != screen {
+                return None;
+            }
+            let win = app.get_webview_window(&note_window_label(&id))?;
+            let scale = win.scale_factor().ok()?;
+            let pos = win.outer_position().ok()?.to_logical::<f64>(scale);
+            let size = win.outer_size().ok()?.to_logical::<f64>(scale);
+            Some((pos.x, pos.y, size.width, size.height))
+        })
+        .collect();
+    let (mx, my, mw, mh) = screen;
+    match side {
+        DockSide::Top => slide_clear_of(bounds, &others, true, (mx, mw)),
+        DockSide::Left | DockSide::Right => slide_clear_of(bounds, &others, false, (my, mh)),
+    }
+}
 
 /// Where a docked note opens out beside its edge: its pre-dock size, level with its tab.
 fn edge_open_bounds(app: &AppHandle, note: &NoteRecord, side: DockSide) -> (f64, f64, f64, f64) {
@@ -370,6 +413,15 @@ fn schedule_reveal_fallback(app: &AppHandle, label: String, should_focus: bool) 
                 let _ = win.show();
                 if should_focus {
                     let _ = win.set_focus();
+                }
+                // A free note's page turns its glass back on once it has settled in; this
+                // page never got that far
+                let is_free_note = label
+                    .strip_prefix("note-")
+                    .and_then(|id| handle.try_state::<AppState>()?.db.get_note(id).ok().flatten())
+                    .is_some_and(|note| note.window.dock_side.is_none());
+                if is_free_note {
+                    set_window_glass(&win, true);
                 }
             }
         }
@@ -506,9 +558,8 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             // A window still waiting to be freed (just docked or tucked) may sit at its old
             // free-note place: put it beside its edge before showing it. Marked open first
             // so these moves are not saved over the tab position.
-            tuck_others_on_edge(app, note);
+            let (x, y, w, h) = edge_open_place(app, note, side);
             state.set_dock_open(&note.id, true);
-            let (x, y, w, h) = edge_open_bounds(app, note, side);
             let _ = existing.set_resizable(false);
             let _ = existing.set_min_size(Some(Size::Logical(LogicalSize::new(
                 MIN_NOTE_WIDTH,
@@ -542,7 +593,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
     let dock_open_bounds = note
         .window
         .dock_side
-        .map(|side| edge_open_bounds(app, note, side));
+        .map(|side| edge_open_place(app, note, side));
     let is_docked = dock_open_bounds.is_some();
     let is_collapsed = note.window.is_collapsed && !is_docked;
 
@@ -569,7 +620,6 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         None => clamp_bounds_to_monitor(app, note.window.x, note.window.y, width, height),
     };
     if is_docked {
-        tuck_others_on_edge(app, note);
         // Before the window exists, so its first Move/Resize events are not persisted
         state.set_dock_open(&note.id, true);
     }
@@ -582,7 +632,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
 
     let url = WebviewUrl::App(format!("note.html?id={}", note.id).into());
 
-    let window = WebviewWindowBuilder::new(app, &label, url)
+    let window = stash_window_builder(app, &label, url)
         .title(title)
         .inner_size(width, height)
         .position(x, y)
@@ -1014,6 +1064,10 @@ pub fn set_note_docked(
             park_note_window_soon(app, note_id);
         }
         None => {
+            if record.window.dock_side.is_none() {
+                // Already free (detach asked twice in a row): nothing to change
+                return Ok(record);
+            }
             record.window.dock_side = None;
             record.window.is_open = true;
             let bounds = record.window.pre_dock_bounds.take().unwrap_or(WindowBounds {
@@ -1046,7 +1100,7 @@ pub fn set_note_docked(
                     let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
-                    set_window_glass(&win, true);
+                    // Its glass comes back once the note has settled in (set_note_window_glass)
                     schedule_reveal_fallback(app, label.clone(), true);
                 }
                 // Detached straight from its tab: it gets a window again
@@ -1379,7 +1433,7 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
                     )));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
-                    set_window_glass(&win, true);
+                    // Its glass comes back once the note has settled in (set_note_window_glass)
                     schedule_reveal_fallback(app, label.clone(), true);
                 }
                 // A tucked tab turns back into a free note with a window of its own
@@ -1412,7 +1466,7 @@ pub fn open_hub_window(app: &AppHandle) -> Result<(), String> {
         .map(|state| state.db.get_app_locale())
         .unwrap_or_else(|| "tr".to_string());
     let hub_title = hub_window_title(&locale);
-    let window = WebviewWindowBuilder::new(app, "hub", WebviewUrl::App("hub.html".into()))
+    let window = stash_window_builder(app, "hub", WebviewUrl::App("hub.html".into()))
         .title(hub_title)
         .inner_size(900.0, 620.0)
         .min_inner_size(680.0, 440.0)
@@ -1479,10 +1533,34 @@ pub fn trash_note(app: &AppHandle, note_id: &str) -> Result<NoteRecord, String> 
 
 #[cfg(test)]
 mod reopen_tests {
-    use super::{pick_notes_to_reopen, rects_overlap};
+    use super::{pick_notes_to_reopen, rects_overlap, slide_clear_of, OPEN_NOTE_GAP};
 
     #[test]
-    fn notes_opened_out_near_a_corner_overlap() {
+    fn a_note_opened_next_to_an_open_one_slides_clear_of_it() {
+        // Two notes on the top edge of a 1920 px screen: the left one is open at 45..400
+        let open = [(45.0, 0.0, 355.0, 340.0)];
+        let wanted = (358.0, 0.0, 356.0, 340.0);
+        let placed = slide_clear_of(wanted, &open, true, (0.0, 1920.0));
+        assert_eq!(placed, (400.0 + OPEN_NOTE_GAP, 0.0, 356.0, 340.0));
+
+        // Already clear: stays beside its tab
+        let far = (900.0, 0.0, 356.0, 340.0);
+        assert_eq!(slide_clear_of(far, &open, true, (0.0, 1920.0)), far);
+
+        // Down a side, with no room after the open note it goes before it
+        let side_open = [(1600.0, 700.0, 320.0, 340.0)];
+        let wanted = (1600.0, 650.0, 320.0, 300.0);
+        let placed = slide_clear_of(wanted, &side_open, false, (0.0, 1080.0));
+        assert_eq!(placed.1, 700.0 - 300.0 - OPEN_NOTE_GAP);
+
+        // No room anywhere: it opens over the other one rather than off screen
+        let full = [(0.0, 0.0, 1920.0, 340.0)];
+        let wanted = (500.0, 0.0, 356.0, 340.0);
+        assert_eq!(slide_clear_of(wanted, &full, true, (0.0, 1920.0)), wanted);
+    }
+
+    #[test]
+    fn rects_overlap_only_when_they_share_area() {
         // A top-edge note at the right end of a 1920 px screen, and a right-edge note at the top
         let top = (1500.0, 0.0, 360.0, 300.0);
         let right = (1600.0, 60.0, 320.0, 280.0);

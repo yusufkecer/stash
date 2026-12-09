@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{
     AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, Position, Size,
-    WebviewUrl, WebviewWindowBuilder,
+    WebviewUrl,
 };
 
 use super::{monitor_logical_rect, schedule_reveal_fallback, tab_size, DOCK_HEIGHT, DOCK_WIDTH};
@@ -27,6 +27,8 @@ pub const DOCK_EDGE_MARGIN: f64 = 48.0;
 /// Cursor checks: often while the pointer is near a rail, rarely while it is far away.
 const CURSOR_POLL_NEAR: Duration = Duration::from_millis(40);
 const CURSOR_POLL_FAR: Duration = Duration::from_millis(150);
+/// Space left between a tab moved aside and the open note it makes way for, logical px.
+const TAB_GAP: f64 = 6.0;
 /// "Near" = within this many physical px of a rail, measured away from its edge.
 const NEAR_RAIL_DISTANCE: f64 = 300.0;
 /// Monitor layout is re-read at most this often (it costs a main-thread round trip).
@@ -105,6 +107,45 @@ impl RailEntry {
                 h: len,
             },
         }
+    }
+
+    /// Where a tab whose place is `offset` is drawn so no note opened out over this rail
+    /// hides it: at `offset` when nothing covers it, otherwise just past the nearest
+    /// covering note along the edge (so another note on the edge can still be opened).
+    /// None when there is no free place on the edge.
+    fn uncovered_offset(&self, offset: f64, open: &[PhysRect]) -> Option<f64> {
+        let covered = |o: f64| {
+            let rect = self.tab_rect(o);
+            open.iter().any(|note| note.overlaps(&rect))
+        };
+        if !covered(offset) {
+            return Some(offset);
+        }
+        let rail_start = match self.side {
+            DockSide::Top => self.phys_x as f64,
+            DockSide::Left | DockSide::Right => self.phys_y as f64,
+        };
+        let mut candidates: Vec<f64> = open
+            .iter()
+            .flat_map(|note| {
+                let (start, len) = match self.side {
+                    DockSide::Top => (note.x, note.w),
+                    DockSide::Left | DockSide::Right => (note.y, note.h),
+                };
+                [
+                    (start + len - rail_start) / self.scale + TAB_GAP,
+                    (start - rail_start) / self.scale - DOCK_HEIGHT - TAB_GAP,
+                ]
+            })
+            .filter(|o| clamp_tab_offset(*o, self.edge_length) == *o)
+            .collect();
+        candidates.sort_by(|a, b| {
+            (a - offset)
+                .abs()
+                .partial_cmp(&(b - offset).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        candidates.into_iter().find(|o| !covered(*o))
     }
 
     fn hit(&self, x: f64, y: f64) -> bool {
@@ -412,6 +453,8 @@ fn sync_rails(app: &AppHandle) {
 
     // 2. Work out which rails should exist and what they show
     let mut wanted: HashMap<String, RailEntry> = HashMap::new();
+    // Tabs under an open note, placed once every uncovered tab has its place
+    let mut covered: Vec<(String, RailTab)> = Vec::new();
     {
         for (tab, opened_out) in tabs {
             let Some(monitor) = monitor_for_tab(&monitors, primary.as_ref(), &tab) else {
@@ -423,7 +466,7 @@ fn sync_rails(app: &AppHandle) {
                 DockSide::Left | DockSide::Right => (my, mh, tab.y),
             };
             let label = rail_label(tab.side, &monitor);
-            let entry = wanted.entry(label).or_insert_with(|| {
+            let entry = wanted.entry(label.clone()).or_insert_with(|| {
                 let scale = monitor.scale_factor();
                 let thickness = (DOCK_WIDTH * scale).round().max(1.0) as u32;
                 let (mon_x, mon_y) = (monitor.position().x, monitor.position().y);
@@ -451,18 +494,33 @@ fn sync_rails(app: &AppHandle) {
                 continue;
             }
             let offset = clamp_tab_offset(tab_along - edge_start, edge_length);
-            let covered = entry.tab_rect(offset);
-            if open_rects.iter().any(|rect| rect.overlaps(&covered)) {
-                continue;
-            }
-            entry.tabs.push(RailTab {
+            let rail_tab = RailTab {
                 id: tab.id,
                 title: tab.title,
                 color: tab.color,
                 opacity: tab.opacity,
                 has_reminder: tab.has_reminder,
                 offset,
-            });
+            };
+            let rect = entry.tab_rect(offset);
+            if open_rects.iter().any(|note| note.overlaps(&rect)) {
+                covered.push((label, rail_tab));
+            } else {
+                entry.tabs.push(rail_tab);
+            }
+        }
+        // A tab under an open note is moved just past it, clear of the other tabs too (the
+        // rail is always on top: a covered tab would show over the note and catch its clicks)
+        for (label, mut tab) in covered {
+            let Some(entry) = wanted.get_mut(&label) else {
+                continue;
+            };
+            let mut blockers = open_rects.clone();
+            blockers.extend(entry.tabs.iter().map(|placed| entry.tab_rect(placed.offset)));
+            if let Some(offset) = entry.uncovered_offset(tab.offset, &blockers) {
+                tab.offset = offset;
+                entry.tabs.push(tab);
+            }
         }
     }
 
@@ -549,7 +607,7 @@ fn place_rail(window: &tauri::WebviewWindow, entry: &RailEntry) {
 
 fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
     let url = WebviewUrl::App(format!("rail.html?side={}", entry.side.as_str()).into());
-    let built = WebviewWindowBuilder::new(app, label, url)
+    let built = super::stash_window_builder(app, label, url)
         .title("Stash")
         .inner_size(entry.phys_w as f64 / entry.scale, entry.phys_h as f64 / entry.scale)
         .position(entry.phys_x as f64 / entry.scale, entry.phys_y as f64 / entry.scale)
@@ -721,6 +779,27 @@ mod tests {
         // A top note in the right corner covers the right rail's highest tab
         let corner = PhysRect { x: 1600.0, y: 0.0, w: 320.0, h: 400.0 };
         assert!(corner.overlaps(&right.tab_rect(48.0)));
+
+        // A covered tab moves just past the open note, so its own note can still be opened
+        let open = [PhysRect { x: 45.0, y: 0.0, w: 355.0, h: 340.0 }];
+        assert_eq!(top.uncovered_offset(360.0, &open), Some(400.0 + TAB_GAP));
+        assert_eq!(top.uncovered_offset(900.0, &open), Some(900.0));
+        // Down a side, with no room below the note it goes above it
+        let low = [PhysRect { x: 1600.0, y: 700.0, w: 320.0, h: 380.0 }];
+        assert_eq!(
+            right.uncovered_offset(800.0, &low),
+            Some(700.0 - DOCK_HEIGHT - TAB_GAP)
+        );
+        // Nowhere left on the edge: the tab is not drawn
+        let full = [PhysRect { x: 1600.0, y: 0.0, w: 320.0, h: 1080.0 }];
+        assert_eq!(right.uncovered_offset(500.0, &full), None);
+        // A tab already moved beside the note is in the way too: the next one goes past it
+        let placed = top.uncovered_offset(360.0, &open).unwrap();
+        let blockers = [open[0], top.tab_rect(placed)];
+        assert_eq!(
+            top.uncovered_offset(380.0, &blockers),
+            Some(placed + DOCK_HEIGHT + TAB_GAP)
+        );
     }
 
     fn entry(side: DockSide, tabs: Vec<f64>) -> RailEntry {

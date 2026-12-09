@@ -1030,12 +1030,6 @@ export const stashApi = {
     await invoke("set_note_window_glass", { enabled });
   },
 
-  /** The backend tucked this (docked) note away because another opened on its edge. */
-  async onDockHidden(handler: () => void): Promise<UnlistenFn> {
-    if (!isTauriRuntime()) return () => {};
-    return getCurrentWindow().listen("note:dock-hidden", () => handler());
-  },
-
   /** The backend showed this (docked) window again beside its edge: play the opening. */
   async onDockShown(handler: () => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
