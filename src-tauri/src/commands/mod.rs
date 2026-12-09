@@ -833,6 +833,14 @@ pub fn open_backups_folder(app: AppHandle, state: State<'_, AppState>) -> Result
     Ok(path_str)
 }
 
+/// "Şimdi yedek al": a backup of every note, the trash included, that is never pruned.
+/// Returns its file name.
+#[tauri::command]
+pub fn create_backup_now(state: State<'_, AppState>) -> Result<String, String> {
+    backups::write_snapshot(&state.db, &state.backups_dir, backups::BackupKind::Manual, "hub")
+        .map(|snapshot| snapshot.name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

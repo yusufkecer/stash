@@ -15,9 +15,10 @@ pub const MAX_DAILY_BACKUPS: usize = 7;
 /// Backups taken automatically before a destructive change from the MCP server: the most
 /// recent ones are kept. Backups made on request are never pruned.
 pub const MAX_SAFETY_BACKUPS: usize = 20;
-/// Backups taken by GitHub sync before it changes notes here. Kept apart from the safety
-/// backups: frequent syncing would otherwise push those out within hours.
-pub const MAX_SYNC_BACKUPS: usize = 10;
+/// Backups taken by GitHub sync, each holding only the notes a sync was about to delete
+/// or replace with a merge. Kept apart from the safety backups, so syncing never pushes
+/// those out.
+pub const MAX_SYNC_BACKUPS: usize = 30;
 
 const DAILY_PREFIX: &str = "stash-backup-";
 const MANUAL_PREFIX: &str = "stash-manual-";
@@ -118,6 +119,24 @@ pub fn write_snapshot(
 
     let notes = db.list_notes()?;
     let payload = serde_json::to_string_pretty(&notes).map_err(|e| e.to_string())?;
+    let name = new_backup_name(backups_dir, prefix, label);
+    let target = backups_dir.join(&name);
+    write_atomic(backups_dir, &target, &payload)?;
+
+    match kind {
+        BackupKind::Safety => prune_by_prefix(backups_dir, SAFETY_PREFIX, MAX_SAFETY_BACKUPS),
+        BackupKind::Sync => prune_by_prefix(backups_dir, SYNC_PREFIX, MAX_SYNC_BACKUPS),
+        BackupKind::Daily | BackupKind::Manual => {}
+    }
+    Ok(Snapshot {
+        name,
+        path: target,
+        note_count: notes.len(),
+    })
+}
+
+/// A file name for a new backup of this kind, never one already in the folder.
+fn new_backup_name(backups_dir: &Path, prefix: &str, label: &str) -> String {
     let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f");
     let label: String = label
         .chars()
@@ -135,19 +154,30 @@ pub fn write_snapshot(
         n += 1;
         name = format!("{prefix}{stamp}-{n}.json");
     }
-    let target = backups_dir.join(&name);
-    write_atomic(backups_dir, &target, &payload)?;
+    name
+}
 
-    match kind {
-        BackupKind::Safety => prune_by_prefix(backups_dir, SAFETY_PREFIX, MAX_SAFETY_BACKUPS),
-        BackupKind::Sync => prune_by_prefix(backups_dir, SYNC_PREFIX, MAX_SYNC_BACKUPS),
-        BackupKind::Daily | BackupKind::Manual => {}
-    }
-    Ok(Snapshot {
-        name,
-        path: target,
-        note_count: notes.len(),
-    })
+/// A sync backup holding only `notes` (the ones a sync cycle is about to delete or
+/// replace with a merge). Without `name` a new backup is made; with it, that backup is
+/// rewritten (one cycle keeps adding to its own). Returns the file name.
+pub fn write_sync_backup(
+    backups_dir: &Path,
+    notes: &[NoteRecord],
+    name: Option<&str>,
+) -> Result<String, String> {
+    let _guard = BACKUP_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    std::fs::create_dir_all(backups_dir)
+        .map_err(|e| format!("Failed to create backups directory: {e}"))?;
+    let payload = serde_json::to_string_pretty(notes).map_err(|e| e.to_string())?;
+    let name = match name {
+        Some(name) => name.to_string(),
+        None => new_backup_name(backups_dir, SYNC_PREFIX, ""),
+    };
+    write_atomic(backups_dir, &backups_dir.join(&name), &payload)?;
+    prune_by_prefix(backups_dir, SYNC_PREFIX, MAX_SYNC_BACKUPS);
+    Ok(name)
 }
 
 /// Every backup in the folder, newest first.
@@ -375,6 +405,34 @@ mod tests {
         assert_eq!(remaining.last().unwrap(), "stash-backup-2026-12-09.json");
 
         let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_dir_all(&bak_dir);
+    }
+
+    #[test]
+    fn a_sync_backup_holds_only_its_notes_and_grows_within_one_cycle() {
+        let bak_dir = std::env::temp_dir().join(format!("stash-bak-dir-{}", Uuid::new_v4()));
+        let first = sample_note();
+        let second = sample_note();
+
+        let name = write_sync_backup(&bak_dir, std::slice::from_ref(&first), None).unwrap();
+        assert!(name.starts_with("stash-sync-"));
+        let again =
+            write_sync_backup(&bak_dir, &[first.clone(), second.clone()], Some(&name)).unwrap();
+        assert_eq!(again, name);
+
+        let kept = read_backup(&bak_dir, &name).unwrap();
+        let ids: Vec<&str> = kept.iter().map(|note| note.id.as_str()).collect();
+        assert_eq!(ids, vec![first.id.as_str(), second.id.as_str()]);
+        let listed = list_backups(&bak_dir).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].kind, "sync");
+
+        // Only the most recent ones are kept
+        for _ in 0..MAX_SYNC_BACKUPS + 3 {
+            write_sync_backup(&bak_dir, std::slice::from_ref(&first), None).unwrap();
+        }
+        assert_eq!(list_backups(&bak_dir).unwrap().len(), MAX_SYNC_BACKUPS);
+
         let _ = std::fs::remove_dir_all(&bak_dir);
     }
 

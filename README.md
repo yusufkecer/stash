@@ -111,6 +111,7 @@ so *Start automatically with Windows* keeps pointing at the installed app.
 | App (setup install folder) | `%LOCALAPPDATA%\Stash\` |
 
 Notes stay on your computer unless you turn on GitHub sync. Export to Markdown or JSON, or import a JSON backup, from the Hub.
+The backup button next to **Backups** in the Hub's bottom bar takes a full backup at once (`stash-manual-…`, kept until you delete it).
 Uninstalling keeps your notes unless you tick *Delete application data*.
 
 ### GitHub sync
@@ -119,12 +120,15 @@ Keeps your notes in step across computers through a private GitHub repo. In the 
 
 1. **Sign in with GitHub**: Stash shows a code and opens github.com/login/device. Enter the code and approve.
 2. Pick one of your private repos, or create a new one (`stash-notes`).
-3. Sync runs on its own: shortly after start, every few minutes, and a little after you change a note. **Sync now** runs it at once.
+3. Sync runs on its own: shortly after start, on the interval you pick (1–60 minutes), and a little after you change a note. **Sync now** runs it at once, and the switch in the panel turns it off and on.
+
+Opening, closing, folding, moving or docking a note does not count as a change: only edits to what syncs send anything.
 
 - **What syncs**: each note's text, tabs, title, colors, tags, reminder, lock, hidden state, archive and trash. Window places, sizes and edge docking stay per computer.
 - **Images**: up to 20 MB each.
 - **Merging**: edits to different notes, tabs or settings merge on their own. If the same tab was changed on two computers before they synced, the other version is kept as a separate note marked *(çakışma)*, so no writing is lost.
-- **Deletions**: a note deleted for good on one computer is deleted on the others. A backup (`stash-sync-…` in the backups folder, last 10 kept) is taken before every sync that changes notes here.
+- **Deletions**: a note deleted for good on one computer is deleted on the others.
+- **Sync backups**: before a sync deletes a note here or replaces it with a merged version, that note is saved to a small backup (`stash-sync-…` in the backups folder, the last 30 kept). Notes that only take the other computer's edits are not backed up: their previous version is in the repo's history.
 - **In the repo**: `notes/*.json` (what syncs) and a readable Markdown copy in `read/`. Edits to the Markdown copy are not synced back.
 - **Privacy**: notes are not encrypted; anyone with access to the repo can read them. Keep the repo private.
 - **Sign-in token**: kept in Windows Credential Manager. **Disconnect** removes it; the repo and the notes stay.
@@ -279,6 +283,7 @@ böylece *Windows ile otomatik başlat* kurulu uygulamayı göstermeye devam ede
 | Uygulama (kurulum klasörü) | `%LOCALAPPDATA%\Stash\` |
 
 GitHub senkronunu açmadıkça notların bilgisayarından çıkmaz. Hub'dan Markdown veya JSON olarak dışa aktarabilir, JSON yedeği içe aktarabilirsin.
+Hub'ın alt çubuğunda **Yedekler**'in yanındaki yedek düğmesi hemen tam bir yedek alır (`stash-manual-…`, sen silene kadar kalır).
 Kaldırırken *Uygulama verilerini sil*'i işaretlemezsen notların kalır.
 
 ### GitHub senkronu
@@ -287,12 +292,15 @@ Notlarını private bir GitHub reposu üzerinden bilgisayarların arasında eşi
 
 1. **GitHub ile giriş**: Stash bir kod gösterir ve github.com/login/device sayfasını açar. Kodu gir ve onayla.
 2. Private repolarından birini seç ya da yenisini oluştur (`stash-notes`).
-3. Senkron kendiliğinden çalışır: açılıştan kısa süre sonra, birkaç dakikada bir ve bir notu değiştirdikten biraz sonra. **Şimdi senkronize et** hemen çalıştırır.
+3. Senkron kendiliğinden çalışır: açılıştan kısa süre sonra, seçtiğin aralıkta (1–60 dakika) ve bir notu değiştirdikten biraz sonra. **Şimdi senkronize et** hemen çalıştırır; paneldeki anahtar senkronu kapatıp açar.
+
+Bir notu açmak, kapatmak, daraltmak, taşımak ya da kenara yerleştirmek değişiklik sayılmaz: yalnızca eşitlenen şeylerdeki değişiklikler gönderilir.
 
 - **Neler eşitlenir**: her notun yazısı, sekmeleri, başlığı, renkleri, etiketleri, hatırlatıcısı, kilidi, gizliliği, arşivi ve çöpü. Pencere yeri, boyutu ve kenara sabitleme her bilgisayarda ayrı kalır.
 - **Görseller**: her biri 20 MB'a kadar.
 - **Birleştirme**: farklı notlarda, sekmelerde ya da ayarlarda yapılan değişiklikler kendiliğinden birleşir. Aynı sekme iki bilgisayarda senkrondan önce değiştirildiyse diğer sürüm *(çakışma)* işaretli ayrı bir not olarak tutulur; hiçbir yazı kaybolmaz.
-- **Silme**: bir bilgisayarda kalıcı silinen not diğerlerinde de silinir. Buradaki notları değiştiren her senkrondan önce bir yedek alınır (yedekler klasöründe `stash-sync-…`, son 10'u tutulur).
+- **Silme**: bir bilgisayarda kalıcı silinen not diğerlerinde de silinir.
+- **Senkron yedekleri**: senkron burada bir notu silmeden ya da birleştirilmiş sürümüyle değiştirmeden önce o not küçük bir yedeğe kaydedilir (yedekler klasöründe `stash-sync-…`, son 30'u tutulur). Yalnızca diğer bilgisayardaki düzenlemeyi alan notlar yedeklenmez: önceki sürümleri repo geçmişinde durur.
 - **Repoda**: `notes/*.json` (eşitlenen) ve `read/` içinde okunur bir Markdown kopyası. Markdown kopyasında yapılan değişiklikler geri gelmez.
 - **Gizlilik**: notlar şifrelenmez; repoya erişimi olan herkes okuyabilir. Repoyu private tut.
 - **Giriş anahtarı**: Windows Kimlik Bilgisi Yöneticisi'nde saklanır. **Bağlantıyı kes** onu siler; repo ve notlar kalır.

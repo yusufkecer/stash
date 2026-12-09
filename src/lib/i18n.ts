@@ -285,6 +285,9 @@ export interface Messages {
   toastTemplateCreated: (name: string) => string;
   toastBackupsOpened: string;
   toastBackupsErr: string;
+  backupNowTooltip: string;
+  toastBackupDone: string;
+  toastBackupNowErr: string;
 }
 
 const MESSAGES: Record<AppLocale, Messages> = {
@@ -513,6 +516,9 @@ const MESSAGES: Record<AppLocale, Messages> = {
     toastTemplateCreated: (name) => `"${name}" şablonu oluşturuldu`,
     toastBackupsOpened: "Otomatik yedekler klasörü açıldı",
     toastBackupsErr: "Yedek klasörü açılamadı",
+    backupNowTooltip: "Şimdi yedek al: bütün notların (çöp dahil) kalıcı bir yedeği",
+    toastBackupDone: "Yedek alındı",
+    toastBackupNowErr: "Yedek alınamadı",
   },
   en: {
     untitledNote: "Untitled Note",
@@ -737,6 +743,9 @@ const MESSAGES: Record<AppLocale, Messages> = {
     toastTemplateCreated: (name) => `Created "${name}" template`,
     toastBackupsOpened: "Opened automatic backups folder",
     toastBackupsErr: "Could not open backups folder",
+    backupNowTooltip: "Back up now: a lasting backup of every note (trash included)",
+    toastBackupDone: "Backup saved",
+    toastBackupNowErr: "Could not save the backup",
   },
 };
 

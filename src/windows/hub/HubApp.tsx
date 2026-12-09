@@ -7,6 +7,7 @@ import {
   CheckSquare,
   ChevronDown,
   ClipboardPaste,
+  DatabaseBackup,
   Download,
   Eye,
   EyeOff,
@@ -308,6 +309,19 @@ export function HubApp() {
     await stashApi.createNote(template.build());
     await refreshNotes();
     showToast(t.toastTemplateCreated(template.name));
+  };
+
+  const [backingUp, setBackingUp] = useState(false);
+  const handleBackupNow = async () => {
+    setBackingUp(true);
+    try {
+      await stashApi.createBackupNow();
+      showToast(t.toastBackupDone);
+    } catch {
+      showToast(t.toastBackupNowErr);
+    } finally {
+      setBackingUp(false);
+    }
   };
 
   const handleOpenBackups = async () => {
@@ -1373,6 +1387,17 @@ export function HubApp() {
           >
             <FolderArchive size={11} />
             {t.backupsBtn}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleBackupNow()}
+            disabled={backingUp}
+            className="flex cursor-pointer items-center rounded-md px-1.5 py-1 transition-colors disabled:cursor-default disabled:opacity-50"
+            style={{ backgroundColor: controlBg, color: hubTheme.text }}
+            title={t.backupNowTooltip}
+            aria-label={t.backupNowTooltip}
+          >
+            <DatabaseBackup size={12} />
           </button>
           <button
             type="button"

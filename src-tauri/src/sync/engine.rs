@@ -98,8 +98,11 @@ pub trait LocalStore {
     fn set_base(&mut self, id: &str, base: Option<&Base>) -> Result<(), String>;
     /// Being typed in right now: changes to it wait for the next cycle.
     fn is_busy(&mut self, id: &str) -> bool;
-    /// Called once, before the first change this cycle makes here (a safety backup).
-    fn before_changes(&mut self);
+    /// Called right before this note is deleted here or replaced by a merge: a copy of it
+    /// is kept (in a backup). A plain pull is not backed up: the version it replaces was
+    /// synced, so the repo's history has it.
+    /// If the copy cannot be kept, the cycle stops before the change.
+    fn back_up(&mut self, id: &str) -> Result<(), String>;
     /// Writes a note from the repo, unless the note here changed since this cycle read it
     /// (`expected`: its repo JSON then, none if it did not exist) or is being typed in.
     /// `Ok(false)`: left as it is, for the next cycle.
@@ -214,26 +217,49 @@ pub fn run_cycle(
     Err(SyncError::Moved)
 }
 
+/// Whether anything synced changed here since the last sync (a note added, changed or
+/// deleted), read from this computer alone, without asking the repo.
+pub fn has_local_changes(local: &mut dyn LocalStore) -> Result<bool, String> {
+    let notes: HashMap<String, String> = local
+        .notes()?
+        .into_iter()
+        .map(|note| {
+            let json = note.to_canonical_json();
+            (note.id, json)
+        })
+        .collect();
+    let bases = local.bases()?;
+    Ok(differs_from_bases(notes.iter(), &bases, |id| notes.contains_key(id)))
+}
+
+/// Some note (id, repo JSON) is new or changed since its base, or a base has no note.
+fn differs_from_bases<'a>(
+    mut notes: impl Iterator<Item = (&'a String, &'a String)>,
+    bases: &HashMap<String, Base>,
+    has_note: impl Fn(&str) -> bool,
+) -> bool {
+    notes.any(|(id, json)| bases.get(id).map_or(true, |base| &base.json != json))
+        || bases.keys().any(|id| !has_note(id))
+}
+
 struct Changes<'a> {
     local: &'a mut dyn LocalStore,
-    prepared: bool,
 }
 
 impl Changes<'_> {
-    fn prepare(&mut self) {
-        if !self.prepared {
-            self.prepared = true;
-            self.local.before_changes();
-        }
-    }
-
     fn apply(&mut self, note: &SyncNote, expected: Option<&str>) -> Result<bool, SyncError> {
-        self.prepare();
         self.local.apply(note, expected).map_err(local_err)
     }
 
+    /// Backed up first, then replaced by its merged version.
+    fn apply_merged(&mut self, note: &SyncNote, expected: &str) -> Result<bool, SyncError> {
+        self.local.back_up(&note.id).map_err(local_err)?;
+        self.local.apply(note, Some(expected)).map_err(local_err)
+    }
+
+    /// Backed up first, then deleted.
     fn remove(&mut self, id: &str, expected: &str) -> Result<bool, SyncError> {
-        self.prepare();
+        self.local.back_up(id).map_err(local_err)?;
         self.local.remove(id, expected).map_err(local_err)
     }
 
@@ -266,10 +292,11 @@ fn try_cycle(
     let bases = local.bases().map_err(local_err)?;
 
     // Nothing to do: the repo is where the last cycle left it and nothing changed here
-    let local_dirty = local_map
-        .iter()
-        .any(|(id, (_, json))| bases.get(id).map_or(true, |base| &base.json != json))
-        || bases.keys().any(|id| !local_map.contains_key(id));
+    let local_dirty = differs_from_bases(
+        local_map.iter().map(|(id, (_, json))| (id, json)),
+        &bases,
+        |id| local_map.contains_key(id),
+    );
     let head_commit = head.as_ref().map(|h| h.commit.clone());
     if !local_dirty && (head_commit.is_none() || head_commit == local.last_head()) {
         return Ok(());
@@ -314,7 +341,7 @@ fn try_cycle(
     let mut to_push: Vec<SyncNote> = Vec::new();
     let mut to_delete: Vec<String> = Vec::new();
     let mut applied: Vec<SyncNote> = Vec::new();
-    let mut changes = Changes { local, prepared: false };
+    let mut changes = Changes { local };
 
     for id in &ids {
         let here = local_map.get(id);
@@ -398,7 +425,7 @@ fn try_cycle(
                     let merged_json = merged.note.to_canonical_json();
                     if &merged_json != local_json {
                         // Changed here meanwhile: merged again next cycle (with no copy made yet)
-                        if !changes.apply(&merged.note, Some(local_json.as_str()))? {
+                        if !changes.apply_merged(&merged.note, local_json)? {
                             report.deferred += 1;
                             continue;
                         }
@@ -652,7 +679,8 @@ mod tests {
         busy: HashSet<String>,
         attachments: HashMap<String, Vec<u8>>,
         last_head: Option<String>,
-        backups: usize,
+        /// Notes backed up before a deletion or merge, in order
+        backed_up: Vec<String>,
         /// Saved by the user while the next cycle is running (just before it writes)
         typed_mid_cycle: Option<SyncNote>,
     }
@@ -674,8 +702,9 @@ mod tests {
         fn is_busy(&mut self, id: &str) -> bool {
             self.busy.contains(id)
         }
-        fn before_changes(&mut self) {
-            self.backups += 1;
+        fn back_up(&mut self, id: &str) -> Result<(), String> {
+            self.backed_up.push(id.to_string());
+            Ok(())
         }
         fn apply(&mut self, note: &SyncNote, expected: Option<&str>) -> Result<bool, String> {
             if let Some(typed) = self.typed_mid_cycle.take() {
@@ -825,6 +854,26 @@ mod tests {
         assert_eq!(a.tabs[1].content, "<p>İki, üç</p>");
         assert_eq!(world.a.notes, world.b.notes);
         assert_eq!(world.a.notes.len(), 1);
+        // B's own version was backed up before the merge replaced it
+        assert_eq!(world.b.backed_up, vec!["n1".to_string()]);
+    }
+
+    #[test]
+    fn local_changes_are_found_without_asking_the_repo() {
+        let mut world = World::new();
+        world.a.notes.insert("n1".to_string(), note("n1", "<p>Süt</p>"));
+        assert!(has_local_changes(&mut world.a).unwrap());
+        settle(&mut world);
+        assert!(!has_local_changes(&mut world.a).unwrap());
+        assert!(!has_local_changes(&mut world.b).unwrap());
+
+        edit(&mut world.a, "n1", 0, "<p>Çay</p>", "2026-12-10T11:00:00.000Z");
+        assert!(has_local_changes(&mut world.a).unwrap());
+        world.sync('a');
+        assert!(!has_local_changes(&mut world.a).unwrap());
+
+        world.b.notes.remove("n1");
+        assert!(has_local_changes(&mut world.b).unwrap());
     }
 
     #[test]
@@ -883,13 +932,13 @@ mod tests {
             assert!(!repo.files.keys().any(|p| mirror::is_mirror_of(p, "n1")));
         }
 
-        let backups = world.b.backups;
+        world.b.backed_up.clear();
         let report = world.sync('b');
         assert_eq!(report.removed_ids, vec!["n2".to_string()]);
         assert!(world.b.notes.get("n1").unwrap().deleted_at.is_some());
         assert!(!world.b.notes.contains_key("n2"));
-        // One safety backup before this cycle's changes
-        assert_eq!(world.b.backups, backups + 1);
+        // Only the deleted note was backed up: the trashed one just took the repo's version
+        assert_eq!(world.b.backed_up, vec!["n2".to_string()]);
 
         // And it does not come back
         settle(&mut world);

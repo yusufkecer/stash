@@ -302,6 +302,7 @@ pub fn run() {
             commands::reveal_window,
             commands::capture_clipboard_note,
             commands::open_backups_folder,
+            commands::create_backup_now,
             commands::note_typing,
             sync::commands::sync_get_status,
             sync::commands::sync_start_login,

@@ -26,7 +26,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::backups::{self, BackupKind};
+use crate::backups;
+use crate::models::NoteRecord;
 use crate::models::utc_now_iso;
 use crate::state::AppState;
 use engine::{Base, CycleReport, LocalStore, SyncError};
@@ -168,6 +169,10 @@ pub fn emit_status(app: &AppHandle) {
 
 /// The notes changed: sync once they have been still for a little while.
 pub fn notes_changed(app: &AppHandle) {
+    // The sync thread showing the notes it just took from the repo: nothing new to send
+    if SHOWING_PULLED_NOTES.with(|showing| showing.get()) {
+        return;
+    }
     if let Some(runtime) = app.try_state::<SyncRuntime>() {
         let (lock, cvar) = &runtime.wake;
         lock.lock().unwrap_or_else(|p| p.into_inner()).changed_at = Some(Instant::now());
@@ -187,6 +192,15 @@ pub fn request_now(app: &AppHandle) {
 /// The notes database as the sync's local side.
 struct DbLocal<'a> {
     state: &'a AppState,
+    /// This cycle's backup: the notes it was about to delete or merge, as they were
+    backed_up: Vec<NoteRecord>,
+    backup_name: Option<String>,
+}
+
+impl<'a> DbLocal<'a> {
+    fn new(state: &'a AppState) -> DbLocal<'a> {
+        DbLocal { state, backed_up: Vec::new(), backup_name: None }
+    }
 }
 
 impl LocalStore for DbLocal<'_> {
@@ -221,13 +235,23 @@ impl LocalStore for DbLocal<'_> {
         self.state.is_typing(id)
     }
 
-    fn before_changes(&mut self) {
-        let _ = backups::write_snapshot(
-            &self.state.db,
+    fn back_up(&mut self, id: &str) -> Result<(), String> {
+        // The version before this cycle's first change to it is the one worth keeping
+        if self.backed_up.iter().any(|note| note.id == id) {
+            return Ok(());
+        }
+        let Some(note) = self.state.db.get_note(id)? else {
+            return Ok(());
+        };
+        self.backed_up.push(note);
+        // On disk before the change is made; one file per cycle, rewritten as it grows
+        let name = backups::write_sync_backup(
             &self.state.backups_dir,
-            BackupKind::Sync,
-            "",
-        );
+            &self.backed_up,
+            self.backup_name.as_deref(),
+        )?;
+        self.backup_name = Some(name);
+        Ok(())
     }
 
     fn apply(&mut self, note: &SyncNote, expected: Option<&str>) -> Result<bool, String> {
@@ -336,9 +360,13 @@ fn error_text(error: &SyncError) -> String {
     }
 }
 
-/// Runs one cycle now, if sync is on and no cycle is already running. `Ok(None)`: there
-/// was nothing to run.
-pub fn run_once(app: &AppHandle) -> Result<Option<CycleReport>, SyncError> {
+/// Runs one cycle now, if sync is on. With `only_if_local_changes`, only if something
+/// synced changed here since the last sync (checked without asking GitHub). `Ok(None)`:
+/// there was nothing to run.
+pub fn run_once(
+    app: &AppHandle,
+    only_if_local_changes: bool,
+) -> Result<Option<CycleReport>, SyncError> {
     let (Some(state), Some(runtime)) = (app.try_state::<AppState>(), app.try_state::<SyncRuntime>())
     else {
         return Ok(None);
@@ -351,6 +379,12 @@ pub fn run_once(app: &AppHandle) -> Result<Option<CycleReport>, SyncError> {
     let Some(repo) = setting(&state, KEY_REPO) else {
         return Ok(None);
     };
+    // A failed read here is not taken as "nothing changed": the full cycle reports it
+    if only_if_local_changes
+        && matches!(engine::has_local_changes(&mut DbLocal::new(state.inner())), Ok(false))
+    {
+        return Ok(None);
+    }
     let Some(token) = auth::load_token() else {
         set_setting(&state, KEY_LAST_ERROR, Some(&error_text(&SyncError::Unauthorized)));
         emit_status(app);
@@ -362,7 +396,7 @@ pub fn run_once(app: &AppHandle) -> Result<Option<CycleReport>, SyncError> {
 
     let cache = runtime.repo_cache.lock().unwrap_or_else(|p| p.into_inner()).take();
     let mut remote = github::GitHubRepo::new(github::GitHub::new(token), &repo, cache);
-    let mut local = DbLocal { state: state.inner() };
+    let mut local = DbLocal::new(state.inner());
     let now = utc_now_iso();
     let device = device_name(&state);
     let mut new_id = || uuid::Uuid::new_v4().to_string();
@@ -379,7 +413,9 @@ pub fn run_once(app: &AppHandle) -> Result<Option<CycleReport>, SyncError> {
             let mut touched = report.changed_here.clone();
             touched.extend(report.removed_ids.iter().cloned());
             if !touched.is_empty() {
+                SHOWING_PULLED_NOTES.with(|showing| showing.set(true));
                 crate::mcp::bridge::refresh_notes(app, &touched);
+                SHOWING_PULLED_NOTES.with(|showing| showing.set(false));
             }
         }
         Err(error) => {
@@ -406,6 +442,22 @@ fn backoff(failures: u32) -> Duration {
     })
 }
 
+thread_local! {
+    /// Set on the sync thread while it refreshes the windows of the notes it changed: the
+    /// "notes changed" signal that sends is the sync's own, not an edit to sync.
+    static SHOWING_PULLED_NOTES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// What woke the sync thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    /// "Şimdi senkronize et"
+    Asked,
+    Timer,
+    /// Notes changed here a little while ago
+    Change,
+}
+
 /// The sync thread: started with the app, stops when the app quits.
 pub fn start_sync_loop(app: AppHandle) {
     std::thread::spawn(move || {
@@ -423,36 +475,51 @@ pub fn start_sync_loop(app: AppHandle) {
                 return;
             };
 
-            let asked = {
+            let trigger = {
                 let (lock, cvar) = &runtime.wake;
                 let mut wake = lock.lock().unwrap_or_else(|p| p.into_inner());
                 let now = Instant::now();
                 let settled = wake.changed_at.is_some_and(|at| now >= at + AFTER_CHANGE);
                 if wake.now || settled || now >= next_timer {
-                    let asked = wake.now;
+                    let trigger = if wake.now {
+                        Trigger::Asked
+                    } else if now >= next_timer {
+                        Trigger::Timer
+                    } else {
+                        Trigger::Change
+                    };
                     wake.now = false;
                     if settled {
                         wake.changed_at = None;
                     }
-                    Some(asked)
+                    Some(trigger)
                 } else {
                     let _ = cvar.wait_timeout(wake, Duration::from_secs(1));
                     None
                 }
             };
-            let Some(asked) = asked else {
+            let Some(trigger) = trigger else {
                 continue;
             };
-            next_timer = Instant::now() + interval(&state);
             // After failures the timer and note changes wait a while; asking does not
-            if !asked && retry_after.is_some_and(|at| Instant::now() < at) {
+            if trigger != Trigger::Asked && retry_after.is_some_and(|at| Instant::now() < at) {
+                if trigger == Trigger::Timer {
+                    next_timer = Instant::now() + interval(&state);
+                }
                 continue;
             }
-            match run_once(&app) {
-                Ok(_) => {
+            // A change only reaches GitHub if it changed something synced (opening, closing,
+            // folding or moving a note does not): the repo is then checked on the timer
+            let result = run_once(&app, trigger == Trigger::Change);
+            if trigger != Trigger::Change || !matches!(result, Ok(None)) {
+                next_timer = Instant::now() + interval(&state);
+            }
+            match result {
+                Ok(Some(_)) => {
                     failures = 0;
                     retry_after = None;
                 }
+                Ok(None) => {}
                 Err(_) => {
                     failures = failures.saturating_add(1);
                     retry_after = Some(Instant::now() + backoff(failures));

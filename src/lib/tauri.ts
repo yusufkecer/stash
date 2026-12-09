@@ -1109,6 +1109,15 @@ export const stashApi = {
     return listen<SyncStatus>("sync:status", (event) => handler(event.payload));
   },
 
+  /** "Şimdi yedek al": a full backup that is kept until it is deleted by hand. Resolves to
+   * its file name. */
+  async createBackupNow(): Promise<string> {
+    if (!isTauriRuntime()) {
+      return `stash-manual-${new Date().toISOString().replace(/[-:.TZ]/g, "")}-hub.json`;
+    }
+    return invoke<string>("create_backup_now");
+  },
+
   async openBackupsFolder(): Promise<string> {
     if (!isTauriRuntime()) {
       return "%APPDATA%/Stash/backups";
