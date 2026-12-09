@@ -901,13 +901,8 @@ impl Database {
     ) -> Result<(), String> {
         let conn = self.lock();
         if let Some((x, y)) = pos {
-            // A docked note's x/y is its tab's place on the edge, set only by docking and by
-            // dragging the tab. Its window can still be moved while it waits hidden, or Windows
-            // moves it when the screens change; a free note's drag position can also come due
-            // just after it docked. Saving any of those moved its tab along the edge, often to
-            // the screen's far end.
             conn.execute(
-                "UPDATE note_windows SET x = ?2, y = ?3 WHERE note_id = ?1 AND dock_side IS NULL",
+                "UPDATE note_windows SET x = ?2, y = ?3 WHERE note_id = ?1",
                 params![note_id, x, y],
             )
             .map_err(|e| e.to_string())?;
@@ -1805,34 +1800,6 @@ mod tests {
         assert_eq!(tabs[1].id, "dock4");
         assert_eq!(tabs[1].side, DockSide::Top);
         assert!(!tabs[1].has_reminder);
-
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn a_moved_window_never_moves_a_docked_notes_tab() {
-        let path = temp_db_path();
-        let db = Database::init(&path).expect("init db");
-        let now = "2026-12-10T10:00:00.000Z";
-
-        let mut docked = sample_note("top", "Üst", now);
-        docked.window.dock_side = Some(DockSide::Top);
-        docked.window.x = 900.0;
-        docked.window.y = 0.0;
-        db.upsert_note(&docked).unwrap();
-        let mut free = sample_note("free", "Serbest", now);
-        free.window.dock_side = None;
-        db.upsert_note(&free).unwrap();
-
-        // Its hidden window moved to the screen's corner: the tab stays where it was
-        db.flush_window_geometry("top", Some((0.0, -8.0)), None).unwrap();
-        let after = db.get_note("top").unwrap().unwrap();
-        assert_eq!((after.window.x, after.window.y), (900.0, 0.0));
-
-        // A free note still keeps where it was moved to
-        db.flush_window_geometry("free", Some((120.0, 240.0)), None).unwrap();
-        let moved = db.get_note("free").unwrap().unwrap();
-        assert_eq!((moved.window.x, moved.window.y), (120.0, 240.0));
 
         let _ = std::fs::remove_file(&path);
     }
