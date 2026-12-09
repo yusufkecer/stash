@@ -1322,12 +1322,13 @@ mod tests {
         assert!(loaded.window.is_pinned);
         assert_eq!(loaded.window.pre_dock_bounds.unwrap().width, 350.0);
 
-        // While docked, flush_window_geometry updates position but ignores size
+        // While docked, flush_window_geometry changes neither its place (that is its tab's
+        // place on the edge, set by docking and by dragging the tab) nor its size
         db.flush_window_geometry("n1", Some((500.0, 300.0)), Some((420.0, 480.0)))
             .unwrap();
         let while_docked = db.get_note("n1").unwrap().unwrap();
-        assert_eq!(while_docked.window.x, 500.0);
-        assert_eq!(while_docked.window.y, 300.0);
+        assert_eq!(while_docked.window.x, loaded.window.x);
+        assert_eq!(while_docked.window.y, loaded.window.y);
         assert_eq!(while_docked.window.width, 360.0);
 
         // Resized beside its edge: the size goes to its pre-dock bounds, not width/height
@@ -1339,11 +1340,11 @@ mod tests {
         assert_eq!(resized.window.width, 360.0);
         let while_docked = resized;
 
-        // Once undocked & expanded, flush_window_geometry persists both width and height
+        // Once undocked & expanded, flush_window_geometry persists its place, width and height
         let mut undocked = while_docked;
         undocked.window.dock_side = None;
         db.update_window_state("n1", &undocked.window).unwrap();
-        db.flush_window_geometry("n1", None, Some((420.0, 480.0)))
+        db.flush_window_geometry("n1", Some((500.0, 300.0)), Some((420.0, 480.0)))
             .unwrap();
         db.set_window_open("n1", false).unwrap();
 
