@@ -8,6 +8,7 @@ import {
 } from "@tauri-apps/api/window";
 
 import { countNoteChecklistProgress } from "./checklist";
+import { buildNotePreview } from "./notePreview";
 
 export type ResizeDirection =
   | "North"
@@ -25,6 +26,7 @@ import type {
   DroppedFileItem,
   NoteRecord,
   NoteSummary,
+  NoteTabSummary,
   RailSnapshot,
 } from "./types";
 import { MAX_TABS_PER_NOTE } from "./types";
@@ -242,6 +244,21 @@ function updateMockNote(
 /*  Typed Stash Backend API                                                   */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Tab summaries for the Hub. Like `list_note_summaries` in Rust, only the tab a card shows
+ * gets a preview: the active one, or the first with text when that one is empty.
+ */
+function summaryTabs(note: NoteRecord): NoteTabSummary[] {
+  let previewed = false;
+  return note.tabs.map((tab) => {
+    const wantsPreview =
+      tab.id === note.active_tab_id || (!previewed && tab.plain_text.trim() !== "");
+    const preview = wantsPreview ? buildNotePreview(tab.content) : [];
+    if (preview.length > 0) previewed = true;
+    return { id: tab.id, title: tab.title, plain_text: tab.plain_text, preview };
+  });
+}
+
 export const stashApi = {
   async getNote(id: string): Promise<NoteRecord> {
     if (!isTauriRuntime()) {
@@ -272,11 +289,7 @@ export const stashApi = {
           reminder_notified: n.reminder_notified,
           active_tab_id: n.active_tab_id,
           tab_count: n.tabs.length,
-          tabs: n.tabs.map((tab) => ({
-            id: tab.id,
-            title: tab.title,
-            plain_text: tab.plain_text,
-          })),
+          tabs: summaryTabs(n),
           checklist_done: progress.done,
           checklist_total: progress.total,
           created_at: n.created_at,

@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::{
-    canonicalize_tags, count_checklist_progress, fold_for_match, normalize_iso,
+    build_note_preview, canonicalize_tags, count_checklist_progress, fold_for_match, normalize_iso,
     normalize_tags_for_locale, DockSide, DockedTab, NoteRecord, NoteSummary, NoteTab,
     NoteTabSummary, NoteWindowState, WindowBounds,
 };
@@ -988,13 +988,17 @@ impl Database {
 
         let mut tabs_by_note: HashMap<String, Vec<NoteTabSummary>> = HashMap::new();
         let mut checklist_by_note: HashMap<String, (usize, usize)> = HashMap::new();
+        // Notes that already have a preview from a tab with text
+        let mut previewed: HashSet<String> = HashSet::new();
         {
             let mut tab_stmt = conn
                 .prepare(
                     "
-                    SELECT id, note_id, title, content, plain_text
-                    FROM note_tabs
-                    ORDER BY position ASC
+                    SELECT t.id, t.note_id, t.title, t.content, t.plain_text,
+                           COALESCE(t.id = n.active_tab_id, 0)
+                    FROM note_tabs t
+                    LEFT JOIN notes n ON n.id = t.note_id
+                    ORDER BY t.position ASC
                     ",
                 )
                 .map_err(|e| e.to_string())?;
@@ -1007,13 +1011,27 @@ impl Database {
                         r.get::<_, String>(2)?,
                         r.get::<_, String>(3)?,
                         r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)? != 0,
                     ))
                 })
                 .map_err(|e| e.to_string())?;
 
             for row in rows {
-                let (id, note_id, title, content, plain_text) = row.map_err(|e| e.to_string())?;
+                let (id, note_id, title, content, plain_text, is_active) =
+                    row.map_err(|e| e.to_string())?;
                 let (done, total) = count_checklist_progress(&content);
+                // A card shows the active tab, or the first tab with text when that one is
+                // empty: only those get a preview
+                let wants_preview = is_active
+                    || (!previewed.contains(&note_id) && !plain_text.trim().is_empty());
+                let preview = if wants_preview {
+                    build_note_preview(&content)
+                } else {
+                    Vec::new()
+                };
+                if !preview.is_empty() {
+                    previewed.insert(note_id.clone());
+                }
                 if total > 0 {
                     let entry = checklist_by_note.entry(note_id.clone()).or_insert((0, 0));
                     entry.0 += done;
@@ -1026,6 +1044,7 @@ impl Database {
                         id,
                         title,
                         plain_text: truncate_chars(plain_text, SUMMARY_PREVIEW_CHARS),
+                        preview,
                     });
             }
         }
@@ -1207,7 +1226,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::utc_now_iso;
+    use crate::models::{utc_now_iso, PreviewKind};
     use uuid::Uuid;
 
     fn temp_db_path() -> std::path::PathBuf {
@@ -1523,6 +1542,26 @@ mod tests {
         assert_eq!(summaries[0].checklist_done, 1);
         assert_eq!(summaries[0].checklist_total, 2);
         assert_eq!(summaries[0].tags, vec!["iş".to_string()]);
+        // The Hub card gets the checklist as lines, not the HTML
+        let preview = &summaries[0].tabs[0].preview;
+        assert_eq!(preview.len(), 2);
+        assert_eq!(
+            (preview[0].kind, preview[0].text.as_str(), preview[0].checked),
+            (PreviewKind::Task, "Done", true)
+        );
+        assert_eq!((preview[1].kind, preview[1].checked), (PreviewKind::Task, false));
+        // Only the tab the card shows gets a preview
+        assert!(summaries[0].tabs[1].preview.is_empty());
+
+        // With the active tab empty, the first tab with text is previewed instead
+        let mut empty_active = sample_note("sum2", "Boş sekme", "2026-12-08T13:00:00.000Z");
+        empty_active.tabs[0].content = "<p></p>".to_string();
+        empty_active.tabs[0].plain_text = String::new();
+        db.upsert_note(&empty_active).unwrap();
+        let summaries = db.list_note_summaries().unwrap();
+        let sum2 = summaries.iter().find(|n| n.id == "sum2").unwrap();
+        assert!(sum2.tabs[0].preview.is_empty());
+        assert_eq!(sum2.tabs[1].preview[0].text, "Detay");
 
         let _ = std::fs::remove_file(&path);
     }

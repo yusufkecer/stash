@@ -1,4 +1,6 @@
 use chrono::{DateTime, SecondsFormat, Utc};
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 pub fn utc_now_iso() -> String {
@@ -156,6 +158,9 @@ pub struct NoteTabSummary {
     pub id: String,
     pub title: String,
     pub plain_text: String,
+    /// The tab's first lines with their kind, for the Hub card (see `build_note_preview`)
+    #[serde(default)]
+    pub preview: Vec<PreviewLine>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,6 +251,272 @@ pub fn count_checklist_progress(html: &str) -> (usize, usize) {
     }
 
     (done, total)
+}
+
+/// At most this many lines are kept: a Hub card shows only the start of a note.
+pub const PREVIEW_MAX_LINES: usize = 6;
+/// Each preview line is cut to this many characters.
+pub const PREVIEW_MAX_LINE_CHARS: usize = 140;
+
+/// What a preview line is; serialized lowercase (`"task"`, `"code"`...) for the Hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PreviewKind {
+    Heading,
+    Text,
+    Bullet,
+    Task,
+    Code,
+}
+
+/// One line of a note's start as the Hub draws it; `checked` is set on done checklist items.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreviewLine {
+    pub kind: PreviewKind,
+    pub text: String,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+/// Decodes the entities TipTap writes; text without any is returned as is, unallocated.
+fn decode_html_entities(text: &str) -> Cow<'_, str> {
+    if !text.contains('&') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let decoded = after
+            .find(';')
+            .filter(|&semi| semi > 0 && semi <= 10)
+            .and_then(|semi| {
+                let body = &after[..semi];
+                let ch = if let Some(num) = body.strip_prefix('#') {
+                    let code = match num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+                        Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) && !hex.is_empty() => {
+                            u32::from_str_radix(hex, 16).ok()
+                        }
+                        Some(_) => None,
+                        None if num.bytes().all(|b| b.is_ascii_digit()) && !num.is_empty() => {
+                            num.parse::<u32>().ok()
+                        }
+                        None => None,
+                    };
+                    code.filter(|&c| c > 0).and_then(char::from_u32)
+                } else {
+                    match body.to_ascii_lowercase().as_str() {
+                        "amp" => Some('&'),
+                        "lt" => Some('<'),
+                        "gt" => Some('>'),
+                        "quot" => Some('"'),
+                        "apos" => Some('\''),
+                        "nbsp" => Some(' '),
+                        _ => None,
+                    }
+                };
+                ch.map(|c| (c, semi))
+            });
+        match decoded {
+            Some((c, semi)) => {
+                out.push(c);
+                rest = &after[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+fn cut_preview_line(mut text: String) -> String {
+    if let Some((byte_idx, _)) = text.char_indices().nth(PREVIEW_MAX_LINE_CHARS) {
+        text.truncate(byte_idx);
+    }
+    text
+}
+
+/// `Some(checked)` for a TipTap task item's opening-tag attributes, `None` for other list items.
+fn preview_task_checked(attrs: &str) -> Option<bool> {
+    let compact: String = attrs
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if !compact.contains("data-type=\"taskitem\"") && !compact.contains("data-type='taskitem'") {
+        return None;
+    }
+    Some(compact.contains("data-checked=\"true\"") || compact.contains("data-checked='true'"))
+}
+
+struct PreviewBuilder {
+    lines: Vec<PreviewLine>,
+    kind: PreviewKind,
+    checked: bool,
+    buf: String,
+}
+
+impl PreviewBuilder {
+    fn full(&self) -> bool {
+        self.lines.len() >= PREVIEW_MAX_LINES
+    }
+
+    fn flush(&mut self) {
+        if !self.buf.trim().is_empty() && !self.full() {
+            let text = self.buf.split_whitespace().collect::<Vec<_>>().join(" ");
+            self.lines.push(PreviewLine {
+                kind: self.kind,
+                text: cut_preview_line(text),
+                checked: self.kind == PreviewKind::Task && self.checked,
+            });
+        }
+        self.buf.clear();
+        self.kind = PreviewKind::Text;
+        self.checked = false;
+    }
+
+    fn flush_code(&mut self, block: &str) {
+        let replaced = block.replace('\t', "  ");
+        let mut code_lines: Vec<&str> = replaced.split('\n').collect();
+        while code_lines.last().is_some_and(|l| l.trim().is_empty()) {
+            code_lines.pop();
+        }
+        let start = code_lines
+            .iter()
+            .position(|l| !l.trim().is_empty())
+            .unwrap_or(code_lines.len());
+        for line in &code_lines[start..] {
+            if self.full() {
+                break;
+            }
+            self.lines.push(PreviewLine {
+                kind: PreviewKind::Code,
+                text: cut_preview_line(line.trim_end().to_string()),
+                checked: false,
+            });
+        }
+    }
+}
+
+/// Builds the first few lines of a note from its editor HTML, keeping what each line is
+/// (heading, paragraph, list item, checklist item and whether it is done, code), so the Hub
+/// can draw them without the note's HTML. Mirrors `src/lib/notePreview.ts::buildNotePreview`.
+pub fn build_note_preview(html: &str) -> Vec<PreviewLine> {
+    let mut b = PreviewBuilder {
+        lines: Vec::new(),
+        kind: PreviewKind::Text,
+        checked: false,
+        buf: String::new(),
+    };
+    if html.is_empty() {
+        return b.lines;
+    }
+
+    let bytes = html.as_bytes();
+    let len = bytes.len();
+    let mut code: Option<String> = None;
+    let mut i = 0usize;
+
+    while i < len && !b.full() {
+        let lt = html[i..].find('<').map(|p| p + i);
+        let text_end = lt.unwrap_or(len);
+        if text_end > i {
+            let text = decode_html_entities(&html[i..text_end]);
+            match code.as_mut() {
+                Some(c) => c.push_str(&text),
+                None => b.buf.push_str(&text),
+            }
+        }
+        let Some(lt) = lt else {
+            break;
+        };
+
+        // Find the end of the tag, skipping `>` inside quoted attribute values
+        let mut j = lt + 1;
+        let mut quote: Option<u8> = None;
+        while j < len {
+            let ch = bytes[j];
+            if let Some(q) = quote {
+                if ch == q {
+                    quote = None;
+                }
+            } else if ch == b'"' || ch == b'\'' {
+                quote = Some(ch);
+            } else if ch == b'>' {
+                break;
+            }
+            j += 1;
+        }
+        if j >= len {
+            break;
+        }
+
+        let raw = &html[lt + 1..j];
+        i = j + 1;
+        let closing = raw.starts_with('/');
+        let rest = (if closing { &raw[1..] } else { raw }).trim_start();
+        let name_len = rest.bytes().take_while(|c| c.is_ascii_alphanumeric()).count();
+        if name_len == 0 || !rest.as_bytes()[0].is_ascii_alphabetic() {
+            continue;
+        }
+        let name = rest[..name_len].to_ascii_lowercase();
+        let attrs = &rest[name_len..];
+
+        if code.is_some() {
+            if closing && name == "pre" {
+                let block = code.take().unwrap_or_default();
+                b.flush_code(&block);
+            } else if name == "br" {
+                if let Some(c) = code.as_mut() {
+                    c.push('\n');
+                }
+            }
+            continue;
+        }
+
+        match name.as_str() {
+            "br" => b.buf.push(' '),
+            "pre" if !closing => {
+                b.flush();
+                code = Some(String::new());
+            }
+            "ul" | "ol" | "blockquote" | "hr" | "table" | "tr" | "pre" => b.flush(),
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                b.flush();
+                if !closing {
+                    b.kind = PreviewKind::Heading;
+                }
+            }
+            "li" => {
+                b.flush();
+                if !closing {
+                    match preview_task_checked(attrs) {
+                        Some(done) => {
+                            b.kind = PreviewKind::Task;
+                            b.checked = done;
+                        }
+                        None => b.kind = PreviewKind::Bullet,
+                    }
+                }
+            }
+            // The first paragraph of a list item belongs to the item; later ones are their own lines
+            "p" => {
+                if closing || !b.buf.trim().is_empty() {
+                    b.flush();
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(c) = code.take() {
+        b.flush_code(&c);
+    }
+    b.flush();
+    b.lines
 }
 
 fn parse_task_item_attrs(attrs: &str) -> Option<bool> {
@@ -388,6 +659,121 @@ pub struct SaveImageInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Same cases as src/lib/notePreview.test.ts
+    fn line(kind: PreviewKind, text: &str, checked: bool) -> PreviewLine {
+        PreviewLine {
+            kind,
+            text: text.to_string(),
+            checked,
+        }
+    }
+
+    fn task_html(text: &str, checked: bool) -> String {
+        format!(
+            "<li data-type=\"taskItem\" data-checked=\"{checked}\"><label><input type=\"checkbox\"{}><span></span></label><div><p>{text}</p></div></li>",
+            if checked { " checked=\"checked\"" } else { "" }
+        )
+    }
+
+    fn texts(lines: &[PreviewLine]) -> Vec<&str> {
+        lines.iter().map(|l| l.text.as_str()).collect()
+    }
+
+    #[test]
+    fn preview_kind_serializes_lowercase_for_the_hub() {
+        let json = serde_json::to_string(&line(PreviewKind::Task, "a", true)).unwrap();
+        assert_eq!(json, r#"{"kind":"task","text":"a","checked":true}"#);
+    }
+
+    #[test]
+    fn preview_keeps_headings_paragraphs_and_list_items_apart() {
+        let html = "<h2>Plan</h2><p>Ship the <strong>edge</strong> polish.</p>\
+                    <ul><li><p>First</p></li><li><p>Second</p></li></ul>";
+        assert_eq!(
+            build_note_preview(html),
+            vec![
+                line(PreviewKind::Heading, "Plan", false),
+                line(PreviewKind::Text, "Ship the edge polish.", false),
+                line(PreviewKind::Bullet, "First", false),
+                line(PreviewKind::Bullet, "Second", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn preview_marks_checklist_items_done_or_open() {
+        let html = format!(
+            "<ul data-type=\"taskList\">{}{}</ul>",
+            task_html("Bump version", true),
+            task_html("Tag release", false)
+        );
+        assert_eq!(
+            build_note_preview(&html),
+            vec![line(PreviewKind::Task, "Bump version", true), line(PreviewKind::Task, "Tag release", false)]
+        );
+    }
+
+    #[test]
+    fn preview_keeps_code_line_by_line_with_entities_decoded() {
+        let html = "<pre><code class=\"language-ts\">function f&lt;T&gt;() {\n\treturn 1 &amp;&amp; 2;\n}\n</code></pre><p>After</p>";
+        assert_eq!(
+            build_note_preview(html),
+            vec![
+                line(PreviewKind::Code, "function f<T>() {", false),
+                line(PreviewKind::Code, "  return 1 && 2;", false),
+                line(PreviewKind::Code, "}", false),
+                line(PreviewKind::Text, "After", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn preview_puts_nested_items_on_their_own_lines() {
+        let html = "<ul><li><p>Parent</p><ul><li><p>Child</p></li></ul></li><li><p>Next</p></li></ul>";
+        assert_eq!(texts(&build_note_preview(html)), vec!["Parent", "Child", "Next"]);
+    }
+
+    #[test]
+    fn preview_skips_empty_paragraphs_and_collapses_spaces() {
+        let html = "<p></p><p>  a&nbsp;&nbsp;b  </p><p><br></p><p>c<br>d</p>";
+        assert_eq!(texts(&build_note_preview(html)), vec!["a b", "c d"]);
+    }
+
+    #[test]
+    fn preview_does_not_read_checklist_markup_inside_code() {
+        let html = "<pre><code>&lt;li data-type=\"taskItem\" data-checked=\"true\"&gt;</code></pre>";
+        assert_eq!(
+            build_note_preview(html),
+            vec![line(PreviewKind::Code, "<li data-type=\"taskItem\" data-checked=\"true\">", false)]
+        );
+    }
+
+    #[test]
+    fn preview_stops_after_the_first_lines_and_cuts_long_ones() {
+        let html: String = (0..20).map(|i| format!("<p>Line {i}</p>")).collect();
+        assert_eq!(build_note_preview(&html).len(), PREVIEW_MAX_LINES);
+
+        let long = format!("<p>{}</p>", "ş".repeat(500));
+        assert_eq!(build_note_preview(&long)[0].text.chars().count(), PREVIEW_MAX_LINE_CHARS);
+    }
+
+    #[test]
+    fn preview_handles_empty_plain_and_broken_html() {
+        assert!(build_note_preview("").is_empty());
+        assert_eq!(build_note_preview("just text"), vec![line(PreviewKind::Text, "just text", false)]);
+        assert_eq!(
+            build_note_preview("<p title=\"a > b\">ok</p><p>unclosed"),
+            vec![line(PreviewKind::Text, "ok", false), line(PreviewKind::Text, "unclosed", false)]
+        );
+        assert_eq!(build_note_preview("<p>cut <a href='x"), vec![line(PreviewKind::Text, "cut", false)]);
+    }
+
+    #[test]
+    fn preview_keeps_the_text_of_links_chips_and_marks() {
+        let html = "<p>See <a href=\"https://x.dev\">docs</a>, <span data-file-chip=\"\" data-path=\"C:\\a.pdf\">a.pdf</span> and <mark>this</mark></p>";
+        assert_eq!(build_note_preview(html)[0].text, "See docs, a.pdf and this");
+    }
 
     #[test]
     fn window_state_from_an_older_backup_is_not_hidden() {

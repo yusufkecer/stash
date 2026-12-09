@@ -4,8 +4,10 @@
   out on a fake desktop. With `npm run dev` running, capture at 2x, for example:
 
   msedge --headless=new --hide-scrollbars --force-device-scale-factor=2 --window-size=1440,860
-    --virtual-time-budget=12000 --screenshot=desktop.png
+    --timeout=9000 --screenshot=desktop.png
     "http://localhost:1420/docs/screenshots/scene.html?scene=desktop"
+
+  (`--virtual-time-budget` can hang on the hub scene; a plain `--timeout` does not.)
 
   Scenes: desktop (1440x860), hub (1040x712).
   Note: it overwrites the browser-mode sample notes of that browser profile.
@@ -50,10 +52,11 @@
       const task = (text, done) =>
         `<li data-type="taskItem" data-checked="${done}"><label><input type="checkbox"${done ? ' checked="checked"' : ""}><span></span></label><div><p>${text}</p></div></li>`;
       const tasks = (items) => `<ul data-type="taskList">${items.map(([t, d]) => task(t, d)).join("")}</ul>`;
+      // One line per block, like the editor's own plain text
       const strip = (html) =>
         new DOMParser()
-          .parseFromString(html.replace(/<\/(p|li|pre)>/g, "$& "), "text/html")
-          .body.textContent.replace(/\s+/g, " ")
+          .parseFromString(html.replace(/<\/(p|h[1-6]|pre)>/g, "$&\n"), "text/html")
+          .body.textContent.replace(/\n{2,}/g, "\n")
           .trim();
 
       const note = (id, title, color, tags, pages, win = {}, extra = {}) => ({
@@ -131,8 +134,8 @@
         f.src = src;
         f.className = `win ${cls}`;
         Object.assign(f.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
-        // Animations would be caught half way in a headless capture
-        f.addEventListener("load", () => {
+        // Animations would be caught half way in a headless capture (the Hub has none to stop)
+        if (scene === "desktop") f.addEventListener("load", () => {
           const still = f.contentDocument.createElement("style");
           still.textContent = "*, *::before, *::after { animation: none !important; transition: none !important; }";
           f.contentDocument.head.appendChild(still);

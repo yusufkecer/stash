@@ -32,6 +32,7 @@ import {
 
 import stashLogo from "../../../src-tauri/icons/128x128.png";
 import { CommandPalette } from "@/components/command/CommandPalette";
+import { NoteCardPreview } from "@/components/hub/NoteCardPreview";
 import { useNoteSearch } from "@/lib/useNoteSearch";
 import {
   foldForMatch,
@@ -67,18 +68,6 @@ function formatRelativeTime(
     day: "numeric",
     month: "short",
   });
-}
-
-function getPreviewText(note: NoteSummary, emptyLabel: string): string {
-  const activeTab =
-    note.tabs.find((tab) => tab.id === note.active_tab_id) ?? note.tabs[0];
-  if (activeTab?.plain_text.trim()) {
-    return activeTab.plain_text.trim();
-  }
-  for (const tab of note.tabs) {
-    if (tab.plain_text.trim()) return tab.plain_text.trim();
-  }
-  return emptyLabel;
 }
 
 export function HubApp() {
@@ -1062,7 +1051,6 @@ export function HubApp() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {filtered.map((item) => {
               const cardTheme = getTheme(item.color);
-              const preview = getPreviewText(item, t.emptyNotePreview);
               const hasReminder = Boolean(
                 item.reminder_at && !item.reminder_notified
               );
@@ -1075,7 +1063,7 @@ export function HubApp() {
                     if (section === "trash") return;
                     void stashApi.openNote(item.id).then(() => refreshNotes());
                   }}
-                  className={`group relative flex h-44 flex-col justify-between overflow-hidden rounded-xl p-3.5 transition-colors duration-150 ${
+                  className={`group relative flex h-48 flex-col justify-between overflow-hidden rounded-xl p-3.5 transition-colors duration-150 ${
                     section === "trash" ? "cursor-default" : "cursor-pointer"
                   }`}
                   style={{
@@ -1086,8 +1074,8 @@ export function HubApp() {
                     borderLeft: `3px solid ${cardTheme.accent}`,
                   }}
                 >
-                  <div className="min-h-0 flex-1 overflow-hidden">
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                    <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2">
                       <h3
                         className="truncate text-[13px] font-semibold"
                         style={{ color: item.title_color || hubTheme.text }}
@@ -1141,46 +1129,52 @@ export function HubApp() {
                       </div>
                     </div>
 
-                    <p
-                      className="line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed"
-                      style={{ color: hubTheme.muted }}
-                    >
-                      {item.window.is_obscured ? (
-                        <span
-                          data-testid="hub-obscured-preview"
-                          className="flex flex-col gap-1.5 pt-0.5"
-                        >
-                          {[92, 76, 48].map((width) => (
-                            <span
-                              key={width}
-                              aria-hidden
-                              className="block h-2 rounded-full"
-                              style={{ width: `${width}%`, backgroundColor: hubTheme.muted, opacity: 0.16 }}
-                            />
-                          ))}
-                          <span className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium">
-                            <EyeOff size={11} />
-                            {t.obscuredPreview}
-                          </span>
+                    {item.window.is_obscured ? (
+                      <div
+                        data-testid="hub-obscured-preview"
+                        className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden pt-0.5 text-xs"
+                        style={{ color: hubTheme.muted }}
+                      >
+                        {[92, 76, 48].map((width) => (
+                          <span
+                            key={width}
+                            aria-hidden
+                            className="block h-2 rounded-full"
+                            style={{ width: `${width}%`, backgroundColor: hubTheme.muted, opacity: 0.16 }}
+                          />
+                        ))}
+                        <span className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium">
+                          <EyeOff size={11} />
+                          {t.obscuredPreview}
                         </span>
-                      ) : (
-                        preview
-                      )}
-                    </p>
+                      </div>
+                    ) : (
+                      <NoteCardPreview
+                        note={item}
+                        emptyLabel={t.emptyNotePreview}
+                        colors={{
+                          text: hubTheme.text,
+                          muted: hubTheme.muted,
+                          accent: cardTheme.accent,
+                          codeBg: controlBg,
+                        }}
+                      />
+                    )}
 
                     {(item.tags?.length ?? 0) > 0 && (
-                      <div className="mt-2 flex flex-wrap gap-1">
+                      <div data-testid="hub-card-tags" className="mt-2 flex shrink-0 gap-1 overflow-hidden">
                         {(item.tags ?? []).slice(0, 3).map((tag) => (
                           <span
                             key={tag}
-                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                            title={`#${tag}`}
+                            className="inline-flex min-w-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium"
                             style={{
                               backgroundColor: controlBg,
                               color: hubTheme.muted,
                             }}
                           >
-                            <Hash size={8} style={{ color: cardTheme.accent }} />
-                            {tag}
+                            <Hash size={8} className="shrink-0" style={{ color: cardTheme.accent }} />
+                            <span className="truncate">{tag}</span>
                           </span>
                         ))}
                       </div>
@@ -1188,7 +1182,7 @@ export function HubApp() {
                   </div>
 
                   <div
-                    className="mt-2 flex items-center justify-between pt-2 text-[11px]"
+                    className="mt-2 flex shrink-0 items-center justify-between pt-2 text-[11px]"
                     style={{ color: hubTheme.muted }}
                   >
                     <div className="flex items-center gap-2">

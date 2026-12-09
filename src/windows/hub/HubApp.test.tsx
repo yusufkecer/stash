@@ -216,6 +216,33 @@ describe("HubApp — notes library, search, archive, trash, autostart and backup
     exportSpy.mockRestore();
   });
 
+  it("shows checklists and code on cards as they look in the note, with tags below the preview", async () => {
+    await stashApi.createNote({
+      title: "Sürüm adımları",
+      tags: ["iş"],
+      content:
+        '<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Etiketle</p></div></li>' +
+        '<li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p>Yayınla</p></div></li></ul>' +
+        "<pre><code>npm run build</code></pre>",
+      plain_text: "Etiketle\nYayınla\nnpm run build",
+    });
+
+    render(<HubApp />);
+
+    const title = await screen.findByText("Sürüm adımları");
+    const card = title.closest(".group") as HTMLElement;
+    const preview = card.querySelector('[data-testid="note-card-preview"]')!;
+    expect(preview.querySelector('[data-checked="true"]')).toHaveTextContent("Etiketle");
+    expect(preview.querySelector('[data-checked="false"]')).toHaveTextContent("Yayınla");
+    expect(preview.querySelector('[data-preview-kind="code"]')).toHaveTextContent("npm run build");
+
+    // The tags sit outside the preview, so a long preview cannot push them out of the card
+    const tags = card.querySelector('[data-testid="hub-card-tags"]')!;
+    expect(tags).toHaveTextContent("iş");
+    expect(preview.contains(tags)).toBe(false);
+    expect(tags.className).toContain("shrink-0");
+  });
+
   it("hides the preview of a hidden note but still finds it by title", async () => {
     const user = userEvent.setup();
     const secret = await stashApi.createNote({

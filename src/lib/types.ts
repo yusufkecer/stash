@@ -65,10 +65,22 @@ export interface NoteTab {
   updated_at: string;
 }
 
+export type PreviewLineKind = "heading" | "text" | "bullet" | "task" | "code";
+
+/** One line of a note's start as the Hub draws it (see `buildNotePreview`). */
+export interface PreviewLine {
+  kind: PreviewLineKind;
+  text: string;
+  /** A checklist item that is done */
+  checked: boolean;
+}
+
 export interface NoteTabSummary {
   id: string;
   title: string;
   plain_text: string;
+  /** The tab's first lines with their kind; missing from older backends */
+  preview?: PreviewLine[];
 }
 
 export interface NoteSummary {

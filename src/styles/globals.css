@@ -448,6 +448,12 @@
   from { clip-path: inset(0 max(0px, calc(100% - 204px)) calc(100% - 36px) 0 round 12px); }
   to { clip-path: inset(0 0 0 0 round 12px); }
 }
+/* Text that runs past its box fades out over the last line instead of being cut */
+.fade-bottom {
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 14px), transparent);
+  mask-image: linear-gradient(to bottom, black calc(100% - 14px), transparent);
+}
+
 /* A hidden note's cover fades in over the blurred content */
 @keyframes obscure-in {
   from { opacity: 0; }
