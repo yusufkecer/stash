@@ -18,6 +18,7 @@ import {
   Palette,
   PanelLeft,
   PanelRight,
+  PanelTop,
   Pin,
   Plus,
   Power,
@@ -364,6 +365,7 @@ export function HubApp() {
       setIsThemePickerOpen(false);
       if (side === "left") showToast(t.toastBulkDockLeft(n));
       else if (side === "right") showToast(t.toastBulkDockRight(n));
+      else if (side === "top") showToast(t.toastBulkDockTop(n));
       else showToast(t.toastBulkUndock(n));
     });
   };
@@ -689,7 +691,7 @@ export function HubApp() {
                   >
                     {t.bulkDockAll}
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
                       onClick={() => handleBulkDock("left")}
@@ -713,6 +715,18 @@ export function HubApp() {
                     >
                       {locale === "en" ? "Right" : "Sağ"}
                       <PanelRight size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBulkDock("top")}
+                      className="flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors"
+                      style={{
+                        backgroundColor: hubTheme.hoverBg,
+                        color: hubTheme.text,
+                      }}
+                    >
+                      <PanelTop size={12} />
+                      {locale === "en" ? "Top" : "Üst"}
                     </button>
                     <button
                       type="button"

@@ -1,4 +1,4 @@
-export type DockSide = "left" | "right";
+export type DockSide = "left" | "right" | "top";
 
 /** A tucked edge tab drawn by a shared edge rail window. */
 export interface RailTab {
@@ -6,8 +6,11 @@ export interface RailTab {
   title: string;
   color: string;
   opacity: number;
-  /** Top of the tab, logical px from the top of the rail (= top of the monitor). */
-  y: number;
+  /** A reminder is set and has not fired yet: the tab shows a small bell. */
+  has_reminder: boolean;
+  /** Start of the tab along its edge, logical px from the rail start
+   *  (the monitor's top on the sides, its left end on top). */
+  offset: number;
 }
 
 export interface RailSnapshot {

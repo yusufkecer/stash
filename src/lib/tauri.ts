@@ -24,6 +24,10 @@ declare global {
   }
 }
 
+// The one native context menu (see showContextMenu) and the actions its items run now
+let contextMenu: { key: string; menu: import("@tauri-apps/api/menu").Menu } | null = null;
+let contextMenuActions: Array<() => void> = [];
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
 }
@@ -979,10 +983,35 @@ export const stashApi = {
     await invoke("set_rail_interacting", { active });
   },
 
-  /** Saves a tab's place along its edge (`y` relative to the rail top, logical px). */
-  async moveRailTab(id: string, y: number): Promise<void> {
+  /** Saves a tab's place along its edge (`offset` from the rail start, logical px). */
+  async moveRailTab(id: string, offset: number): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke("move_rail_tab", { id, y });
+    await invoke("move_rail_tab", { id, offset });
+  },
+
+  /**
+   * Shows a native context menu at the pointer (it is not clipped by a slim window).
+   * The menu is built once per set of labels and reused, so right-clicks do not pile up
+   * native menu objects; only the actions change between calls.
+   */
+  async showContextMenu(items: Array<{ text: string; action: () => void }>): Promise<void> {
+    if (!isTauriRuntime()) return;
+    const key = items.map((item) => item.text).join(" ");
+    contextMenuActions = items.map((item) => item.action);
+    if (!contextMenu || contextMenu.key !== key) {
+      const previous = contextMenu;
+      const { Menu } = await import("@tauri-apps/api/menu");
+      const menu = await Menu.new({
+        items: items.map((item, index) => ({
+          id: `ctx-${index}`,
+          text: item.text,
+          action: () => contextMenuActions[index]?.(),
+        })),
+      });
+      contextMenu = { key, menu };
+      void previous?.menu.close().catch(() => {});
+    }
+    await contextMenu.menu.popup();
   },
 
   /** The backend is about to free this note window: save now. */

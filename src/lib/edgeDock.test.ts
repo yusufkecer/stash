@@ -22,6 +22,19 @@ describe("detectOuterEdge", () => {
     expect(detectOuterEdge({ x: 4479, y: 500 }, monitors)).toBe("right");
   });
 
+  it("detects the top edge, picks the nearest edge in a corner, and skips a top seam", () => {
+    expect(detectOuterEdge({ x: 900, y: 0 }, [primary])).toBe("top");
+    expect(detectOuterEdge({ x: 900, y: 6 }, [primary])).toBe("top");
+    expect(detectOuterEdge({ x: 900, y: 7 }, [primary])).toBeNull();
+    // Corner: 1 px from the left, 4 px from the top
+    expect(detectOuterEdge({ x: 1, y: 4 }, [primary])).toBe("left");
+    expect(detectOuterEdge({ x: 5, y: 0 }, [primary])).toBe("top");
+    // A monitor stacked above the primary: its bottom/our top is a seam
+    const above = { x: 0, y: -1080, width: 1920, height: 1080 };
+    expect(detectOuterEdge({ x: 900, y: 0 }, [primary, above])).toBeNull();
+    expect(detectOuterEdge({ x: 900, y: -1080 }, [primary, above])).toBe("top");
+  });
+
   it("returns null when the pointer is outside every monitor", () => {
     expect(detectOuterEdge({ x: -50, y: 500 }, [primary])).toBeNull();
   });

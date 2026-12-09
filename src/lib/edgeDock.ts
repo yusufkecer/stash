@@ -1,4 +1,4 @@
-export type EdgeSide = "left" | "right";
+export type EdgeSide = "left" | "right" | "top";
 
 export interface ScreenRect {
   x: number;
@@ -11,9 +11,10 @@ export interface ScreenRect {
 export const EDGE_DOCK_THRESHOLD = 6;
 
 /**
- * Returns the outer screen edge the pointer has been pushed against, if any.
+ * Returns the outer screen edge (left, right or top) the pointer has been pushed against.
  * All values are physical pixels in the global desktop space. An edge that touches another
  * monitor (the seam between two screens) never counts, so a note can still be dragged across.
+ * In a corner the nearest edge wins.
  */
 export function detectOuterEdge(
   cursor: { x: number; y: number },
@@ -31,16 +32,27 @@ export function detectOuterEdge(
 
   const overlapsVertically = (other: ScreenRect) =>
     other.y < monitor.y + monitor.height && other.y + other.height > monitor.y;
-  const hasNeighbourOnLeft = monitors.some(
-    (m) => m !== monitor && m.x + m.width === monitor.x && overlapsVertically(m)
+  const overlapsHorizontally = (other: ScreenRect) =>
+    other.x < monitor.x + monitor.width && other.x + other.width > monitor.x;
+  const others = monitors.filter((m) => m !== monitor);
+  const hasNeighbourOnLeft = others.some(
+    (m) => m.x + m.width === monitor.x && overlapsVertically(m)
   );
-  const hasNeighbourOnRight = monitors.some(
-    (m) => m !== monitor && m.x === monitor.x + monitor.width && overlapsVertically(m)
+  const hasNeighbourOnRight = others.some(
+    (m) => m.x === monitor.x + monitor.width && overlapsVertically(m)
+  );
+  const hasNeighbourAbove = others.some(
+    (m) => m.y + m.height === monitor.y && overlapsHorizontally(m)
   );
 
-  if (cursor.x <= monitor.x + threshold && !hasNeighbourOnLeft) return "left";
-  if (cursor.x >= monitor.x + monitor.width - 1 - threshold && !hasNeighbourOnRight) {
-    return "right";
-  }
-  return null;
+  const candidates: Array<[EdgeSide, number]> = [];
+  const fromLeft = cursor.x - monitor.x;
+  const fromRight = monitor.x + monitor.width - 1 - cursor.x;
+  const fromTop = cursor.y - monitor.y;
+  if (fromLeft <= threshold && !hasNeighbourOnLeft) candidates.push(["left", fromLeft]);
+  if (fromRight <= threshold && !hasNeighbourOnRight) candidates.push(["right", fromRight]);
+  if (fromTop <= threshold && !hasNeighbourAbove) candidates.push(["top", fromTop]);
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a[1] - b[1]);
+  return candidates[0][0];
 }

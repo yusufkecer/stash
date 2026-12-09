@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stashApi } from "@/lib/tauri";
 import { useEdgeDockDrag } from "./useEdgeDockDrag";
 
-function Harness({ onDock }: { onDock: (side: "left" | "right") => void }) {
+function Harness({ onDock }: { onDock: (side: "left" | "right" | "top") => void }) {
   const drag = useEdgeDockDrag(onDock);
   return (
     <div

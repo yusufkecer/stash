@@ -69,6 +69,8 @@ pub fn canonicalize_tags(tags: Vec<String>, known: &[String]) -> Vec<String> {
 pub enum DockSide {
     Left,
     Right,
+    /// The top edge of the screen: the tab lies flat and the note opens downwards.
+    Top,
 }
 
 impl DockSide {
@@ -76,6 +78,7 @@ impl DockSide {
         match self {
             DockSide::Left => "left",
             DockSide::Right => "right",
+            DockSide::Top => "top",
         }
     }
 
@@ -83,6 +86,7 @@ impl DockSide {
         match val {
             "left" => Some(DockSide::Left),
             "right" => Some(DockSide::Right),
+            "top" => Some(DockSide::Top),
             _ => None,
         }
     }
@@ -98,6 +102,7 @@ pub struct DockedTab {
     pub x: f64,
     pub y: f64,
     pub opacity: f64,
+    pub has_reminder: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -458,7 +463,8 @@ mod tests {
         assert_eq!(DockSide::Right.as_str(), "right");
         assert_eq!(DockSide::from_str("left"), Some(DockSide::Left));
         assert_eq!(DockSide::from_str("right"), Some(DockSide::Right));
-        assert_eq!(DockSide::from_str("top"), None);
+        assert_eq!(DockSide::from_str("top"), Some(DockSide::Top));
+        assert_eq!(DockSide::from_str("bottom"), None);
         assert_eq!(DockSide::from_str(""), None);
     }
 }

@@ -49,10 +49,20 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
 
-    // The header arrow tucks it too
+    // The spine on the edge side (the unfolded tab, showing the title) tucks it too
+    setDockOpen.mockClear();
+    const spine = screen.getByTestId("dock-spine");
+    expect(spine).toHaveTextContent("Stash'e Hoş Geldin");
+    fireEvent.click(spine);
+    await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
+
+    // And so does the header arrow
     setDockOpen.mockClear();
     fireEvent.mouseEnter(screen.getByTestId("note-shell"));
-    fireEvent.click(await screen.findByTitle("Kenara geri kapat (Esc)"));
+    const arrow = (await screen.findAllByTitle("Kenara geri kapat (Esc)")).find(
+      (el) => el.dataset.testid !== "dock-spine"
+    );
+    fireEvent.click(arrow!);
     await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
 
     // Detach from the header turns it back into a normal floating note
@@ -61,7 +71,9 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     await waitFor(async () => {
       expect((await stashApi.getNote("welcome-preview")).window.dock_side).toBeNull();
     });
-    expect(screen.getByTestId("note-shell").className).not.toContain("dock-in");
+    // Detached: no edge animation, it settles in as a free note instead
+    expect(screen.getByTestId("note-shell").className).not.toContain("dock-in-right");
+    expect(screen.queryByTestId("dock-spine")).not.toBeInTheDocument();
     setDockOpen.mockRestore();
   });
 

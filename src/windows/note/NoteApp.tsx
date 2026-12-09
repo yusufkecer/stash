@@ -71,6 +71,8 @@ export function NoteApp() {
   // A docked note's window only exists while it is opened out beside its edge (its tucked
   // tab is drawn by the shared edge rail). "closing" plays the slide-out before tucking.
   const [dockPhase, setDockPhase] = useState<"open" | "closing">("open");
+  // A free note shrinking away towards the edge it is being docked to
+  const [dockingAway, setDockingAway] = useState<DockSide | null>(null);
   const dockPhaseRef = useRef(dockPhase);
   dockPhaseRef.current = dockPhase;
   const overlayOpenRef = useRef(false);
@@ -360,8 +362,35 @@ export function NoteApp() {
   noteRef.current = note;
 
   const dockSide = note?.window.dock_side ?? null;
+  const prevDockSideRef = useRef(dockSide);
+  // Just detached from an edge: the backend hid the window while it changed shape; settle in
+  // with a short animation and show it once this new shape has painted (no white frame)
+  const [isSettling, setIsSettling] = useState(false);
   useEffect(() => {
     setDockPhase("open");
+    setDockingAway(null);
+    const wasDocked = prevDockSideRef.current !== null;
+    prevDockSideRef.current = dockSide;
+    if (!wasDocked || dockSide !== null) return;
+    setIsSettling(true);
+    // A hidden window may get no animation frames at all: a short timer stands in, and
+    // whichever comes first shows the window
+    let revealed = false;
+    const reveal = () => {
+      if (revealed) return;
+      revealed = true;
+      void stashApi.revealCurrentWindow();
+    };
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(reveal);
+    });
+    const revealTimer = window.setTimeout(reveal, 60);
+    const timer = window.setTimeout(() => setIsSettling(false), 220);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(revealTimer);
+      window.clearTimeout(timer);
+    };
   }, [dockSide]);
 
   const tuckToEdge = useCallback(() => {
@@ -577,9 +606,23 @@ export function NoteApp() {
   overlayOpenRef.current =
     isSearchOpen || isPaletteOpen || isAppearanceOpen || isReminderOpen || isAddingTag;
 
-  const dockAnimationClass = dock_side
-    ? `${dockPhase === "closing" ? "dock-out" : "dock-in"}-${dock_side}`
-    : "";
+  const dockAnimationClass = dockingAway
+    ? `dock-away-${dockingAway}`
+    : dock_side
+      ? `${dockPhase === "closing" ? "dock-out" : "dock-in"}-${dock_side}`
+      : isSettling
+        ? "undock-in"
+        : "";
+  // Opened out of its edge tab, the note keeps a spine on the edge side in the tab's look,
+  // so it reads as the tab unfolded rather than an ordinary floating note
+  const spineSize = 30;
+  const edgeShape = !dock_side
+    ? "rounded-xl"
+    : dock_side === "top"
+      ? "rounded-b-xl"
+      : dock_side === "left"
+        ? "rounded-r-xl"
+        : "rounded-l-xl";
 
   const handleSelectColor = (color: ThemeId) => {
     setNote((prev) => (prev ? { ...prev, color } : prev));
@@ -615,10 +658,21 @@ export function NoteApp() {
   const handleDock = async (side: DockSide) => {
     setIsPaletteOpen(false);
     setIsSearchOpen(false);
+    const reduceMotion =
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    // A free note shrinks away towards its edge first; an opened-out note just moves on
+    if (!note.window.dock_side && !reduceMotion) {
+      setDockingAway(side);
+      await new Promise((resolve) => window.setTimeout(resolve, 150));
+    }
     await flushPendingSave();
     // The note becomes a tab on the edge rail; the backend frees this window
-    const updated = await stashApi.setDocked(note.id, side);
-    setNote(updated);
+    try {
+      const updated = await stashApi.setDocked(note.id, side);
+      setNote(updated);
+    } catch {
+      setDockingAway(null);
+    }
   };
 
   dockFromDragRef.current = (side) => void handleDock(side);
@@ -742,29 +796,71 @@ export function NoteApp() {
       data-testid="note-shell"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      className={`relative flex h-full w-full flex-col overflow-hidden rounded-xl transition-colors duration-150 ${dockAnimationClass} ${isReminderFlash ? "reminder-flash" : ""}`}
+      className={`relative flex h-full w-full flex-col overflow-hidden ${edgeShape} transition-colors duration-150 ${dockAnimationClass} ${isReminderFlash ? "reminder-flash" : ""}`}
       style={{
         backgroundColor: `rgba(${theme.surfaceRgb}, ${opacity})`,
         color: theme.text,
         border: `1px solid ${theme.border}`,
+        // The screen edge side stays open and the spine takes its place
+        ...(dock_side === "right" && { borderRight: "none", paddingRight: spineSize }),
+        ...(dock_side === "left" && { borderLeft: "none", paddingLeft: spineSize }),
+        ...(dock_side === "top" && { borderTop: "none", paddingTop: spineSize }),
         ["--flash-color" as string]: theme.accent,
         boxShadow: theme.isDark
           ? "inset 0 1px 0 rgba(255, 255, 255, 0.08)"
           : "inset 0 1px 0 rgba(255, 255, 255, 0.72)",
       }}
     >
+      {dock_side && (
+        <button
+          type="button"
+          data-testid="dock-spine"
+          onClick={tuckToEdge}
+          title={t.dockTuck}
+          className={`absolute z-40 flex cursor-pointer items-center gap-1.5 overflow-hidden transition-[filter] duration-150 hover:brightness-[1.06] ${
+            dock_side === "top"
+              ? "inset-x-0 top-0 flex-row justify-center px-3"
+              : `inset-y-0 flex-col justify-start py-3 ${dock_side === "left" ? "left-0" : "right-0"}`
+          }`}
+          style={{
+            ...(dock_side === "top" ? { height: spineSize } : { width: spineSize }),
+            backgroundColor: `rgb(${theme.surfaceRgb})`,
+            color: theme.text,
+            borderColor: theme.border,
+            borderStyle: "solid",
+            borderWidth:
+              dock_side === "top" ? "0 0 1px 0" : dock_side === "left" ? "0 1px 0 0" : "0 0 0 1px",
+            boxShadow:
+              dock_side === "top"
+                ? `inset 0 2px 0 ${theme.accent}`
+                : dock_side === "left"
+                  ? `inset 2px 0 0 ${theme.accent}`
+                  : `inset -2px 0 0 ${theme.accent}`,
+          }}
+        >
+          <span
+            className={`truncate text-[11.5px] font-semibold tracking-wide ${
+              dock_side === "top" ? "max-w-full" : "writing-vertical max-h-full"
+            }`}
+          >
+            {title.trim() || t.untitledShort}
+          </span>
+        </button>
+      )}
       {/* Drag-to-edge preview: an accent bar on the edge the note will dock to on release */}
       {edgeDrag.edgeHint && (
         <div
           data-testid="edge-dock-hint"
-          className="pointer-events-none absolute inset-0 z-50 flex items-center"
+          className={`pointer-events-none absolute inset-0 z-50 flex ${
+            edgeDrag.edgeHint === "top" ? "flex-col" : "items-center"
+          }`}
           style={{
-            justifyContent: edgeDrag.edgeHint === "left" ? "flex-start" : "flex-end",
+            justifyContent: edgeDrag.edgeHint === "right" ? "flex-end" : "flex-start",
             backgroundColor: `rgba(${theme.surfaceRgb}, 0.35)`,
           }}
         >
           <div
-            className="h-full w-1.5"
+            className={edgeDrag.edgeHint === "top" ? "h-1.5 w-full" : "h-full w-1.5"}
             style={{
               backgroundColor: theme.accent,
               boxShadow: `0 0 14px 2px ${theme.accent}`,

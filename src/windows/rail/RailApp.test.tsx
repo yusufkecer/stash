@@ -2,8 +2,17 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { stashApi } from "@/lib/tauri";
-import type { RailSnapshot } from "@/lib/types";
-import { RailApp, RAIL_EDGE_MARGIN, RAIL_TAB_HEIGHT } from "./RailApp";
+import type { RailSnapshot, RailTab } from "@/lib/types";
+import { RailApp, RAIL_EDGE_MARGIN, RAIL_TAB_LENGTH } from "./RailApp";
+
+const tab = (id: string, title: string, offset: number, color = "amber"): RailTab => ({
+  id,
+  title,
+  color,
+  opacity: 0.9,
+  has_reminder: false,
+  offset,
+});
 
 describe("RailApp — shared edge rail", () => {
   let pushUpdate: ((snapshot: RailSnapshot) => void) | null = null;
@@ -12,16 +21,14 @@ describe("RailApp — shared edge rail", () => {
     pushUpdate = null;
     vi.spyOn(stashApi, "getRailTabs").mockResolvedValue({
       side: "right",
-      tabs: [
-        { id: "a", title: "Market", color: "amber", opacity: 0.9, y: 120 },
-        { id: "b", title: "Toplantı", color: "blue", opacity: 0.9, y: 400 },
-      ],
+      tabs: [tab("a", "Market", 120), tab("b", "Toplantı", 400, "blue")],
     });
     vi.spyOn(stashApi, "onRailUpdated").mockImplementation(async (handler) => {
       pushUpdate = handler;
       return () => {};
     });
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
   });
 
   afterEach(() => {
@@ -32,32 +39,44 @@ describe("RailApp — shared edge rail", () => {
     render(<RailApp />);
 
     const first = await screen.findByTestId("rail-tab-a");
-    expect(first).toHaveStyle({ top: "120px" });
+    expect(first).toHaveStyle({ top: "120px", height: `${RAIL_TAB_LENGTH}px` });
     expect(within(first).getByText("Market")).toBeInTheDocument();
     expect(screen.getByTestId("rail-tab-b")).toHaveStyle({ top: "400px" });
 
     act(() => {
-      pushUpdate?.({
-        side: "right",
-        tabs: [{ id: "b", title: "Toplantı", color: "blue", opacity: 0.9, y: 500 }],
-      });
+      pushUpdate?.({ side: "right", tabs: [tab("b", "Toplantı", 500, "blue")] });
     });
     expect(screen.queryByTestId("rail-tab-a")).not.toBeInTheDocument();
     expect(screen.getByTestId("rail-tab-b")).toHaveStyle({ top: "500px" });
   });
 
-  it("opens a note beside the edge and detaches it from its tab", async () => {
+  it("lays tabs out along x on the top edge", async () => {
+    vi.mocked(stashApi.getRailTabs).mockResolvedValue({
+      side: "top",
+      tabs: [tab("a", "Market", 300)],
+    });
+    render(<RailApp />);
+    const top = await screen.findByTestId("rail-tab-a");
+    expect(top).toHaveStyle({ left: "300px", width: `${RAIL_TAB_LENGTH}px` });
+  });
+
+  it("opens a note on click and offers open / detach on right-click", async () => {
     const open = vi.spyOn(stashApi, "setDockOpen").mockResolvedValue(undefined);
     const detach = vi
       .spyOn(stashApi, "setDocked")
       .mockResolvedValue(undefined as unknown as Awaited<ReturnType<typeof stashApi.setDocked>>);
+    const menu = vi.spyOn(stashApi, "showContextMenu").mockResolvedValue(undefined);
     render(<RailApp />);
 
-    const tab = await screen.findByTestId("rail-tab-a");
-    fireEvent.click(within(tab).getByTitle("Notu aç"));
-    fireEvent.click(within(tab).getByTitle("Kenardan ayır"));
-
+    const button = within(await screen.findByTestId("rail-tab-a")).getByRole("button");
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1, screenY: 200 });
+    fireEvent.pointerUp(button, { pointerId: 1 });
     expect(open).toHaveBeenCalledWith("a", true);
+
+    fireEvent.contextMenu(button);
+    const items = menu.mock.calls[0][0];
+    expect(items.map((item) => item.text)).toEqual(["Notu aç", "Kenardan ayır"]);
+    items[1].action();
     expect(detach).toHaveBeenCalledWith("a", null);
   });
 
@@ -66,17 +85,14 @@ describe("RailApp — shared edge rail", () => {
     vi.spyOn(stashApi, "moveRailTab").mockResolvedValue(undefined);
     render(<RailApp />);
 
-    const tab = await screen.findByTestId("rail-tab-a");
-    const grip = within(tab).getByTitle("Kenar boyunca kaydırmak için tut ve sürükle");
-    fireEvent.pointerDown(grip, { button: 0, pointerId: 1, screenY: 200 });
+    const button = within(await screen.findByTestId("rail-tab-a")).getByRole("button");
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1, screenY: 200 });
+    fireEvent.pointerMove(button, { pointerId: 1, screenY: 240 });
     expect(interacting).toHaveBeenLastCalledWith(true);
 
     // The note was archived from the Hub while its tab was being dragged
     act(() => {
-      pushUpdate?.({
-        side: "right",
-        tabs: [{ id: "b", title: "Toplantı", color: "blue", opacity: 0.9, y: 400 }],
-      });
+      pushUpdate?.({ side: "right", tabs: [tab("b", "Toplantı", 400, "blue")] });
     });
     await waitFor(() => expect(interacting).toHaveBeenLastCalledWith(false));
     expect(screen.queryByTestId("rail-tab-a")).not.toBeInTheDocument();
@@ -85,26 +101,28 @@ describe("RailApp — shared edge rail", () => {
   it("slides a tab along the edge, clamped to the margins, and saves where it lands", async () => {
     const interacting = vi.spyOn(stashApi, "setRailInteracting").mockResolvedValue(undefined);
     const move = vi.spyOn(stashApi, "moveRailTab").mockResolvedValue(undefined);
+    const open = vi.spyOn(stashApi, "setDockOpen").mockResolvedValue(undefined);
     render(<RailApp />);
 
-    const tab = await screen.findByTestId("rail-tab-a");
-    const grip = within(tab).getByTitle("Kenar boyunca kaydırmak için tut ve sürükle");
+    const wrapper = await screen.findByTestId("rail-tab-a");
+    const button = within(wrapper).getByRole("button");
 
-    fireEvent.pointerDown(grip, { button: 0, pointerId: 1, screenY: 200 });
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1, screenY: 200 });
+    fireEvent.pointerMove(button, { pointerId: 1, screenY: 1200 });
     expect(interacting).toHaveBeenLastCalledWith(true);
+    const maxOffset = 1000 - RAIL_TAB_LENGTH - RAIL_EDGE_MARGIN;
+    expect(wrapper).toHaveStyle({ top: `${maxOffset}px` });
 
-    fireEvent.pointerMove(grip, { pointerId: 1, screenY: 1200 });
-    const maxY = 1000 - RAIL_TAB_HEIGHT - RAIL_EDGE_MARGIN;
-    expect(tab).toHaveStyle({ top: `${maxY}px` });
+    fireEvent.pointerMove(button, { pointerId: 1, screenY: -500 });
+    expect(wrapper).toHaveStyle({ top: `${RAIL_EDGE_MARGIN}px` });
 
-    fireEvent.pointerMove(grip, { pointerId: 1, screenY: -500 });
-    expect(tab).toHaveStyle({ top: `${RAIL_EDGE_MARGIN}px` });
-
-    fireEvent.pointerMove(grip, { pointerId: 1, screenY: 380 });
-    fireEvent.pointerUp(grip, { pointerId: 1 });
+    fireEvent.pointerMove(button, { pointerId: 1, screenY: 380 });
+    fireEvent.pointerUp(button, { pointerId: 1 });
 
     await waitFor(() => expect(move).toHaveBeenCalledWith("a", 300));
     expect(interacting).toHaveBeenLastCalledWith(false);
-    expect(tab).toHaveStyle({ top: "300px" });
+    expect(wrapper).toHaveStyle({ top: "300px" });
+    // A drag is not a click
+    expect(open).not.toHaveBeenCalled();
   });
 });

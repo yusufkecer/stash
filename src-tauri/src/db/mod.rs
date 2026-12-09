@@ -681,7 +681,8 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
-                "SELECT n.id, n.title, n.color, w.dock_side, w.x, w.y, w.opacity
+                "SELECT n.id, n.title, n.color, w.dock_side, w.x, w.y, w.opacity,
+                        (n.reminder_at IS NOT NULL AND n.reminder_notified = 0)
                  FROM notes n JOIN note_windows w ON w.note_id = n.id
                  WHERE w.dock_side IS NOT NULL AND w.is_open = 1
                    AND n.is_archived = 0 AND n.deleted_at IS NULL
@@ -698,12 +699,14 @@ impl Database {
                     r.get::<_, f64>(4)?,
                     r.get::<_, f64>(5)?,
                     r.get::<_, f64>(6)?,
+                    r.get::<_, i64>(7)? != 0,
                 ))
             })
             .map_err(|e| e.to_string())?;
         let mut tabs = Vec::new();
         for row in rows {
-            let (id, title, color, side, x, y, opacity) = row.map_err(|e| e.to_string())?;
+            let (id, title, color, side, x, y, opacity, has_reminder) =
+                row.map_err(|e| e.to_string())?;
             if let Some(side) = DockSide::from_str(&side) {
                 tabs.push(DockedTab {
                     id,
@@ -713,6 +716,7 @@ impl Database {
                     x,
                     y,
                     opacity,
+                    has_reminder,
                 });
             }
         }

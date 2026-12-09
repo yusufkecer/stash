@@ -66,6 +66,16 @@ impl AppState {
             .contains(note_id)
     }
 
+    /// Docked notes currently opened out beside their edge.
+    pub fn dock_open_ids(&self) -> Vec<String> {
+        self.dock_open
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     pub fn set_dock_open(&self, note_id: &str, open: bool) {
         let mut set = self.dock_open.lock().unwrap_or_else(|p| p.into_inner());
         if open {

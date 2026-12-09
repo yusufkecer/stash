@@ -371,12 +371,44 @@
   from { opacity: 1; transform: translateX(0); }
   to { opacity: 0; transform: translateX(-28px); }
 }
+@keyframes dock-in-top {
+  from { opacity: 0; transform: translateY(-28px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes dock-out-top {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(-28px); }
+}
 .dock-in-right { animation: dock-in-right 170ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .dock-in-left { animation: dock-in-left 170ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.dock-in-top { animation: dock-in-top 170ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .dock-out-right { animation: dock-out-right 130ms ease-in both; }
 .dock-out-left { animation: dock-out-left 130ms ease-in both; }
+.dock-out-top { animation: dock-out-top 130ms ease-in both; }
+
+/* A free note shrinking away into its new edge tab, and a detached note settling in */
+@keyframes dock-away-right {
+  to { opacity: 0; transform: translateX(40px) scale(0.92); }
+}
+@keyframes dock-away-left {
+  to { opacity: 0; transform: translateX(-40px) scale(0.92); }
+}
+@keyframes dock-away-top {
+  to { opacity: 0; transform: translateY(-40px) scale(0.92); }
+}
+@keyframes undock-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+.dock-away-right { animation: dock-away-right 150ms ease-in both; }
+.dock-away-left { animation: dock-away-left 150ms ease-in both; }
+.dock-away-top { animation: dock-away-top 150ms ease-in both; }
+.undock-in { animation: undock-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
 @media (prefers-reduced-motion: reduce) {
-  .dock-in-right, .dock-in-left, .dock-out-right, .dock-out-left { animation: none; }
+  .dock-in-right, .dock-in-left, .dock-in-top,
+  .dock-out-right, .dock-out-left, .dock-out-top,
+  .dock-away-right, .dock-away-left, .dock-away-top, .undock-in { animation: none; }
 }
 
 /* Reminder came due: pulse an accent ring around the note until the user interacts */

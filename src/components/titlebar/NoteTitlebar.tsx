@@ -329,6 +329,8 @@ export function NoteTitlebar({
             >
               {dockOpenSide === "right" ? (
                 <ChevronRight size={14} />
+              ) : dockOpenSide === "top" ? (
+                <ChevronUp size={14} />
               ) : (
                 <ChevronLeft size={14} />
               )}

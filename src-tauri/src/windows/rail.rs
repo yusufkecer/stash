@@ -1,7 +1,8 @@
 //! Edge rails: every tucked edge tab is drawn by one shared window per screen edge.
 //!
 //! A docked note only has a window of its own while it is opened out beside its edge.
-//! Tucked tabs live on a rail: a transparent, always-on-top strip as tall as the monitor.
+//! Tucked tabs live on a rail: a transparent, always-on-top strip along the whole edge
+//! (as tall as the monitor on the sides, as wide as it on top).
 //! The rail ignores the mouse (clicks pass through to whatever is underneath) except while
 //! the pointer is over one of its tabs, which a small background loop checks every 40 ms.
 //! One rail costs one WebView no matter how many tabs it shows.
@@ -16,17 +17,17 @@ use tauri::{
     WebviewUrl, WebviewWindowBuilder,
 };
 
-use super::{monitor_logical_rect, DOCK_HEIGHT, DOCK_WIDTH};
+use super::{monitor_logical_rect, schedule_reveal_fallback, tab_size, DOCK_HEIGHT, DOCK_WIDTH};
 use crate::models::{DockSide, DockedTab};
 use crate::state::AppState;
 
 pub const RAIL_LABEL_PREFIX: &str = "rail-";
-/// Free space kept above and below edge tabs (same clamp as docking uses).
+/// Free space kept between edge tabs and the screen corners (same clamp as docking uses).
 pub const DOCK_EDGE_MARGIN: f64 = 48.0;
 /// Cursor checks: often while the pointer is near a rail, rarely while it is far away.
 const CURSOR_POLL_NEAR: Duration = Duration::from_millis(40);
 const CURSOR_POLL_FAR: Duration = Duration::from_millis(150);
-/// "Near" = within this many physical px of a rail, horizontally.
+/// "Near" = within this many physical px of a rail, measured away from its edge.
 const NEAR_RAIL_DISTANCE: f64 = 300.0;
 /// Monitor layout is re-read at most this often (it costs a main-thread round trip).
 const MONITOR_CACHE_TTL: Duration = Duration::from_secs(5);
@@ -37,8 +38,11 @@ pub struct RailTab {
     pub title: String,
     pub color: String,
     pub opacity: f64,
-    /// Top of the tab in logical px from the top of the rail (the top of the monitor).
-    pub y: f64,
+    /// A reminder is set and has not fired yet (the tab shows a small bell).
+    pub has_reminder: bool,
+    /// Start of the tab along its edge, logical px from the rail start (the monitor's top
+    /// on the sides, its left end on top).
+    pub offset: f64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -50,9 +54,10 @@ pub struct RailSnapshot {
 #[derive(Debug, Clone)]
 struct RailEntry {
     side: DockSide,
-    /// Monitor top and height in logical px (tab y is stored in the DB relative to these).
-    monitor_top: f64,
-    monitor_height: f64,
+    /// Where the edge starts and how long it is, logical px (the monitor's top and height on
+    /// the sides, its left and width on top). Tab offsets are relative to this start.
+    edge_start: f64,
+    edge_length: f64,
     /// Rail window rect in physical px and the monitor's scale factor.
     phys_x: i32,
     phys_y: i32,
@@ -74,21 +79,31 @@ impl RailEntry {
         }
     }
 
-    fn is_near(&self, x: f64) -> bool {
-        let left = self.phys_x as f64 - NEAR_RAIL_DISTANCE;
-        let right = self.phys_x as f64 + self.phys_w as f64 + NEAR_RAIL_DISTANCE;
-        x >= left && x < right
+    fn is_near(&self, x: f64, y: f64) -> bool {
+        let (pos, start, thickness) = match self.side {
+            DockSide::Top => (y, self.phys_y as f64, self.phys_h as f64),
+            DockSide::Left | DockSide::Right => (x, self.phys_x as f64, self.phys_w as f64),
+        };
+        pos >= start - NEAR_RAIL_DISTANCE && pos < start + thickness + NEAR_RAIL_DISTANCE
     }
 
     fn hit(&self, x: f64, y: f64) -> bool {
-        let left = self.phys_x as f64;
-        if x < left || x >= left + self.phys_w as f64 {
+        let inside_rail = x >= self.phys_x as f64
+            && x < self.phys_x as f64 + self.phys_w as f64
+            && y >= self.phys_y as f64
+            && y < self.phys_y as f64 + self.phys_h as f64;
+        if !inside_rail {
             return false;
         }
-        let tab_h = DOCK_HEIGHT * self.scale;
+        // Distance along the edge from the rail's start, physical px
+        let along = match self.side {
+            DockSide::Top => x - self.phys_x as f64,
+            DockSide::Left | DockSide::Right => y - self.phys_y as f64,
+        };
+        let tab_len = DOCK_HEIGHT * self.scale;
         self.tabs.iter().any(|tab| {
-            let top = self.phys_y as f64 + tab.y * self.scale;
-            y >= top && y < top + tab_h
+            let start = tab.offset * self.scale;
+            along >= start && along < start + tab_len
         })
     }
 }
@@ -124,8 +139,9 @@ pub struct RailState {
     parked: Mutex<HashSet<String>>,
     /// Tabs hidden by "hide all notes" until "show all" (or until that note is used again).
     hidden_tabs: Mutex<HashSet<String>>,
-    /// The tabs the rails were last built from: an unchanged list skips the rebuild.
-    last_tabs: Mutex<Option<Vec<DockedTab>>>,
+    /// The tabs the rails were last built from (and whether each note was opened out):
+    /// an unchanged list skips the rebuild.
+    last_tabs: Mutex<Option<Vec<(DockedTab, bool)>>>,
     monitor_cache: Mutex<Option<MonitorCache>>,
     dirty: Mutex<bool>,
     wake: Condvar,
@@ -249,8 +265,9 @@ fn rail_label(side: DockSide, monitor: &Monitor) -> String {
 
 /// The monitor a docked tab sits on: the one containing the tab's centre, else the primary.
 fn monitor_for_tab(monitors: &[Monitor], primary: Option<&Monitor>, tab: &DockedTab) -> Option<Monitor> {
-    let cx = tab.x + DOCK_WIDTH * 0.5;
-    let cy = tab.y + DOCK_HEIGHT * 0.5;
+    let (tab_w, tab_h) = tab_size(tab.side);
+    let cx = tab.x + tab_w * 0.5;
+    let cy = tab.y + tab_h * 0.5;
     monitors
         .iter()
         .find(|m| {
@@ -262,9 +279,9 @@ fn monitor_for_tab(monitors: &[Monitor], primary: Option<&Monitor>, tab: &Docked
         .cloned()
 }
 
-fn clamp_tab_y(relative_y: f64, monitor_height: f64) -> f64 {
-    let max = (monitor_height - DOCK_HEIGHT - DOCK_EDGE_MARGIN).max(DOCK_EDGE_MARGIN);
-    relative_y.clamp(DOCK_EDGE_MARGIN, max)
+fn clamp_tab_offset(offset: f64, edge_length: f64) -> f64 {
+    let max = (edge_length - DOCK_HEIGHT - DOCK_EDGE_MARGIN).max(DOCK_EDGE_MARGIN);
+    offset.clamp(DOCK_EDGE_MARGIN, max)
 }
 
 fn sync_rails(app: &AppHandle) {
@@ -273,14 +290,20 @@ fn sync_rails(app: &AppHandle) {
         return;
     };
 
-    // 1. Which tabs to draw: opened-out notes have their own window, "hide all" hides tabs
+    // 1. Docked notes on screen ("hide all" hides tabs). An opened-out note keeps its edge's
+    // rail alive (so opening and tucking never recreate it) but draws no tab: its own
+    // window stands in for the tab.
     let hidden = rails.hidden_snapshot();
-    let tabs: Vec<DockedTab> = state
+    let tabs: Vec<(DockedTab, bool)> = state
         .db
         .list_docked_tabs()
         .unwrap_or_default()
         .into_iter()
-        .filter(|tab| !state.is_dock_open(&tab.id) && !hidden.contains(&tab.id))
+        .filter(|tab| !hidden.contains(&tab.id))
+        .map(|tab| {
+            let open = state.is_dock_open(&tab.id);
+            (tab, open)
+        })
         .collect();
     let (monitors, primary, layout_changed) = cached_monitors(app, &rails);
 
@@ -301,41 +324,50 @@ fn sync_rails(app: &AppHandle) {
     // 2. Work out which rails should exist and what they show
     let mut wanted: HashMap<String, RailEntry> = HashMap::new();
     {
-        for tab in tabs {
+        for (tab, opened_out) in tabs {
             let Some(monitor) = monitor_for_tab(&monitors, primary.as_ref(), &tab) else {
                 continue;
             };
-            let (_, my, _, mh) = monitor_logical_rect(&monitor);
+            let (mx, my, mw, mh) = monitor_logical_rect(&monitor);
+            let (edge_start, edge_length, tab_along) = match tab.side {
+                DockSide::Top => (mx, mw, tab.x),
+                DockSide::Left | DockSide::Right => (my, mh, tab.y),
+            };
             let label = rail_label(tab.side, &monitor);
             let entry = wanted.entry(label).or_insert_with(|| {
                 let scale = monitor.scale_factor();
-                let phys_w = (DOCK_WIDTH * scale).round().max(1.0) as u32;
-                let phys_x = match tab.side {
-                    DockSide::Left => monitor.position().x,
-                    DockSide::Right => {
-                        monitor.position().x + monitor.size().width as i32 - phys_w as i32
-                    }
+                let thickness = (DOCK_WIDTH * scale).round().max(1.0) as u32;
+                let (mon_x, mon_y) = (monitor.position().x, monitor.position().y);
+                let (mon_w, mon_h) = (monitor.size().width, monitor.size().height);
+                let (phys_x, phys_y, phys_w, phys_h) = match tab.side {
+                    DockSide::Left => (mon_x, mon_y, thickness, mon_h),
+                    DockSide::Right => (mon_x + mon_w as i32 - thickness as i32, mon_y, thickness, mon_h),
+                    DockSide::Top => (mon_x, mon_y, mon_w, thickness),
                 };
                 RailEntry {
                     side: tab.side,
-                    monitor_top: my,
-                    monitor_height: mh,
+                    edge_start,
+                    edge_length,
                     phys_x,
-                    phys_y: monitor.position().y,
+                    phys_y,
                     phys_w,
-                    phys_h: monitor.size().height,
+                    phys_h,
                     scale,
                     tabs: Vec::new(),
                     interacting: false,
                     accepting_cursor: false,
                 }
             });
+            if opened_out {
+                continue;
+            }
             entry.tabs.push(RailTab {
                 id: tab.id,
                 title: tab.title,
                 color: tab.color,
                 opacity: tab.opacity,
-                y: clamp_tab_y(tab.y - my, mh),
+                has_reminder: tab.has_reminder,
+                offset: clamp_tab_offset(tab_along - edge_start, edge_length),
             });
         }
     }
@@ -425,8 +457,8 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
     let url = WebviewUrl::App(format!("rail.html?side={}", entry.side.as_str()).into());
     let built = WebviewWindowBuilder::new(app, label, url)
         .title("Stash")
-        .inner_size(DOCK_WIDTH, entry.monitor_height)
-        .position(entry.phys_x as f64 / entry.scale, entry.monitor_top)
+        .inner_size(entry.phys_w as f64 / entry.scale, entry.phys_h as f64 / entry.scale)
+        .position(entry.phys_x as f64 / entry.scale, entry.phys_y as f64 / entry.scale)
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -434,12 +466,15 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
         .always_on_top(true)
         .resizable(false)
         .focused(false)
-        .visible(true)
+        // Hidden until its page has painted: a fresh WebView is white for a moment, which
+        // would flash a white strip down the screen edge
+        .visible(false)
         .build();
     if let Ok(window) = built {
         // Physical placement is exact on mixed-DPI setups; clicks pass through until hovered
         place_rail(&window, entry);
         let _ = window.set_ignore_cursor_events(true);
+        schedule_reveal_fallback(app, label.to_string(), false);
     }
 }
 
@@ -464,7 +499,9 @@ fn poll_cursor(app: &AppHandle) -> bool {
         let mut registry = rails.rails.lock().unwrap_or_else(|p| p.into_inner());
         let near = registry
             .values()
-            .any(|entry| entry.interacting || entry.accepting_cursor || entry.is_near(cursor.x));
+            .any(|entry| {
+                entry.interacting || entry.accepting_cursor || entry.is_near(cursor.x, cursor.y)
+            });
         let changes: Vec<(String, bool)> = registry
             .iter_mut()
             .filter_map(|(label, entry)| {
@@ -505,21 +542,26 @@ pub fn set_rail_interacting(app: &AppHandle, label: &str, active: bool) {
     }
 }
 
-/// Saves a tab's new place along its edge (`y` is relative to the rail top, logical px).
-pub fn move_rail_tab(app: &AppHandle, label: &str, note_id: &str, y: f64) -> Result<(), String> {
+/// Saves a tab's new place along its edge (`offset` from the rail start, logical px).
+pub fn move_rail_tab(
+    app: &AppHandle,
+    label: &str,
+    note_id: &str,
+    offset: f64,
+) -> Result<(), String> {
     let rails = app
         .try_state::<RailState>()
         .ok_or_else(|| "Rails are not ready".to_string())?;
-    let (top, relative) = {
+    let (side, start, clamped) = {
         let mut registry = rails.rails.lock().unwrap_or_else(|p| p.into_inner());
         let entry = registry
             .get_mut(label)
             .ok_or_else(|| "Rail not found".to_string())?;
-        let relative = clamp_tab_y(y, entry.monitor_height);
+        let clamped = clamp_tab_offset(offset, entry.edge_length);
         if let Some(tab) = entry.tabs.iter_mut().find(|t| t.id == note_id) {
-            tab.y = relative;
+            tab.offset = clamped;
         }
-        (entry.monitor_top, relative)
+        (entry.side, entry.edge_start, clamped)
     };
 
     let state = app.state::<AppState>();
@@ -530,7 +572,10 @@ pub fn move_rail_tab(app: &AppHandle, label: &str, note_id: &str, y: f64) -> Res
     if record.window.dock_side.is_none() {
         return Ok(());
     }
-    record.window.y = top + relative;
+    match side {
+        DockSide::Top => record.window.x = start + clamped,
+        DockSide::Left | DockSide::Right => record.window.y = start + clamped,
+    }
     state.db.update_window_state(note_id, &record.window)?;
     request_sync(app);
     Ok(())
@@ -540,25 +585,30 @@ pub fn move_rail_tab(app: &AppHandle, label: &str, note_id: &str, y: f64) -> Res
 mod tests {
     use super::*;
 
-    fn entry(tabs: Vec<f64>) -> RailEntry {
+    fn entry(side: DockSide, tabs: Vec<f64>) -> RailEntry {
+        let (phys_x, phys_y, phys_w, phys_h) = match side {
+            DockSide::Top => (0, 0, 3000, 45),
+            _ => (1900, 0, 45, 1500),
+        };
         RailEntry {
-            side: DockSide::Right,
-            monitor_top: 0.0,
-            monitor_height: 1000.0,
-            phys_x: 1900,
-            phys_y: 0,
-            phys_w: 63,
-            phys_h: 1500,
+            side,
+            edge_start: 0.0,
+            edge_length: 1000.0,
+            phys_x,
+            phys_y,
+            phys_w,
+            phys_h,
             scale: 1.5,
             tabs: tabs
                 .into_iter()
                 .enumerate()
-                .map(|(i, y)| RailTab {
+                .map(|(i, offset)| RailTab {
                     id: format!("n{i}"),
                     title: String::new(),
                     color: "amber".into(),
                     opacity: 0.9,
-                    y,
+                    has_reminder: false,
+                    offset,
                 })
                 .collect(),
             interacting: false,
@@ -568,15 +618,27 @@ mod tests {
 
     #[test]
     fn hit_test_covers_only_the_tabs_in_physical_pixels() {
-        let rail = entry(vec![100.0]);
-        // Tab spans y 150..444 physical (100 * 1.5, height 196 * 1.5)
+        let rail = entry(DockSide::Right, vec![100.0]);
+        // Tab spans y 150..348 physical (100 * 1.5, length 132 * 1.5), x 1900..1945
         assert!(rail.hit(1910.0, 150.0));
-        assert!(rail.hit(1962.0, 443.0));
+        assert!(rail.hit(1944.0, 347.0));
         assert!(!rail.hit(1910.0, 149.0));
-        assert!(!rail.hit(1910.0, 444.0));
+        assert!(!rail.hit(1910.0, 348.0));
         assert!(!rail.hit(1899.0, 200.0));
-        assert!(!rail.hit(1963.0, 200.0));
-        assert!(!entry(vec![]).hit(1910.0, 200.0));
+        assert!(!rail.hit(1945.0, 200.0));
+        assert!(!entry(DockSide::Right, vec![]).hit(1910.0, 200.0));
+    }
+
+    #[test]
+    fn top_rail_tabs_run_along_x() {
+        let rail = entry(DockSide::Top, vec![200.0]);
+        // Tab spans x 300..498 physical, y 0..45
+        assert!(rail.hit(300.0, 10.0));
+        assert!(rail.hit(497.0, 44.0));
+        assert!(!rail.hit(299.0, 10.0));
+        assert!(!rail.hit(400.0, 45.0));
+        assert!(rail.is_near(800.0, 45.0 + NEAR_RAIL_DISTANCE - 1.0));
+        assert!(!rail.is_near(800.0, 45.0 + NEAR_RAIL_DISTANCE));
     }
 
     #[test]
@@ -595,18 +657,21 @@ mod tests {
 
     #[test]
     fn cursor_counts_as_near_within_the_band_beside_a_rail() {
-        let rail = entry(vec![100.0]);
-        assert!(rail.is_near(1900.0 - NEAR_RAIL_DISTANCE));
-        assert!(rail.is_near(1950.0));
-        assert!(!rail.is_near(1900.0 - NEAR_RAIL_DISTANCE - 1.0));
+        let rail = entry(DockSide::Right, vec![100.0]);
+        assert!(rail.is_near(1900.0 - NEAR_RAIL_DISTANCE, 0.0));
+        assert!(rail.is_near(1930.0, 0.0));
+        assert!(!rail.is_near(1900.0 - NEAR_RAIL_DISTANCE - 1.0, 0.0));
     }
 
     #[test]
-    fn tab_y_is_kept_clear_of_the_screen_ends() {
-        assert_eq!(clamp_tab_y(0.0, 1000.0), DOCK_EDGE_MARGIN);
-        assert_eq!(clamp_tab_y(300.0, 1000.0), 300.0);
-        assert_eq!(clamp_tab_y(990.0, 1000.0), 1000.0 - DOCK_HEIGHT - DOCK_EDGE_MARGIN);
-        // A screen too short for the margins pins tabs to the top margin
-        assert_eq!(clamp_tab_y(500.0, 200.0), DOCK_EDGE_MARGIN);
+    fn tab_offset_is_kept_clear_of_the_screen_corners() {
+        assert_eq!(clamp_tab_offset(0.0, 1000.0), DOCK_EDGE_MARGIN);
+        assert_eq!(clamp_tab_offset(300.0, 1000.0), 300.0);
+        assert_eq!(
+            clamp_tab_offset(990.0, 1000.0),
+            1000.0 - DOCK_HEIGHT - DOCK_EDGE_MARGIN
+        );
+        // An edge too short for the margins pins tabs to the first margin
+        assert_eq!(clamp_tab_offset(500.0, 200.0), DOCK_EDGE_MARGIN);
     }
 }

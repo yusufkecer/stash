@@ -846,9 +846,9 @@ pub fn move_rail_tab(
     app: AppHandle,
     window: tauri::WebviewWindow,
     id: String,
-    y: f64,
+    offset: f64,
 ) -> Result<(), String> {
-    windows::rail::move_rail_tab(&app, window.label(), &id, y)
+    windows::rail::move_rail_tab(&app, window.label(), &id, offset)
 }
 
 #[tauri::command]

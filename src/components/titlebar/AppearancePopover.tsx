@@ -6,6 +6,7 @@ import {
   Minus,
   PanelLeft,
   PanelRight,
+  PanelTop,
   Plus,
   RotateCcw,
   Trash2,
@@ -213,7 +214,7 @@ export function AppearancePopover({
         >
           {t.edgeDockTitle}
         </div>
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5">
           <button
             type="button"
             onClick={() => {
@@ -245,6 +246,22 @@ export function AppearancePopover({
           >
             {locale === "en" ? "Right" : "Sağ"}
             <PanelRight size={12} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onDock("top");
+              onClose();
+            }}
+            className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors"
+            style={{
+              backgroundColor:
+                dockSide === "top" ? theme.activeBg : theme.hoverBg,
+              color: dockSide === "top" ? theme.accent : theme.text,
+            }}
+          >
+            <PanelTop size={12} />
+            {locale === "en" ? "Top" : "Üst"}
           </button>
         </div>
       </div>

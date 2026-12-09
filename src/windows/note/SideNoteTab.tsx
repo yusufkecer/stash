@@ -1,61 +1,68 @@
 import { useEffect, useRef } from "react";
-import { GripHorizontal, Unplug } from "lucide-react";
+import { Bell } from "lucide-react";
 
 import { getMessages, type AppLocale } from "@/lib/i18n";
 import type { NoteTheme } from "@/lib/themes";
 import type { DockSide } from "@/lib/types";
 
+/** Pointer travel (px) before a press on the tab counts as a drag instead of a click. */
+const DRAG_THRESHOLD = 4;
+
 interface SideNoteTabProps {
   theme: NoteTheme;
   locale?: AppLocale;
   title: string;
-  opacity: number;
   side: DockSide;
+  hasReminder?: boolean;
+  /** Click: the note opens out of the tab. */
   onOpen: () => void;
-  onUndock: () => void;
-  /** Vertical drag of the grip: the rail moves the tab, then saves it on release. */
+  /** Right-click: the tab's menu (open, detach). */
+  onMenu?: () => void;
+  /** Dragging the tab slides it along its edge; the rail clamps and saves the place. */
   onDragStart?: () => void;
-  onDragMove?: (deltaY: number) => void;
+  onDragMove?: (delta: number) => void;
   onDragEnd?: () => void;
 }
 
+/**
+ * A tucked note on a screen edge: a slim strip in the note's color with its title, upright on
+ * the left/right edge and lying flat on the top edge. Click opens the note, drag moves the
+ * tab along the edge, right-click opens its menu.
+ */
 export function SideNoteTab({
   theme,
   locale = "tr",
   title,
-  opacity,
   side,
+  hasReminder = false,
   onOpen,
-  onUndock,
+  onMenu,
   onDragStart,
   onDragMove,
   onDragEnd,
 }: SideNoteTabProps) {
   const t = getMessages(locale);
-  const isLeft = side === "left";
+  const isTop = side === "top";
 
-  // Tabs only slide vertically along their edge; the rail clamps and saves the position
-  const dragRef = useRef<{ pointerId: number; startScreenY: number } | null>(null);
+  const pressRef = useRef<{ pointerId: number; start: number; dragging: boolean } | null>(null);
   const onDragEndRef = useRef(onDragEnd);
   onDragEndRef.current = onDragEnd;
 
-  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    dragRef.current = null;
+  const along = (e: React.PointerEvent) => (isTop ? e.screenX : e.screenY);
+
+  const release = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
       e.currentTarget.releasePointerCapture?.(e.pointerId);
     }
-    onDragEnd?.();
   };
 
   // A drag must always end: also when the window loses focus mid-drag or the tab is removed
   // (otherwise the rail would keep taking the mouse along the whole edge)
   useEffect(() => {
     const abandon = () => {
-      if (!dragRef.current) return;
-      dragRef.current = null;
-      onDragEndRef.current?.();
+      const press = pressRef.current;
+      pressRef.current = null;
+      if (press?.dragging) onDragEndRef.current?.();
     };
     window.addEventListener("blur", abandon);
     return () => {
@@ -64,70 +71,95 @@ export function SideNoteTab({
     };
   }, []);
 
+  const label = title.trim() || t.untitledShort;
+  const edgeRadius = isTop
+    ? "rounded-b-[10px]"
+    : side === "left"
+      ? "rounded-r-[10px]"
+      : "rounded-l-[10px]";
+
   return (
-    <div
-      className={`group flex h-full w-full flex-col items-center justify-between py-2 select-none transition-colors duration-150 ${
-        isLeft ? "rounded-r-xl" : "rounded-l-xl"
+    <button
+      type="button"
+      title={`${label}\n${t.sideTabHint}`}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        pressRef.current = { pointerId: e.pointerId, start: along(e), dragging: false };
+      }}
+      onPointerMove={(e) => {
+        const press = pressRef.current;
+        if (!press || press.pointerId !== e.pointerId) return;
+        const delta = along(e) - press.start;
+        if (!press.dragging) {
+          if (Math.abs(delta) < DRAG_THRESHOLD) return;
+          press.dragging = true;
+          onDragStart?.();
+        }
+        onDragMove?.(delta);
+      }}
+      onPointerUp={(e) => {
+        const press = pressRef.current;
+        if (!press || press.pointerId !== e.pointerId) return;
+        pressRef.current = null;
+        release(e);
+        if (press.dragging) onDragEnd?.();
+        else onOpen();
+      }}
+      onPointerCancel={(e) => {
+        const press = pressRef.current;
+        if (!press || press.pointerId !== e.pointerId) return;
+        pressRef.current = null;
+        if (press.dragging) onDragEnd?.();
+      }}
+      onLostPointerCapture={(e) => {
+        const press = pressRef.current;
+        if (!press || press.pointerId !== e.pointerId) return;
+        pressRef.current = null;
+        if (press.dragging) onDragEnd?.();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onMenu?.();
+      }}
+      className={`group flex h-full w-full cursor-pointer select-none items-center gap-1.5 overflow-hidden transition-[filter] duration-150 hover:brightness-[1.06] ${edgeRadius} ${
+        isTop ? "flex-row justify-center px-2.5" : "flex-col justify-start py-2.5"
       }`}
       style={{
-        backgroundColor: `rgba(${theme.surfaceRgb}, ${Math.max(0.84, opacity)})`,
+        backgroundColor: `rgb(${theme.surfaceRgb})`,
         color: theme.text,
-        borderTop: `1px solid ${theme.border}`,
-        borderBottom: `1px solid ${theme.border}`,
-        borderLeft: isLeft
-          ? `3px solid ${theme.accent}`
-          : `1px solid ${theme.border}`,
-        borderRight: isLeft
-          ? `1px solid ${theme.border}`
-          : `3px solid ${theme.accent}`,
+        // The screen edge side stays open: the tab looks like part of the edge
+        borderStyle: "solid",
+        borderColor: theme.border,
+        borderWidth: isTop ? "0 1px 1px 1px" : side === "left" ? "1px 1px 1px 0" : "1px 0 1px 1px",
+        boxShadow: isTop
+          ? `inset 0 2px 0 ${theme.accent}`
+          : side === "left"
+            ? `inset 2px 0 0 ${theme.accent}`
+            : `inset -2px 0 0 ${theme.accent}`,
       }}
     >
-      {/* Drag grip to reposition vertically along screen edge */}
-      <div
-        onPointerDown={(e) => {
-          if (e.button !== 0) return;
-          e.preventDefault();
-          e.currentTarget.setPointerCapture?.(e.pointerId);
-          dragRef.current = { pointerId: e.pointerId, startScreenY: e.screenY };
-          onDragStart?.();
-        }}
-        onPointerMove={(e) => {
-          const drag = dragRef.current;
-          if (!drag || drag.pointerId !== e.pointerId) return;
-          onDragMove?.(e.screenY - drag.startScreenY);
-        }}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        onLostPointerCapture={endDrag}
-        title={t.sideNoteDragTitle}
-        className="flex h-8 w-full cursor-grab items-center justify-center rounded-md opacity-55 transition-all hover:opacity-100 active:cursor-grabbing"
-        style={{ color: theme.muted }}
+      {hasReminder && (
+        <Bell
+          size={11}
+          aria-label={t.dockHasReminder}
+          className="shrink-0"
+          style={{ color: theme.accent }}
+        />
+      )}
+      <span
+        className={`truncate text-[11.5px] font-semibold tracking-wide ${
+          isTop ? "max-w-full" : "writing-vertical max-h-full"
+        }`}
       >
-        <GripHorizontal size={15} className="pointer-events-none" />
-      </div>
-
-      {/* Vertical note title button — click to open the note out beside the edge */}
-      <button
-        type="button"
-        onClick={onOpen}
-        title={t.dockOpenNote}
-        className="flex flex-1 w-full cursor-pointer flex-col items-center justify-center gap-2 overflow-hidden px-1 py-1"
-      >
-        <span className="writing-vertical max-h-[115px] truncate text-[12px] font-semibold tracking-wide">
-          {title.trim() || t.untitledShort}
-        </span>
-      </button>
-
-      {/* Detach: turns the tab back into an ordinary floating note */}
-      <button
-        type="button"
-        onClick={onUndock}
-        title={t.dockDetach}
-        className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md opacity-60 transition-all group-hover:opacity-100"
-        style={{ color: theme.accent }}
-      >
-        <Unplug size={13} />
-      </button>
-    </div>
+        {label}
+      </span>
+    </button>
   );
 }

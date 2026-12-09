@@ -6,12 +6,14 @@ import { getTheme } from "@/lib/themes";
 import type { DockSide, RailSnapshot } from "@/lib/types";
 import { SideNoteTab } from "@/windows/note/SideNoteTab";
 
-/** Edge tab size and the free space kept at both ends of the edge (match the backend). */
-export const RAIL_TAB_HEIGHT = 196;
+/** Length of a tab along its edge and the free space kept at the screen corners
+ *  (match DOCK_HEIGHT / DOCK_EDGE_MARGIN in the backend). */
+export const RAIL_TAB_LENGTH = 132;
 export const RAIL_EDGE_MARGIN = 48;
 
 function sideFromUrl(): DockSide {
-  return new URLSearchParams(window.location.search).get("side") === "left" ? "left" : "right";
+  const side = new URLSearchParams(window.location.search).get("side");
+  return side === "left" || side === "top" ? side : "right";
 }
 
 /**
@@ -19,9 +21,9 @@ function sideFromUrl(): DockSide {
  * Tucked notes have no windows of their own: clicking a tab opens the note beside the edge.
  */
 export function RailApp() {
-  const { locale } = useAppLocale();
+  const { locale, t } = useAppLocale();
   const [snapshot, setSnapshot] = useState<RailSnapshot | null>(null);
-  const [drag, setDrag] = useState<{ id: string; startY: number; y: number } | null>(null);
+  const [drag, setDrag] = useState<{ id: string; start: number; offset: number } | null>(null);
   const dragRef = useRef(drag);
   dragRef.current = drag;
 
@@ -43,9 +45,24 @@ export function RailApp() {
         if (active && initial) setSnapshot((current) => current ?? initial);
       })
       .catch(() => {});
+    // The rail window starts hidden: show it only once this transparent page has painted,
+    // so a fresh (white) WebView never flashes down the screen edge
+    // (a hidden window may get no animation frames: a short timer stands in)
+    let revealed = false;
+    const reveal = () => {
+      if (revealed) return;
+      revealed = true;
+      void stashApi.revealCurrentWindow();
+    };
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(reveal);
+    });
+    const revealTimer = window.setTimeout(reveal, 60);
     return () => {
       active = false;
       unlisten?.();
+      cancelAnimationFrame(frame);
+      window.clearTimeout(revealTimer);
     };
   }, []);
 
@@ -58,57 +75,75 @@ export function RailApp() {
   }, [drag, snapshot]);
 
   const side = snapshot?.side ?? sideFromUrl();
-  const clampY = (y: number) => {
-    const max = Math.max(RAIL_EDGE_MARGIN, window.innerHeight - RAIL_TAB_HEIGHT - RAIL_EDGE_MARGIN);
-    return Math.min(max, Math.max(RAIL_EDGE_MARGIN, y));
+  const isTop = side === "top";
+  const clampOffset = (offset: number) => {
+    const edgeLength = isTop ? window.innerWidth : window.innerHeight;
+    const max = Math.max(RAIL_EDGE_MARGIN, edgeLength - RAIL_TAB_LENGTH - RAIL_EDGE_MARGIN);
+    return Math.min(max, Math.max(RAIL_EDGE_MARGIN, offset));
   };
 
   const finishDrag = () => {
     const current = dragRef.current;
     if (!current) return;
     setDrag(null);
-    if (current.y !== current.startY) {
+    if (current.offset !== current.start) {
       // Keep the tab where it was dropped until the backend's update comes back
       setSnapshot((prev) =>
         prev
           ? {
               ...prev,
-              tabs: prev.tabs.map((tab) => (tab.id === current.id ? { ...tab, y: current.y } : tab)),
+              tabs: prev.tabs.map((tab) =>
+                tab.id === current.id ? { ...tab, offset: current.offset } : tab
+              ),
             }
           : prev
       );
-      void stashApi.moveRailTab(current.id, current.y).catch(() => {});
+      void stashApi.moveRailTab(current.id, current.offset).catch(() => {});
     }
     void stashApi.setRailInteracting(false).catch(() => {});
   };
 
+  const openNote = (id: string) => void stashApi.setDockOpen(id, true).catch(() => {});
+  const detachNote = (id: string) => void stashApi.setDocked(id, null).catch(() => {});
+
   return (
     <div className="relative h-screen w-screen select-none overflow-hidden">
       {snapshot?.tabs.map((tab) => {
-        const y = drag?.id === tab.id ? drag.y : tab.y;
+        const offset = drag?.id === tab.id ? drag.offset : tab.offset;
         return (
           <div
             key={tab.id}
             data-testid={`rail-tab-${tab.id}`}
-            className="absolute left-0 w-full"
-            style={{ top: y, height: RAIL_TAB_HEIGHT }}
+            className="absolute"
+            style={
+              isTop
+                ? { left: offset, top: 0, width: RAIL_TAB_LENGTH, height: "100%" }
+                : { top: offset, left: 0, height: RAIL_TAB_LENGTH, width: "100%" }
+            }
           >
             <SideNoteTab
               theme={getTheme(tab.color)}
               locale={locale}
               title={tab.title}
-              opacity={tab.opacity}
               side={side}
-              onOpen={() => void stashApi.setDockOpen(tab.id, true).catch(() => {})}
-              onUndock={() => void stashApi.setDocked(tab.id, null).catch(() => {})}
+              hasReminder={tab.has_reminder}
+              onOpen={() => openNote(tab.id)}
+              onMenu={() =>
+                void stashApi
+                  .showContextMenu([
+                    { text: t.dockOpenNote, action: () => openNote(tab.id) },
+                    { text: t.dockDetach, action: () => detachNote(tab.id) },
+                  ])
+                  .catch(() => {})
+              }
               onDragStart={() => {
-                setDrag({ id: tab.id, startY: tab.y, y: tab.y });
+                setDrag({ id: tab.id, start: tab.offset, offset: tab.offset });
                 void stashApi.setRailInteracting(true).catch(() => {});
               }}
-              onDragMove={(deltaY) =>
+              onDragMove={(delta) =>
                 setDrag((current) =>
                   current && current.id === tab.id
-                    ? { ...current, y: clampY(current.startY + deltaY) }
+                    ? { ...current, offset: clampOffset(current.start + delta) }
                     : current
                 )
               }

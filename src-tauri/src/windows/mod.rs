@@ -16,8 +16,9 @@ pub const MIN_NOTE_HEIGHT: f64 = 190.0;
 /// Collapsed notes shrink to a compact title pill; their expanded width is kept in the DB.
 pub const COLLAPSED_HEIGHT: f64 = 36.0;
 pub const COLLAPSED_WIDTH: f64 = 230.0;
-pub const DOCK_WIDTH: f64 = 42.0;
-pub const DOCK_HEIGHT: f64 = 196.0;
+/// Edge tabs: a slim strip in the note's color, as wide as the open note's edge spine.
+pub const DOCK_WIDTH: f64 = 30.0;
+pub const DOCK_HEIGHT: f64 = 132.0;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DroppedFileItem {
@@ -103,10 +104,35 @@ pub fn park_note_window_soon(app: &AppHandle, note_id: &str) {
     });
 }
 
+/// A tucked tab's size on this edge, logical px: upright on the sides, lying flat on top.
+pub fn tab_size(side: DockSide) -> (f64, f64) {
+    match side {
+        DockSide::Top => (DOCK_HEIGHT, DOCK_WIDTH),
+        DockSide::Left | DockSide::Right => (DOCK_WIDTH, DOCK_HEIGHT),
+    }
+}
+
+/// Places a tab on an edge of the monitor `(mx, my, mw, mh)`: `along` is the wanted
+/// position along the edge (y on the sides, x on top), kept clear of the screen corners.
+/// Returns the tab's top-left corner, logical px.
+pub fn tab_position(side: DockSide, monitor: (f64, f64, f64, f64), along: f64) -> (f64, f64) {
+    let (mx, my, mw, mh) = monitor;
+    let margin = rail::DOCK_EDGE_MARGIN;
+    let clamp_along = |start: f64, extent: f64| {
+        along.clamp(start + margin, (start + extent - DOCK_HEIGHT - margin).max(start + margin))
+    };
+    match side {
+        DockSide::Left => (mx, clamp_along(my, mh)),
+        DockSide::Right => ((mx + mw - DOCK_WIDTH).max(mx), clamp_along(my, mh)),
+        DockSide::Top => (clamp_along(mx, mw), my),
+    }
+}
+
 /// The monitor a docked note's edge tab sits on, in logical px.
 fn dock_monitor_rect(app: &AppHandle, note: &NoteRecord) -> (f64, f64, f64, f64) {
-    let cx = note.window.x + DOCK_WIDTH * 0.5;
-    let cy = note.window.y + DOCK_HEIGHT * 0.5;
+    let (tab_w, tab_h) = tab_size(note.window.dock_side.unwrap_or(DockSide::Right));
+    let cx = note.window.x + tab_w * 0.5;
+    let cy = note.window.y + tab_h * 0.5;
     if let Ok(monitors) = app.available_monitors() {
         if let Some(m) = monitors.iter().find(|m| {
             let (mx, my, mw, mh) = monitor_logical_rect(m);
@@ -123,6 +149,29 @@ fn dock_monitor_rect(app: &AppHandle, note: &NoteRecord) -> (f64, f64, f64, f64)
         .unwrap_or((0.0, 0.0, 1920.0, 1080.0))
 }
 
+/// One note opens out of each edge at a time: opening a docked note tucks any other note
+/// that is open on the same edge of the same screen, so its spine is never covered by tabs.
+fn tuck_others_on_edge(app: &AppHandle, note: &NoteRecord) {
+    let Some(side) = note.window.dock_side else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let screen = dock_monitor_rect(app, note);
+    for other_id in state.dock_open_ids() {
+        if other_id == note.id {
+            continue;
+        }
+        let Ok(Some(other)) = state.db.get_note(&other_id) else {
+            continue;
+        };
+        if other.window.dock_side != Some(side) || dock_monitor_rect(app, &other) != screen {
+            continue;
+        }
+        state.set_dock_open(&other_id, false);
+        park_note_window_soon(app, &other_id);
+    }
+}
+
 /// Where a docked note opens out beside its edge: its pre-dock size, level with its tab.
 fn edge_open_bounds(app: &AppHandle, note: &NoteRecord, side: DockSide) -> (f64, f64, f64, f64) {
     let (mx, my, mw, mh) = dock_monitor_rect(app, note);
@@ -137,12 +186,16 @@ fn edge_open_bounds(app: &AppHandle, note: &NoteRecord, side: DockSide) -> (f64,
         .unwrap_or(note.window.height)
         .max(MIN_NOTE_HEIGHT)
         .min(mh);
-    let x = match side {
-        DockSide::Left => mx,
-        DockSide::Right => (mx + mw - width).max(mx),
+    // Open flush with the edge and level with the tab, nudged only as far as needed to stay
+    // on screen
+    let (x, y) = match side {
+        DockSide::Left => (mx, note.window.y.clamp(my, (my + mh - height).max(my))),
+        DockSide::Right => (
+            (mx + mw - width).max(mx),
+            note.window.y.clamp(my, (my + mh - height).max(my)),
+        ),
+        DockSide::Top => (note.window.x.clamp(mx, (mx + mw - width).max(mx)), my),
     };
-    // Open level with the tab, nudged up only as far as needed to stay on screen
-    let y = note.window.y.clamp(my, (my + mh - height).max(my));
     (x, y, width, height)
 }
 
@@ -239,6 +292,11 @@ pub fn update_hub_title(app: &AppHandle, locale: &str) {
 /// if invoked while a note window was still bootstrapping.
 pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) {
     let label = window.label();
+    if label.starts_with(rail::RAIL_LABEL_PREFIX) {
+        // Rails never take the focus away from what the user is doing
+        let _ = window.show();
+        return;
+    }
     if label.starts_with("note-") {
         if let Some(state) = app.try_state::<AppState>() {
             let current_gen = state.hide_generation.load(Ordering::SeqCst);
@@ -311,6 +369,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             // A window still waiting to be freed (just docked or tucked) may sit at its old
             // free-note place: put it beside its edge before showing it. Marked open first
             // so these moves are not saved over the tab position.
+            tuck_others_on_edge(app, note);
             state.set_dock_open(&note.id, true);
             let (x, y, w, h) = edge_open_bounds(app, note, side);
             let _ = existing.set_resizable(false);
@@ -326,6 +385,10 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
+        if note.window.dock_side.is_some() {
+            // Back on top of the always-on-top band, above its edge's rail
+            let _ = existing.set_always_on_top(true);
+        }
         return Ok(());
     }
     if let Some(rails) = app.try_state::<rail::RailState>() {
@@ -364,6 +427,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         None => clamp_bounds_to_monitor(app, note.window.x, note.window.y, width, height),
     };
     if is_docked {
+        tuck_others_on_edge(app, note);
         // Before the window exists, so its first Move/Resize events are not persisted
         state.set_dock_open(&note.id, true);
     }
@@ -829,16 +893,16 @@ pub fn set_note_docked(
                 });
             }
 
+            // Keep the note's place along the new edge: its y on a side, its x on top
+            let along = match dock_side {
+                DockSide::Top => record.window.x,
+                DockSide::Left | DockSide::Right => record.window.y,
+            };
+            let (tab_x, tab_y) = tab_position(dock_side, (mx, my, mw, mh), along);
             record.window.dock_side = Some(dock_side);
             record.window.is_collapsed = false;
-            record.window.x = match dock_side {
-                DockSide::Left => mx,
-                DockSide::Right => (mx + mw - DOCK_WIDTH).max(mx),
-            };
-            record.window.y = record.window.y.clamp(
-                my + rail::DOCK_EDGE_MARGIN,
-                (my + mh - DOCK_HEIGHT - rail::DOCK_EDGE_MARGIN).max(my + rail::DOCK_EDGE_MARGIN),
-            );
+            record.window.x = tab_x;
+            record.window.y = tab_y;
             state.db.update_window_state(note_id, &record.window)?;
 
             // The note becomes a tab on the shared edge rail: its own window is freed
@@ -863,8 +927,11 @@ pub fn set_note_docked(
             state.db.set_window_open(note_id, true)?;
 
             match win {
-                // Opened beside its edge: the same window becomes a free note
+                // Opened beside its edge: the same window becomes a free note. It is hidden
+                // while it changes shape and shown again once the note has repainted, so the
+                // half-drawn frame (white for a moment) never reaches the screen.
                 Some(win) => {
+                    let _ = win.hide();
                     let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
                         MIN_NOTE_WIDTH,
                         MIN_NOTE_HEIGHT,
@@ -873,8 +940,7 @@ pub fn set_note_docked(
                     let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
-                    let _ = win.show();
-                    let _ = win.set_focus();
+                    schedule_reveal_fallback(app, label.clone(), true);
                 }
                 // Detached straight from its tab: it gets a window again
                 None => open_note_window(app, &record)?,
@@ -1113,10 +1179,16 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
     for ((mx_i, my_i, mw_i, mh_i), group) in groups {
         let (mx, my, mw, mh) = (mx_i as f64, my_i as f64, mw_i as f64, mh_i as f64);
         let total_in_group = group.len();
-        let min_y = my + 48.0;
-        let max_y = (my + mh - DOCK_HEIGHT - 48.0).max(min_y);
+        // Tabs are spread along the edge: down a side, or across the top
+        let (edge_start, edge_extent) = match side {
+            Some(DockSide::Top) => (mx, mw),
+            _ => (my, mh),
+        };
+        let min_along = edge_start + rail::DOCK_EDGE_MARGIN;
+        let max_along = (edge_start + edge_extent - DOCK_HEIGHT - rail::DOCK_EDGE_MARGIN).max(min_along);
         let step = if total_in_group > 1 {
-            let natural = ((max_y - min_y) / (total_in_group - 1) as f64).min(DOCK_HEIGHT + 10.0);
+            let natural =
+                ((max_along - min_along) / (total_in_group - 1) as f64).min(DOCK_HEIGHT + 10.0);
             natural.max(36.0)
         } else {
             DOCK_HEIGHT + 10.0
@@ -1146,11 +1218,8 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
                         });
                     }
 
-                    let dock_x = match dock_side {
-                        DockSide::Left => mx,
-                        DockSide::Right => (mx + mw - DOCK_WIDTH).max(mx),
-                    };
-                    let dock_y = (min_y + (idx as f64) * step).clamp(min_y, max_y);
+                    let along = (min_along + (idx as f64) * step).clamp(min_along, max_along);
+                    let (dock_x, dock_y) = tab_position(dock_side, (mx, my, mw, mh), along);
 
                     record.window.dock_side = Some(dock_side);
                     record.window.is_collapsed = false;
@@ -1187,6 +1256,8 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
                 // Tabs live on the shared edge rail: the note's own window is freed
                 (Some(_), _) => park_note_window_soon(app, &record.id),
                 (None, Some(win)) => {
+                    // Hidden while it changes shape; the note shows it again once repainted
+                    let _ = win.hide();
                     let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
                         MIN_NOTE_WIDTH,
                         MIN_NOTE_HEIGHT,
@@ -1197,7 +1268,7 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
                     )));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
-                    let _ = win.show();
+                    schedule_reveal_fallback(app, label.clone(), true);
                 }
                 // A tucked tab turns back into a free note with a window of its own
                 (None, None) => {

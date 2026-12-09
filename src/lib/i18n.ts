@@ -113,7 +113,10 @@ export interface Messages {
   dockOpenNote: string;
   dockDetach: string;
   dockTuck: string;
-  dockDropHint: (side: "left" | "right") => string;
+  dockDropHint: (side: "left" | "right" | "top") => string;
+  sideTabHint: string;
+  dockHasReminder: string;
+  toastBulkDockTop: (count: number) => string;
 
   // Tabs & Tags
   addPageTooltip: string;
@@ -294,7 +297,14 @@ const MESSAGES: Record<AppLocale, Messages> = {
     dockDetach: "Kenardan ayır",
     dockTuck: "Kenara geri kapat (Esc)",
     dockDropHint: (side) =>
-      side === "left" ? "Bırak: sol kenara sabitle" : "Bırak: sağ kenara sabitle",
+      side === "left"
+        ? "Bırak: sol kenara sabitle"
+        : side === "top"
+          ? "Bırak: üst kenara sabitle"
+          : "Bırak: sağ kenara sabitle",
+    sideTabHint: "Tıkla: aç · Sürükle: kenar boyunca taşı · Sağ tık: menü",
+    dockHasReminder: "Hatırlatıcı kurulu",
+    toastBulkDockTop: (count) => `${count} açık not üst kenara sabitlendi`,
 
     addPageTooltip: "Yeni Sekme Ekle (En fazla 3)",
     tabRenameHint: "Yeniden adlandırmak için çift tıkla",
@@ -472,7 +482,14 @@ const MESSAGES: Record<AppLocale, Messages> = {
     dockDetach: "Detach from edge",
     dockTuck: "Tuck back into edge (Esc)",
     dockDropHint: (side) =>
-      side === "left" ? "Release to dock left" : "Release to dock right",
+      side === "left"
+        ? "Release to dock left"
+        : side === "top"
+          ? "Release to dock to the top"
+          : "Release to dock right",
+    sideTabHint: "Click: open · Drag: move along the edge · Right-click: menu",
+    dockHasReminder: "Reminder set",
+    toastBulkDockTop: (count) => `Docked ${count} open notes to the top edge`,
 
     addPageTooltip: "Add new page",
     tabRenameHint: "Double-click to rename",
