@@ -3,7 +3,8 @@
 //! Safety rules, all enforced here rather than left to the client:
 //! - Deleting is two steps: `trash_note` (restorable) first, `delete_permanently` only for
 //!   notes already in the trash.
-//! - An automatic backup is taken right before `delete_permanently`, `restore_backup` and
+//! - An automatic backup is taken right before `delete_permanently` (the note alone, in a
+//!   `stash-deleted-*` file that is never pruned), `restore_backup` and
 //!   `bulk_update_notes`; if it fails, nothing is changed.
 //! - A note with unsaved typing in its open window is never changed underneath the user:
 //!   the call is refused with a message to try again.
@@ -263,7 +264,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "delete_permanently",
-            "Delete a note that is already in the trash, for good. Notes not in the trash are refused: use trash_note first. A backup is taken automatically right before, so restore_backup can still bring it back.",
+            "Delete a note that is already in the trash, for good. Notes not in the trash are refused: use trash_note first. The note is first saved to a backup of its own that is never pruned, so restore_backup can always bring it back.",
             json!({ "note_id": note_id_prop() }),
             &["note_id"],
             destructive("Delete a note permanently", true),
@@ -289,7 +290,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "list_backups",
-            "List the backups in Stash's backups folder (daily, made on request, and safety backups taken before destructive changes), newest first.",
+            "List the backups in Stash's backups folder (daily, made on request, safety backups taken before bulk changes and restores, and notes deleted for good), newest first.",
             json!({}),
             &[],
             read_only("List backups"),
@@ -826,15 +827,17 @@ fn append_to_note(ctx: &Context, args: &Value) -> ToolResult {
     let (added, _) = convert(content, &assets_of(&note))?;
     ensure_not_busy(ctx, &[note.id.clone()])?;
 
-    let combined = if has_no_content(&tab.content) {
-        added
-    } else {
-        format!("{}{}", tab.content, added)
-    };
-    let plain = plain_text_from_html(&combined);
-    ctx.state
-        .db
-        .update_tab_content(id, &tab.id, None, &combined, &plain, &utc_now_iso())?;
+    // Appended to the tab as stored at the moment of writing, not to the copy read above
+    // (another client, or the user's window, may have saved since)
+    ctx.state.db.update_tab_with(id, &tab.id, &utc_now_iso(), |current| {
+        let combined = if has_no_content(current) {
+            added
+        } else {
+            format!("{current}{added}")
+        };
+        let plain = plain_text_from_html(&combined);
+        (combined, plain)
+    })?;
     ctx.link.notes_changed(&[id.to_string()]);
     let mut out = record_json(&load_note(ctx, id)?);
     out["tab_id"] = json!(tab.id);
@@ -959,14 +962,19 @@ fn delete_permanently(ctx: &Context, args: &Value) -> ToolResult {
             note.title
         ));
     }
-    let backup = safety_backup(ctx, "before-delete")?;
+    let short_id: String = note.id.chars().take(8).collect();
+    let backup = backups::write_deleted_notes(&ctx.state.backups_dir, &[note.clone()], &short_id)
+        .map(|snapshot| snapshot.name)
+        .map_err(|err| {
+            format!("Nothing was deleted: saving the note to a backup first failed ({err}).")
+        })?;
     ctx.state.db.delete_note_permanently(id)?;
     ctx.link.notes_changed(&[id.to_string()]);
     Ok(json!({
         "deleted": id,
         "title": note.title,
         "backup": backup,
-        "note": "A backup taken right before the delete still has it: restore_backup with this name brings it back.",
+        "note": "The note was saved to this backup first, which is never pruned: restore_backup with this name brings it back.",
     }))
 }
 
@@ -1042,6 +1050,8 @@ fn bulk_update_notes(ctx: &Context, args: &Value) -> ToolResult {
             "restore" if in_trash => note_ops::restore_from_trash(db, &note.id).map(|_| true),
             "restore" if note.is_archived => note_ops::set_archived(db, &note.id, false).map(|_| true),
             "restore" => Ok(false),
+            // Notes in the trash are restored before they are edited (as update_note says)
+            "add_tags" | "remove_tags" | "set_color" if in_trash => Err("in the trash".to_string()),
             "add_tags" => {
                 let mut all = note.tags.clone();
                 all.extend(tags.iter().cloned());
@@ -1479,7 +1489,7 @@ mod tests {
         let refused = err(&f, "delete_permanently", json!({ "note_id": id }));
         assert!(refused.contains("not in the trash"));
         assert!(f.ctx.state.db.get_note(&id).unwrap().is_some());
-        assert!(backup_names(&f, "safety").is_empty());
+        assert!(backup_names(&f, "deleted").is_empty());
 
         let trashed = ok(&f, "trash_note", json!({ "note_id": id }));
         assert_eq!(trashed["section"], json!("trash"));
@@ -1490,7 +1500,8 @@ mod tests {
         let deleted = ok(&f, "delete_permanently", json!({ "note_id": id }));
         assert!(f.ctx.state.db.get_note(&id).unwrap().is_none());
         let backup = deleted["backup"].as_str().unwrap().to_string();
-        assert_eq!(backup_names(&f, "safety"), vec![backup.clone()]);
+        assert_eq!(backup_names(&f, "deleted"), vec![backup.clone()]);
+        assert!(backup_names(&f, "safety").is_empty());
         assert!(f.app.changed.borrow().contains(&id));
 
         // The backup brings it back, still in the trash
@@ -1500,7 +1511,7 @@ mod tests {
         assert!(note.deleted_at.is_some());
         assert_eq!(note.tabs[0].plain_text, "text");
         // And restoring took a safety backup of its own first
-        assert_eq!(backup_names(&f, "safety").len(), 2);
+        assert_eq!(backup_names(&f, "safety").len(), 1);
     }
 
     #[test]
@@ -1603,6 +1614,45 @@ mod tests {
         assert!(err(&f, "bulk_update_notes", json!({ "note_ids": [a], "action": "add_tags" })).contains("needs"));
         assert!(err(&f, "bulk_update_notes", json!({ "note_ids": [a], "action": "explode" })).contains("Unknown action"));
         assert!(f.ctx.state.db.get_note(&a).unwrap().unwrap().deleted_at.is_none());
+    }
+
+    #[test]
+    fn bulk_edits_skip_notes_in_the_trash() {
+        let f = fixture();
+        let a = new_note(&f, "A", "");
+        let b = new_note(&f, "B", "");
+        ok(&f, "trash_note", json!({ "note_id": b }));
+        for (action, extra) in [
+            ("add_tags", json!({ "tags": ["x"] })),
+            ("set_color", json!({ "color": "rose" })),
+        ] {
+            let mut args = json!({ "note_ids": [a, b], "action": action });
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let out = ok(&f, "bulk_update_notes", args);
+            assert_eq!(out["changed"], json!([a]), "{action}");
+            assert_eq!(out["skipped"][0]["reason"], json!("in the trash"), "{action}");
+        }
+        let trashed = f.ctx.state.db.get_note(&b).unwrap().unwrap();
+        assert!(trashed.tags.is_empty());
+        assert_ne!(trashed.color, "rose");
+    }
+
+    #[test]
+    fn appending_adds_to_the_text_stored_at_that_moment() {
+        let f = fixture();
+        let id = new_note(&f, "Log", "first");
+        let tab = f.ctx.state.db.get_note(&id).unwrap().unwrap().active_tab_id;
+        // Another client appends between this call's read and its write: simulated by
+        // writing before the call and checking that the call builds on the stored text
+        f.ctx
+            .state
+            .db
+            .update_tab_content(&id, &tab, None, "<p>first</p><p>second</p>", "first\nsecond", &utc_now_iso())
+            .unwrap();
+        ok(&f, "append_to_note", json!({ "note_id": id, "content": "third" }));
+        let after = f.ctx.state.db.get_note(&id).unwrap().unwrap();
+        assert_eq!(after.tabs[0].content, "<p>first</p><p>second</p><p>third</p>");
+        assert_eq!(after.tabs[0].plain_text, "first\nsecond\nthird");
     }
 
     #[test]

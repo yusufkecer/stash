@@ -149,7 +149,8 @@ Tools: `search_notes`, `get_note`, `list_tags`, `create_note`, `update_note`, `a
 What keeps your notes safe:
 - Deleting goes through the trash: `delete_permanently` only removes notes already in the trash.
   It, `restore_backup` and `bulk_update_notes` are marked destructive, so clients ask you first.
-- Right before a permanent delete, a bulk change or a restore, a backup is taken (`stash-safety-*.json`, the last 20 are kept).
+- Right before a bulk change or a restore, a backup is taken (`stash-safety-*.json`, the last 20 are kept).
+  A note deleted for good is first saved on its own (`stash-deleted-*.json`), and those are never pruned.
   Backups you ask for (`stash-manual-*.json`) are never pruned. Restoring never overwrites a note edited since the backup.
 - A note you are typing in is not changed under you: the assistant is told to try again in a moment.
 - Hidden notes are found by title and tags only, and their text is not shared unless you ask for it.
@@ -299,7 +300,8 @@ Araçlar: `search_notes`, `get_note`, `list_tags`, `create_note`, `update_note`,
 Notlarını koruyan kurallar:
 - Silme çöpten geçer: `delete_permanently` yalnızca zaten çöpte olan notları siler.
   O, `restore_backup` ve `bulk_update_notes` yıkıcı olarak işaretlidir; istemciler önce sana sorar.
-- Kalıcı silme, toplu değişiklik ya da geri yüklemeden hemen önce yedek alınır (`stash-safety-*.json`, son 20'si tutulur).
+- Toplu değişiklik ya da geri yüklemeden hemen önce yedek alınır (`stash-safety-*.json`, son 20'si tutulur).
+  Kalıcı olarak silinen not önce tek başına kaydedilir (`stash-deleted-*.json`); bunlar hiç silinmez.
   İstediğin yedekler (`stash-manual-*.json`) hiç silinmez. Geri yükleme, yedekten sonra düzenlenmiş bir notun üstüne yazmaz.
 - Yazmakta olduğun not altından değiştirilmez: asistana biraz sonra yeniden denemesi söylenir.
 - Gizli notlar yalnızca başlık ve etiketle bulunur; sen istemedikçe metinleri paylaşılmaz.

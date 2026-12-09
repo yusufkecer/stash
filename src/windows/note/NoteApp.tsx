@@ -55,7 +55,6 @@ interface PendingSave {
   plainText: string;
 }
 
-/** Motion timings (ms); they match the animations in globals.css. */
 /** How often, at most, typing is reported to the backend (it counts as typing for 3 s). */
 const TYPING_REPORT_INTERVAL_MS = 1000;
 /** A save this soon after a key, click, paste or drop in the window comes from the user
@@ -66,6 +65,7 @@ const USER_INPUT_EVENTS = ["keydown", "pointerdown", "paste", "cut", "drop", "co
  *  applies it, so an AI edit checked a moment later already sees the note as busy. */
 const EDITING_INPUT_EVENTS: ReadonlySet<string> = new Set(["keydown", "paste", "cut", "drop", "compositionend"]);
 
+/** Motion timings (ms); they match the animations in globals.css. */
 const FOLD_MS = 190;
 const UNFOLD_MS = 300;
 const LIFT_MS = 150;

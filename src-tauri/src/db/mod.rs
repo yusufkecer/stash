@@ -17,8 +17,12 @@ pub struct NoteStateChange<'a> {
     /// `Some(None)` takes the note out of the trash, `Some(Some(at))` moves it there.
     pub deleted_at: Option<Option<&'a str>>,
     pub color: Option<&'a str>,
+    /// `Some(None)` clears the title color.
+    pub title_color: Option<Option<&'a str>>,
     /// Marks the note's window closed (archived and trashed notes have none).
     pub close_window: bool,
+    /// Marks the note's window open (bringing a note back opens it).
+    pub open_window: bool,
 }
 
 pub struct Database {
@@ -278,6 +282,7 @@ impl Database {
                     is_archived = COALESCE(?1, is_archived),
                     deleted_at = CASE WHEN ?2 THEN ?3 ELSE deleted_at END,
                     color = COALESCE(?4, color),
+                    title_color = CASE WHEN ?7 THEN ?8 ELSE title_color END,
                     updated_at = ?5
                  WHERE id = ?6",
                 params![
@@ -287,20 +292,151 @@ impl Database {
                     change.color,
                     updated_at,
                     note_id,
+                    change.title_color.is_some() as i32,
+                    change.title_color.flatten(),
                 ],
             )
             .map_err(|e| e.to_string())?;
         if rows == 0 {
             return Err("Note not found".to_string());
         }
-        if change.close_window {
+        if change.close_window || change.open_window {
             tx.execute(
-                "UPDATE note_windows SET is_open = 0 WHERE note_id = ?1",
-                params![note_id],
+                "UPDATE note_windows SET is_open = ?2 WHERE note_id = ?1",
+                params![note_id, change.open_window as i32],
             )
             .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Rewrites one tab from its current content in a single write transaction, so text
+    /// saved meanwhile (by a note window, or by another `stash.exe mcp`) is never lost:
+    /// `change` gets the stored HTML and returns the new HTML and plain text.
+    pub fn update_tab_with<F>(
+        &self,
+        note_id: &str,
+        tab_id: &str,
+        updated_at: &str,
+        change: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(&str) -> (String, String),
+    {
+        let mut conn = self.lock();
+        // IMMEDIATE takes the write lock before reading: no other process writes in between
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let current: Option<String> = tx
+            .query_row(
+                "SELECT content FROM note_tabs WHERE id = ?1 AND note_id = ?2",
+                params![tab_id, note_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(current) = current else {
+            return Err("Tab not found".to_string());
+        };
+        let (content, plain_text) = change(&current);
+        tx.execute(
+            "UPDATE note_tabs SET content = ?1, plain_text = ?2, updated_at = ?3
+             WHERE id = ?4 AND note_id = ?5",
+            params![content, plain_text, updated_at, tab_id, note_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE notes SET updated_at = ?1 WHERE id = ?2",
+            params![updated_at, note_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Switches the tab a note shows. `Ok(false)` when the note has no such tab.
+    pub fn set_active_tab(&self, note_id: &str, tab_id: &str) -> Result<bool, String> {
+        let conn = self.lock();
+        let rows = conn
+            .execute(
+                "UPDATE notes SET active_tab_id = ?2
+                 WHERE id = ?1 AND EXISTS(SELECT 1 FROM note_tabs WHERE id = ?2 AND note_id = ?1)",
+                params![note_id, tab_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(rows > 0)
+    }
+
+    /// Renames one tab, leaving its content and the other tabs alone.
+    pub fn rename_tab(
+        &self,
+        note_id: &str,
+        tab_id: &str,
+        title: &str,
+        updated_at: &str,
+    ) -> Result<(), String> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let rows = tx
+            .execute(
+                "UPDATE note_tabs SET title = ?1, updated_at = ?2 WHERE id = ?3 AND note_id = ?4",
+                params![title, updated_at, tab_id, note_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if rows == 0 {
+            return Err("Tab not found".to_string());
+        }
+        tx.execute(
+            "UPDATE notes SET updated_at = ?1 WHERE id = ?2",
+            params![updated_at, note_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Deletes one tab, closes the gap in the positions and, if it was shown, shows the first
+    /// tab. The other tabs are not rewritten. `Ok(false)` when it is the note's last tab.
+    pub fn delete_tab(&self, note_id: &str, tab_id: &str, updated_at: &str) -> Result<bool, String> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare("SELECT id FROM note_tabs WHERE note_id = ?1 ORDER BY position, rowid")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![note_id], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+        };
+        if !ids.iter().any(|id| id == tab_id) {
+            return Err("Tab not found".to_string());
+        }
+        if ids.len() <= 1 {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM note_tabs WHERE id = ?1 AND note_id = ?2",
+            params![tab_id, note_id],
+        )
+        .map_err(|e| e.to_string())?;
+        let remaining: Vec<&String> = ids.iter().filter(|id| *id != tab_id).collect();
+        for (pos, id) in remaining.iter().enumerate() {
+            tx.execute(
+                "UPDATE note_tabs SET position = ?1 WHERE id = ?2 AND position <> ?1",
+                params![pos as i32, id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.execute(
+            "UPDATE notes SET
+                active_tab_id = CASE WHEN active_tab_id = ?2 THEN ?3 ELSE active_tab_id END,
+                updated_at = ?4
+             WHERE id = ?1",
+            params![note_id, tab_id, remaining[0], updated_at],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
     }
 
     /// Adds an empty tab after a note's last one without rewriting the other tabs. Returns
@@ -1800,6 +1936,60 @@ mod tests {
         assert_eq!(tabs[1].id, "dock4");
         assert_eq!(tabs[1].side, DockSide::Top);
         assert!(!tabs[1].has_reminder);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tab_changes_and_colors_leave_other_text_alone() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+        let now = "2026-12-10T10:00:00.000Z";
+        let mut note = sample_note("n", "Not", now);
+        note.tabs.push(NoteTab {
+            id: "n-t3".to_string(),
+            note_id: "n".to_string(),
+            title: "Sayfa 3".to_string(),
+            content: "<p>Üç</p>".to_string(),
+            plain_text: "Üç".to_string(),
+            position: 2,
+            updated_at: now.to_string(),
+        });
+        db.upsert_note(&note).unwrap();
+        // Another process saves new text after the app read the note
+        db.update_tab_content("n", "n-t1", None, "<p>AI</p>", "AI", now).unwrap();
+
+        assert!(db.set_active_tab("n", "n-t2").unwrap());
+        assert!(!db.set_active_tab("n", "missing").unwrap());
+        db.rename_tab("n", "n-t2", "Detaylar", now).unwrap();
+        assert!(db.rename_tab("n", "missing", "x", now).is_err());
+        let change = NoteStateChange {
+            color: Some("rose"),
+            title_color: Some(None),
+            ..Default::default()
+        };
+        db.update_note_state("n", &change, now).unwrap();
+
+        let after = db.get_note("n").unwrap().unwrap();
+        assert_eq!(after.tabs[0].content, "<p>AI</p>");
+        assert_eq!(after.active_tab_id, "n-t2");
+        assert_eq!(after.tabs[1].title, "Detaylar");
+        assert_eq!(after.color, "rose");
+        assert_eq!(after.title_color, None);
+
+        // Deleting the shown tab shows the first one and closes the gap
+        assert!(db.delete_tab("n", "n-t2", now).unwrap());
+        let after = db.get_note("n").unwrap().unwrap();
+        assert_eq!(after.active_tab_id, "n-t1");
+        assert_eq!(
+            after.tabs.iter().map(|t| (t.id.as_str(), t.position)).collect::<Vec<_>>(),
+            vec![("n-t1", 0), ("n-t3", 1)]
+        );
+        assert_eq!(after.tabs[0].content, "<p>AI</p>");
+        assert!(db.delete_tab("n", "n-t3", now).unwrap());
+        // The last tab stays
+        assert!(!db.delete_tab("n", "n-t1", now).unwrap());
+        assert!(db.delete_tab("n", "missing", now).is_err());
 
         let _ = std::fs::remove_file(&path);
     }

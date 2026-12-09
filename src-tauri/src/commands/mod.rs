@@ -12,6 +12,7 @@ use crate::models::{
     normalize_iso, utc_now_iso, CreateNoteInput, DockSide, NoteRecord, NoteSummary,
     SaveImageInput, UpdateStyleInput, UpdateTabContentInput,
 };
+use crate::db::NoteStateChange;
 use crate::note_ops;
 use crate::state::{AppState, APP_LOCALE_SETTING_KEY, HUB_THEME_SETTING_KEY};
 use crate::tray;
@@ -143,6 +144,14 @@ fn validate_local_path(path: &str, allow_executable: bool) -> Result<String, Str
     Ok(trimmed.to_string())
 }
 
+/// A note as stored now (after a change, so the reply shows what is in the database).
+fn load_note_record(state: &AppState, id: &str) -> Result<NoteRecord, String> {
+    state
+        .db
+        .get_note(id)?
+        .ok_or_else(|| "Note not found".to_string())
+}
+
 #[tauri::command]
 pub fn get_note(state: State<'_, AppState>, id: String) -> Result<NoteRecord, String> {
     state
@@ -191,21 +200,28 @@ pub async fn open_note(
     id: String,
 ) -> Result<NoteRecord, String> {
     state.flush_window_geometry(&id);
-    let mut record = state
+    let current = state
         .db
         .get_note(&id)?
         .ok_or_else(|| "Note not found".to_string())?;
 
-    let was_hidden_from_active = record.is_archived || record.deleted_at.is_some();
-    record.window.is_open = true;
-    record.is_archived = false;
-    record.deleted_at = None;
-    if was_hidden_from_active {
-        record.updated_at = utc_now_iso();
-        state.db.upsert_note(&record)?;
+    // Only the note's state changes: its tabs are never written back from this read, so an
+    // edit that lands meanwhile (an AI client through `stash.exe mcp`) is kept
+    if current.is_archived || current.deleted_at.is_some() {
+        let change = NoteStateChange {
+            is_archived: Some(false),
+            deleted_at: Some(None),
+            open_window: true,
+            ..Default::default()
+        };
+        state.db.update_note_state(&id, &change, &utc_now_iso())?;
     } else {
         state.db.set_window_open(&id, true)?;
     }
+    let record = state
+        .db
+        .get_note(&id)?
+        .ok_or_else(|| "Note not found".to_string())?;
 
     windows::open_note_window(&app, &record)?;
     windows::emit_note_updated(&app, &record);
@@ -268,27 +284,14 @@ pub fn rename_note_tab(
     title: String,
 ) -> Result<NoteRecord, String> {
     state.flush_window_geometry(&note_id);
-    let mut record = state
-        .db
-        .get_note(&note_id)?
-        .ok_or_else(|| "Note not found".to_string())?;
-
     let trimmed = title.trim();
-    if trimmed.is_empty() {
-        return Ok(record);
+    if !trimmed.is_empty() {
+        state.db.rename_tab(&note_id, &tab_id, trimmed, &utc_now_iso())?;
     }
-
-    let now = utc_now_iso();
-    if let Some(tab) = record.tabs.iter_mut().find(|t| t.id == tab_id) {
-        tab.title = trimmed.to_string();
-        tab.updated_at = now.clone();
-    } else {
-        return Err("Tab not found".to_string());
+    let record = load_note_record(&state, &note_id)?;
+    if !trimmed.is_empty() {
+        windows::emit_note_updated(&app, &record);
     }
-    record.updated_at = now;
-
-    state.db.upsert_note(&record)?;
-    windows::emit_note_updated(&app, &record);
     Ok(record)
 }
 
@@ -300,28 +303,10 @@ pub fn delete_note_tab(
     tab_id: String,
 ) -> Result<NoteRecord, String> {
     state.flush_window_geometry(&note_id);
-    let mut record = state
-        .db
-        .get_note(&note_id)?
-        .ok_or_else(|| "Note not found".to_string())?;
-
-    if record.tabs.len() <= 1 {
+    if !state.db.delete_tab(&note_id, &tab_id, &utc_now_iso())? {
         return Err("Son sekme silinemez".to_string());
     }
-
-    record.tabs.retain(|t| t.id != tab_id);
-    for (idx, tab) in record.tabs.iter_mut().enumerate() {
-        tab.position = idx as i32;
-    }
-
-    if record.active_tab_id == tab_id {
-        if let Some(first) = record.tabs.first() {
-            record.active_tab_id = first.id.clone();
-        }
-    }
-
-    record.updated_at = utc_now_iso();
-    state.db.upsert_note(&record)?;
+    let record = load_note_record(&state, &note_id)?;
     windows::emit_note_updated(&app, &record);
     Ok(record)
 }
@@ -334,14 +319,9 @@ pub fn set_active_tab(
     tab_id: String,
 ) -> Result<NoteRecord, String> {
     state.flush_window_geometry(&note_id);
-    let mut record = state
-        .db
-        .get_note(&note_id)?
-        .ok_or_else(|| "Note not found".to_string())?;
-
-    if record.tabs.iter().any(|t| t.id == tab_id) {
-        record.active_tab_id = tab_id;
-        state.db.upsert_note(&record)?;
+    let switched = state.db.set_active_tab(&note_id, &tab_id)?;
+    let record = load_note_record(&state, &note_id)?;
+    if switched {
         windows::emit_note_updated(&app, &record);
     }
     Ok(record)
@@ -359,31 +339,31 @@ pub fn update_note_style(
         .get_note(&input.id)?
         .ok_or_else(|| "Note not found".to_string())?;
 
-    let mut note_meta_changed = false;
-    if let Some(color) = input.color {
-        record.color = color;
-        note_meta_changed = true;
-    }
-    if input.clear_title_color == Some(true) {
-        record.title_color = None;
-        note_meta_changed = true;
-    } else if let Some(tc) = input.title_color {
-        record.title_color = Some(tc);
-        note_meta_changed = true;
-    }
-    if let Some(opacity) = input.opacity {
-        record.window.opacity = opacity.clamp(0.45, 1.0);
-    }
-    if let Some(font_scale) = input.font_scale {
-        record.window.font_scale = font_scale.clamp(0.75, 1.75);
-    }
-
-    if note_meta_changed {
-        record.updated_at = utc_now_iso();
-        state.db.upsert_note(&record)?;
+    // Colors change in place (never the tabs, see `open_note`); opacity and zoom are window
+    // state, written only when given
+    let title_color = if input.clear_title_color == Some(true) {
+        Some(None)
     } else {
+        input.title_color.as_deref().map(Some)
+    };
+    if input.color.is_some() || title_color.is_some() {
+        let change = NoteStateChange {
+            color: input.color.as_deref(),
+            title_color,
+            ..Default::default()
+        };
+        state.db.update_note_state(&input.id, &change, &utc_now_iso())?;
+    }
+    if input.opacity.is_some() || input.font_scale.is_some() {
+        if let Some(opacity) = input.opacity {
+            record.window.opacity = opacity.clamp(0.45, 1.0);
+        }
+        if let Some(font_scale) = input.font_scale {
+            record.window.font_scale = font_scale.clamp(0.75, 1.75);
+        }
         state.db.update_window_state(&record.id, &record.window)?;
     }
+    let record = load_note_record(&state, &input.id)?;
     windows::emit_note_updated(&app, &record);
     Ok(record)
 }

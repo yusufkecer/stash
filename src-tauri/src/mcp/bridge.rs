@@ -35,15 +35,69 @@ pub struct BridgeResponse {
 /// Longest request line the app reads (a few thousand note ids at most)
 const MAX_REQUEST_BYTES: u64 = 256 * 1024;
 
-/// One pipe per Windows user: `\\.\pipe\stash-mcp-<user>`.
+/// One pipe per Windows account: `\\.\pipe\stash-mcp-<user SID>`. Pipe names are shared by
+/// the whole machine, so the name comes from the account's SID, read from this process's
+/// own token: two accounts never share it (CORP\john and PC\john have different SIDs),
+/// and it does not depend on the environment an MCP client passes to `stash.exe mcp`.
 pub fn pipe_name() -> String {
-    let user: String = std::env::var("USERNAME")
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        .collect();
-    let user = if user.is_empty() { "user".to_string() } else { user };
-    format!(r"\\.\pipe\stash-mcp-{user}")
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let user = account_id().unwrap_or_else(|| {
+            // Only if the token cannot be read: the user name is the next best thing
+            let user: String = std::env::var("USERNAME")
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .collect();
+            if user.is_empty() { "user".to_string() } else { format!("name-{user}") }
+        });
+        format!(r"\\.\pipe\stash-mcp-{user}")
+    })
+    .clone()
+}
+
+/// This process's account SID, as hex of its bytes.
+#[cfg(windows)]
+fn account_id() -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetLengthSid, GetTokenInformation, IsValidSid, TokenUser, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    // SAFETY: the token handle is closed before returning; the buffer is sized by the first
+    // GetTokenInformation call, 8-byte aligned for TOKEN_USER, and outlives every read of
+    // the SID inside it; GetLengthSid is only called on a SID IsValidSid accepted.
+    unsafe {
+        let mut token: HANDLE = std::mem::zeroed();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut len = 0u32;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+        if len == 0 {
+            CloseHandle(token);
+            return None;
+        }
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
+        CloseHandle(token);
+        if ok == 0 {
+            return None;
+        }
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let sid = user.User.Sid;
+        if sid.is_null() || IsValidSid(sid) == 0 {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(sid as *const u8, GetLengthSid(sid) as usize);
+        Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    }
+}
+
+#[cfg(not(windows))]
+fn account_id() -> Option<String> {
+    None
 }
 
 /// Reads one request line and writes the reply line.
@@ -405,5 +459,19 @@ mod tests {
         let name = pipe_name();
         assert!(name.starts_with(r"\\.\pipe\stash-mcp-"));
         assert!(!name["\\\\.\\pipe\\".len()..].contains('\\'));
+        // Pipe names are limited to 256 characters
+        assert!(name.len() < 256);
+        // The same in every call, whatever the environment says
+        assert_eq!(pipe_name(), name);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_pipe_is_named_after_the_account_not_the_environment() {
+        let id = account_id().expect("the process token has a user SID");
+        // A SID is at least 8 bytes; its first byte (revision) is 1
+        assert!(id.len() >= 16 && id.starts_with("01"), "{id}");
+        assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(pipe_name().ends_with(&id));
     }
 }
