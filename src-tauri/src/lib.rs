@@ -11,6 +11,7 @@ mod notify_identity;
 mod reminders;
 mod shortcuts;
 mod state;
+mod sync;
 mod tray;
 mod windows;
 
@@ -302,6 +303,15 @@ pub fn run() {
             commands::capture_clipboard_note,
             commands::open_backups_folder,
             commands::note_typing,
+            sync::commands::sync_get_status,
+            sync::commands::sync_start_login,
+            sync::commands::sync_poll_login,
+            sync::commands::sync_cancel_login,
+            sync::commands::sync_list_repos,
+            sync::commands::sync_create_repo,
+            sync::commands::sync_configure,
+            sync::commands::sync_now,
+            sync::commands::sync_sign_out,
         ])
         .setup(|app| {
             let app_dir = resolve_and_migrate_data_dir(app)?;
@@ -326,6 +336,7 @@ pub fn run() {
             let backups_dir = app_dir.join("backups");
             app.manage(AppState::new(database, attachments_dir, backups_dir));
             app.manage(windows::rail::RailState::default());
+            app.manage(sync::SyncRuntime::default());
             // AI clients connected through `stash.exe mcp` tell the app about their changes
             mcp::bridge::start_server(app.handle().clone());
 
@@ -335,6 +346,7 @@ pub fn run() {
             windows::rail::start_rail_loop(app.handle().clone());
             reminders::start_reminder_loop(app.handle().clone());
             backups::start_backup_loop(app.handle().clone());
+            sync::start_sync_loop(app.handle().clone());
 
             // Sign-in autostart points at this copy of Stash: a new setup installs it in
             // another folder than an older stash.exe, and a moved stash.exe changes its path

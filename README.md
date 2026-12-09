@@ -110,8 +110,26 @@ so *Start automatically with Windows* keeps pointing at the installed app.
 | Backups (JSON): daily for the last 7 days, on request, and before risky AI changes | `%APPDATA%\Stash\backups\` |
 | App (setup install folder) | `%LOCALAPPDATA%\Stash\` |
 
-Notes never leave your computer. Export to Markdown or JSON, or import a JSON backup, from the Hub.
+Notes stay on your computer unless you turn on GitHub sync. Export to Markdown or JSON, or import a JSON backup, from the Hub.
 Uninstalling keeps your notes unless you tick *Delete application data*.
+
+### GitHub sync
+
+Keeps your notes in step across computers through a private GitHub repo. In the Hub, click **Sync** in the bottom bar:
+
+1. **Sign in with GitHub**: Stash shows a code and opens github.com/login/device. Enter the code and approve.
+2. Pick one of your private repos, or create a new one (`stash-notes`).
+3. Sync runs on its own: shortly after start, every few minutes, and a little after you change a note. **Sync now** runs it at once.
+
+- **What syncs**: each note's text, tabs, title, colors, tags, reminder, lock, hidden state, archive and trash. Window places, sizes and edge docking stay per computer.
+- **Images**: up to 20 MB each.
+- **Merging**: edits to different notes, tabs or settings merge on their own. If the same tab was changed on two computers before they synced, the other version is kept as a separate note marked *(çakışma)*, so no writing is lost.
+- **Deletions**: a note deleted for good on one computer is deleted on the others. A backup (`stash-sync-…` in the backups folder, last 10 kept) is taken before every sync that changes notes here.
+- **In the repo**: `notes/*.json` (what syncs) and a readable Markdown copy in `read/`. Edits to the Markdown copy are not synced back.
+- **Privacy**: notes are not encrypted; anyone with access to the repo can read them. Keep the repo private.
+- **Sign-in token**: kept in Windows Credential Manager. **Disconnect** removes it; the repo and the notes stay.
+
+To build Stash with sign-in, create a GitHub OAuth App (*Settings → Developer settings → OAuth Apps*), tick **Enable Device Flow**, and build with its Client ID in `STASH_GITHUB_CLIENT_ID` (CI reads it from the repository variable of that name).
 
 ### AI assistants (MCP)
 
@@ -260,8 +278,26 @@ böylece *Windows ile otomatik başlat* kurulu uygulamayı göstermeye devam ede
 | Yedekler (JSON): son 7 günün günlükleri, istek üzerine alınanlar ve riskli yapay zekâ değişikliklerinden öncekiler | `%APPDATA%\Stash\backups\` |
 | Uygulama (kurulum klasörü) | `%LOCALAPPDATA%\Stash\` |
 
-Notların bilgisayarından hiç çıkmaz. Hub'dan Markdown veya JSON olarak dışa aktarabilir, JSON yedeği içe aktarabilirsin.
+GitHub senkronunu açmadıkça notların bilgisayarından çıkmaz. Hub'dan Markdown veya JSON olarak dışa aktarabilir, JSON yedeği içe aktarabilirsin.
 Kaldırırken *Uygulama verilerini sil*'i işaretlemezsen notların kalır.
+
+### GitHub senkronu
+
+Notlarını private bir GitHub reposu üzerinden bilgisayarların arasında eşitler. Hub'da alt çubuktaki **Senkron**'a tıkla:
+
+1. **GitHub ile giriş**: Stash bir kod gösterir ve github.com/login/device sayfasını açar. Kodu gir ve onayla.
+2. Private repolarından birini seç ya da yenisini oluştur (`stash-notes`).
+3. Senkron kendiliğinden çalışır: açılıştan kısa süre sonra, birkaç dakikada bir ve bir notu değiştirdikten biraz sonra. **Şimdi senkronize et** hemen çalıştırır.
+
+- **Neler eşitlenir**: her notun yazısı, sekmeleri, başlığı, renkleri, etiketleri, hatırlatıcısı, kilidi, gizliliği, arşivi ve çöpü. Pencere yeri, boyutu ve kenara sabitleme her bilgisayarda ayrı kalır.
+- **Görseller**: her biri 20 MB'a kadar.
+- **Birleştirme**: farklı notlarda, sekmelerde ya da ayarlarda yapılan değişiklikler kendiliğinden birleşir. Aynı sekme iki bilgisayarda senkrondan önce değiştirildiyse diğer sürüm *(çakışma)* işaretli ayrı bir not olarak tutulur; hiçbir yazı kaybolmaz.
+- **Silme**: bir bilgisayarda kalıcı silinen not diğerlerinde de silinir. Buradaki notları değiştiren her senkrondan önce bir yedek alınır (yedekler klasöründe `stash-sync-…`, son 10'u tutulur).
+- **Repoda**: `notes/*.json` (eşitlenen) ve `read/` içinde okunur bir Markdown kopyası. Markdown kopyasında yapılan değişiklikler geri gelmez.
+- **Gizlilik**: notlar şifrelenmez; repoya erişimi olan herkes okuyabilir. Repoyu private tut.
+- **Giriş anahtarı**: Windows Kimlik Bilgisi Yöneticisi'nde saklanır. **Bağlantıyı kes** onu siler; repo ve notlar kalır.
+
+Stash'i girişle derlemek için bir GitHub OAuth App oluştur (*Settings → Developer settings → OAuth Apps*), **Enable Device Flow**'u işaretle ve Client ID'sini `STASH_GITHUB_CLIENT_ID` ile vererek derle (CI onu aynı adlı repo değişkeninden okur).
 
 ### Yapay zekâ asistanları (MCP)
 

@@ -227,6 +227,15 @@ impl Database {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            -- Each note as it was at the last GitHub sync: its repo JSON and that file's
+            -- blob id. Kept when the note is deleted here (that is how the deletion is
+            -- noticed and carried over), so no foreign key.
+            CREATE TABLE IF NOT EXISTS sync_base (
+                note_id TEXT PRIMARY KEY,
+                json TEXT NOT NULL,
+                blob_sha TEXT NOT NULL
+            );
             ",
         )
         .map_err(|e| format!("Failed to create SQLite schema: {e}"))?;
@@ -1254,6 +1263,134 @@ impl Database {
         Ok(())
     }
 
+    /// Every note's state at the last sync: id -> (repo JSON, blob id).
+    pub fn sync_bases(&self) -> Result<HashMap<String, (String, String)>, String> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT note_id, json, blob_sha FROM sync_base")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<HashMap<_, _>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
+    /// Records (or, with `None`, forgets) a note's state at this sync.
+    pub fn set_sync_base(&self, note_id: &str, base: Option<(&str, &str)>) -> Result<(), String> {
+        let conn = self.lock();
+        match base {
+            Some((json, blob_sha)) => conn.execute(
+                "INSERT INTO sync_base (note_id, json, blob_sha) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(note_id) DO UPDATE SET json = excluded.json, blob_sha = excluded.blob_sha",
+                params![note_id, json, blob_sha],
+            ),
+            None => conn.execute("DELETE FROM sync_base WHERE note_id = ?1", params![note_id]),
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Hashes every value of the rows `sql` (one `?1` parameter) returns; the row count.
+    fn hash_rows(
+        conn: &Connection,
+        sql: &str,
+        id: &str,
+        hasher: &mut std::collections::hash_map::DefaultHasher,
+    ) -> Result<usize, String> {
+        use std::hash::Hash;
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let columns = stmt.column_count();
+        let mut rows = stmt.query(params![id]).map_err(|e| e.to_string())?;
+        let mut count = 0;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            for column in 0..columns {
+                let value: rusqlite::types::Value = row.get(column).map_err(|e| e.to_string())?;
+                format!("{value:?}").hash(hasher);
+            }
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    /// Everything stored about one note (its row, window and tabs) as one number: any
+    /// write to the note changes it. `None`: no such note.
+    fn note_fingerprint_in(conn: &Connection, id: &str) -> Result<Option<u64>, String> {
+        use std::hash::Hasher;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if Self::hash_rows(conn, "SELECT * FROM notes WHERE id = ?1", id, &mut hasher)? == 0 {
+            return Ok(None);
+        }
+        Self::hash_rows(conn, "SELECT * FROM note_windows WHERE note_id = ?1", id, &mut hasher)?;
+        Self::hash_rows(
+            conn,
+            "SELECT * FROM note_tabs WHERE note_id = ?1 ORDER BY id",
+            id,
+            &mut hasher,
+        )?;
+        Ok(Some(hasher.finish()))
+    }
+
+    /// See `note_fingerprint_in`: taken before reading a note that may be replaced later.
+    pub fn note_fingerprint(&self, id: &str) -> Result<Option<u64>, String> {
+        let conn = self.lock();
+        Self::note_fingerprint_in(&conn, id)
+    }
+
+    /// Writes `note` only if nothing was written to it since `fingerprint` was taken
+    /// (`None`: it did not exist), checked and written in one go. `Ok(false)`: left alone.
+    pub fn upsert_note_if_unchanged(
+        &self,
+        note: &NoteRecord,
+        fingerprint: Option<u64>,
+    ) -> Result<bool, String> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        if Self::note_fingerprint_in(&tx, &note.id)? != fingerprint {
+            return Ok(false);
+        }
+        Self::upsert_note_in_tx(&tx, note, false)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    /// Deletes a note for good, only if nothing was written to it since `fingerprint`
+    /// was taken. `Ok(false)`: left alone.
+    pub fn delete_note_if_unchanged(&self, id: &str, fingerprint: u64) -> Result<bool, String> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        if Self::note_fingerprint_in(&tx, id)? != Some(fingerprint) {
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM notes WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    /// The note a tab belongs to, if the tab exists.
+    pub fn tab_note_id(&self, tab_id: &str) -> Result<Option<String>, String> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT note_id FROM note_tabs WHERE id = ?1",
+            params![tab_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    /// Forgets every sync state: the next sync treats the repo as new (a different repo
+    /// was picked, or sync was signed out).
+    pub fn clear_sync_bases(&self) -> Result<(), String> {
+        let conn = self.lock();
+        conn.execute("DELETE FROM sync_base", []).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn delete_note_permanently(&self, id: &str) -> Result<(), String> {
         let conn = self.lock();
         conn.execute("DELETE FROM notes WHERE id = ?1", params![id])
@@ -1800,6 +1937,64 @@ mod tests {
         assert_eq!(tabs[1].id, "dock4");
         assert_eq!(tabs[1].side, DockSide::Top);
         assert!(!tabs[1].has_reminder);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sync_state_outlives_the_note_and_can_be_cleared() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+        let note = sample_note("synced", "Senkron", "2026-12-10T10:00:00.000Z");
+        db.upsert_note(&note).unwrap();
+
+        db.set_sync_base("synced", Some(("{\"id\":\"synced\"}", "sha1"))).unwrap();
+        db.set_sync_base("synced", Some(("{\"id\":\"synced\"}", "sha2"))).unwrap();
+        db.delete_note_permanently("synced").unwrap();
+        let bases = db.sync_bases().unwrap();
+        assert_eq!(bases.get("synced").map(|b| b.1.as_str()), Some("sha2"));
+
+        db.set_sync_base("synced", None).unwrap();
+        assert!(db.sync_bases().unwrap().is_empty());
+        db.set_sync_base("other", Some(("{}", "sha3"))).unwrap();
+        db.clear_sync_bases().unwrap();
+        assert!(db.sync_bases().unwrap().is_empty());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_note_written_after_its_fingerprint_is_left_alone() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+        let now = "2026-12-10T10:00:00.000Z";
+        let note = sample_note("n1", "Senkron", now);
+        db.upsert_note(&note).unwrap();
+
+        assert_eq!(db.note_fingerprint("missing").unwrap(), None);
+        let before = db.note_fingerprint("n1").unwrap();
+        assert!(before.is_some());
+        assert_eq!(db.note_fingerprint("n1").unwrap(), before);
+
+        // The user saved the note meanwhile: sync's version is not written over it
+        let mut saved = note.clone();
+        saved.tabs[0].content = "<p>Yeni</p>".to_string();
+        db.upsert_note(&saved).unwrap();
+        let mut from_sync = note.clone();
+        from_sync.title = "Repodan".to_string();
+        assert!(!db.upsert_note_if_unchanged(&from_sync, before).unwrap());
+        assert_eq!(db.get_note("n1").unwrap().unwrap().tabs[0].content, "<p>Yeni</p>");
+        assert!(!db.delete_note_if_unchanged("n1", before.unwrap()).unwrap());
+        assert!(db.get_note("n1").unwrap().is_some());
+
+        // Nothing changed since: written, then deleted
+        let now_fp = db.note_fingerprint("n1").unwrap();
+        assert!(db.upsert_note_if_unchanged(&from_sync, now_fp).unwrap());
+        assert_eq!(db.get_note("n1").unwrap().unwrap().title, "Repodan");
+        assert!(db.upsert_note_if_unchanged(&sample_note("n2", "Yeni", now), None).unwrap());
+        let fp = db.note_fingerprint("n1").unwrap().unwrap();
+        assert!(db.delete_note_if_unchanged("n1", fp).unwrap());
+        assert!(db.get_note("n1").unwrap().is_none());
 
         let _ = std::fs::remove_file(&path);
     }

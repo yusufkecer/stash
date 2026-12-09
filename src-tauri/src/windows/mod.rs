@@ -182,16 +182,19 @@ pub fn emit_note_updated(app: &AppHandle, note: &NoteRecord) {
     let _ = app.emit_to(note_window_label(&note.id), "note:updated", note);
     let _ = app.emit("notes:changed", ());
     rail::request_sync(app);
+    crate::sync::notes_changed(app);
 }
 
 pub fn emit_note_updated_only(app: &AppHandle, note: &NoteRecord) {
     let _ = app.emit_to(note_window_label(&note.id), "note:updated", note);
     rail::request_sync(app);
+    crate::sync::notes_changed(app);
 }
 
 pub fn emit_notes_changed(app: &AppHandle) {
     let _ = app.emit("notes:changed", ());
     rail::request_sync(app);
+    crate::sync::notes_changed(app);
 }
 
 /// How long a hidden note window lingers before it is closed, so the note can save

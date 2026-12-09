@@ -15,10 +15,14 @@ pub const MAX_DAILY_BACKUPS: usize = 7;
 /// Backups taken automatically before a destructive change from the MCP server: the most
 /// recent ones are kept. Backups made on request are never pruned.
 pub const MAX_SAFETY_BACKUPS: usize = 20;
+/// Backups taken by GitHub sync before it changes notes here. Kept apart from the safety
+/// backups: frequent syncing would otherwise push those out within hours.
+pub const MAX_SYNC_BACKUPS: usize = 10;
 
 const DAILY_PREFIX: &str = "stash-backup-";
 const MANUAL_PREFIX: &str = "stash-manual-";
 const SAFETY_PREFIX: &str = "stash-safety-";
+const SYNC_PREFIX: &str = "stash-sync-";
 
 static BACKUP_LOCK: Mutex<()> = Mutex::new(());
 
@@ -35,6 +39,8 @@ pub enum BackupKind {
     Manual,
     /// Taken right before a destructive change
     Safety,
+    /// Taken by GitHub sync before it changes notes here
+    Sync,
 }
 
 impl BackupKind {
@@ -43,6 +49,7 @@ impl BackupKind {
             BackupKind::Daily => "daily",
             BackupKind::Manual => "manual",
             BackupKind::Safety => "safety",
+            BackupKind::Sync => "sync",
         }
     }
 
@@ -56,6 +63,8 @@ impl BackupKind {
             Some(BackupKind::Manual)
         } else if name.starts_with(SAFETY_PREFIX) {
             Some(BackupKind::Safety)
+        } else if name.starts_with(SYNC_PREFIX) {
+            Some(BackupKind::Sync)
         } else {
             None
         }
@@ -99,6 +108,7 @@ pub fn write_snapshot(
         BackupKind::Daily => return Err("Daily backups are written by the backup loop".to_string()),
         BackupKind::Manual => MANUAL_PREFIX,
         BackupKind::Safety => SAFETY_PREFIX,
+        BackupKind::Sync => SYNC_PREFIX,
     };
     let _guard = BACKUP_LOCK
         .lock()
@@ -128,8 +138,10 @@ pub fn write_snapshot(
     let target = backups_dir.join(&name);
     write_atomic(backups_dir, &target, &payload)?;
 
-    if kind == BackupKind::Safety {
-        prune_by_prefix(backups_dir, SAFETY_PREFIX, MAX_SAFETY_BACKUPS);
+    match kind {
+        BackupKind::Safety => prune_by_prefix(backups_dir, SAFETY_PREFIX, MAX_SAFETY_BACKUPS),
+        BackupKind::Sync => prune_by_prefix(backups_dir, SYNC_PREFIX, MAX_SYNC_BACKUPS),
+        BackupKind::Daily | BackupKind::Manual => {}
     }
     Ok(Snapshot {
         name,

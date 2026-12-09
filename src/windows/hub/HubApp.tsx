@@ -33,6 +33,7 @@ import {
 import stashLogo from "../../../src-tauri/icons/128x128.png";
 import { CommandPalette } from "@/components/command/CommandPalette";
 import { NoteCardPreview } from "@/components/hub/NoteCardPreview";
+import { SyncPanel } from "@/components/hub/SyncPanel";
 import { useNoteSearch } from "@/lib/useNoteSearch";
 import {
   foldForMatch,
@@ -1322,19 +1323,21 @@ export function HubApp() {
           color: hubTheme.muted,
         }}
       >
+        <div className="flex min-w-0 items-center gap-3">
         <button
           type="button"
           onClick={() => void handleToggleAutostart()}
-          className="flex cursor-pointer items-center gap-2 transition-colors"
+          className="flex min-w-0 cursor-pointer items-center gap-2 transition-colors"
           style={{ color: hubTheme.muted }}
+          title={t.autostartLabel}
         >
           <Power
             size={13}
             className={autostart ? "text-emerald-500" : "opacity-60"}
           />
-          <span>{t.autostartLabel}</span>
+          <span className="truncate">{t.autostartLabel}</span>
           <span
-            className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
+            className={`inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors ${
               autostart ? "bg-emerald-500" : "bg-black/20"
             }`}
           >
@@ -1345,8 +1348,15 @@ export function HubApp() {
             />
           </span>
         </button>
+        <SyncPanel
+          theme={hubTheme}
+          t={t}
+          formatAgo={(iso) => formatRelativeTime(iso, locale, t)}
+          onToast={showToast}
+        />
+        </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
           <input
             ref={fileInputRef}
             type="file"

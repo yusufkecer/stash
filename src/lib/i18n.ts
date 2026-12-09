@@ -236,6 +236,46 @@ export interface Messages {
   toastAutostartOn: string;
   toastAutostartOff: string;
   toastAutostartErr: string;
+  syncLabel: string;
+  syncOff: string;
+  syncRunning: string;
+  syncFailed: string;
+  syncDone: (ago: string) => string;
+  syncTitle: string;
+  syncIntro: string;
+  syncUnavailable: string;
+  syncSignIn: string;
+  syncCodeHint: string;
+  syncCopy: string;
+  syncCopied: string;
+  syncOpenPage: string;
+  syncWaiting: string;
+  syncCancel: string;
+  syncExpired: string;
+  syncDenied: string;
+  syncAccount: (name: string) => string;
+  syncPickRepo: string;
+  syncNoRepos: string;
+  syncConnect: string;
+  syncNewRepo: string;
+  syncCreate: string;
+  syncPublicWarn: string;
+  syncEnabled: string;
+  syncDevice: string;
+  syncInterval: string;
+  syncMinutes: (n: number) => string;
+  syncNow: string;
+  syncLast: (ago: string) => string;
+  syncNever: string;
+  syncSummary: (up: number, down: number) => string;
+  syncConflicts: (n: number) => string;
+  syncSkipped: (n: number) => string;
+  syncUnreadable: (n: number) => string;
+  syncChangeRepo: string;
+  syncSignOut: string;
+  syncSignOutHint: string;
+  toastSyncConnected: string;
+  toastSyncErr: string;
   toastExported: (file: string) => string;
   toastExportErr: string;
   toastImported: (count: number) => string;
@@ -424,6 +464,46 @@ const MESSAGES: Record<AppLocale, Messages> = {
     toastAutostartOn: "Windows açılışında otomatik başlatma açıldı",
     toastAutostartOff: "Otomatik başlatma kapatıldı",
     toastAutostartErr: "Autostart ayarı değiştirilemedi",
+    syncLabel: "Senkron",
+    syncOff: "Kapalı",
+    syncRunning: "Eşitleniyor…",
+    syncFailed: "Hata",
+    syncDone: (ago) => `Eşitlendi · ${ago}`,
+    syncTitle: "GitHub senkronu",
+    syncIntro: "Notlarını private bir GitHub reposu üzerinden bilgisayarların arasında eşitler.",
+    syncUnavailable: "Bu sürümde GitHub girişi ayarlanmamış.",
+    syncSignIn: "GitHub ile giriş",
+    syncCodeHint: "Bu kodu açılan GitHub sayfasına gir ve onayla:",
+    syncCopy: "Kopyala",
+    syncCopied: "Kopyalandı",
+    syncOpenPage: "Sayfayı aç",
+    syncWaiting: "Onay bekleniyor…",
+    syncCancel: "Vazgeç",
+    syncExpired: "Kodun süresi doldu, yeniden dene.",
+    syncDenied: "Giriş reddedildi.",
+    syncAccount: (name) => `GitHub: ${name}`,
+    syncPickRepo: "Notların duracağı private repo:",
+    syncNoRepos: "Repo bulunamadı",
+    syncConnect: "Bağla",
+    syncNewRepo: "ya da yeni private repo:",
+    syncCreate: "Oluştur ve bağla",
+    syncPublicWarn: "Bu repo herkese açık: notlar herkesçe okunabilir.",
+    syncEnabled: "Senkron açık",
+    syncDevice: "Bu bilgisayarın adı",
+    syncInterval: "Sıklık",
+    syncMinutes: (n) => `${n} dk`,
+    syncNow: "Şimdi senkronize et",
+    syncLast: (ago) => `Son senkron: ${ago}`,
+    syncNever: "Henüz senkronlanmadı",
+    syncSummary: (up, down) => `↑ ${up} gönderildi · ↓ ${down} alındı`,
+    syncConflicts: (n) => `${n} çakışma: diğer sürüm "(çakışma)" notu olarak eklendi`,
+    syncSkipped: (n) => `${n} görsel 20 MB'tan büyük olduğu için gönderilmedi`,
+    syncUnreadable: (n) => `Repodaki ${n} not dosyası okunamadı; düzeltilene kadar atlanıyor`,
+    syncChangeRepo: "Repoyu değiştir",
+    syncSignOut: "Bağlantıyı kes",
+    syncSignOutHint: "Repo ve notlar olduğu gibi kalır.",
+    toastSyncConnected: "GitHub bağlandı",
+    toastSyncErr: "Senkron ayarı değiştirilemedi",
     toastExported: (file) => `Dışa aktarıldı: ${file}`,
     toastExportErr: "Dışa aktarma başarısız oldu",
     toastImported: (count) => `${count} not başarıyla içe aktarıldı`,
@@ -608,6 +688,46 @@ const MESSAGES: Record<AppLocale, Messages> = {
     toastAutostartOn: "Enabled launch at Windows startup",
     toastAutostartOff: "Disabled launch at startup",
     toastAutostartErr: "Failed to update autostart setting",
+    syncLabel: "Sync",
+    syncOff: "Off",
+    syncRunning: "Syncing…",
+    syncFailed: "Error",
+    syncDone: (ago) => `Synced · ${ago}`,
+    syncTitle: "GitHub sync",
+    syncIntro: "Keeps your notes in step across computers through a private GitHub repo.",
+    syncUnavailable: "GitHub sign-in is not set up in this build.",
+    syncSignIn: "Sign in with GitHub",
+    syncCodeHint: "Enter this code on the GitHub page that opened, then approve:",
+    syncCopy: "Copy",
+    syncCopied: "Copied",
+    syncOpenPage: "Open page",
+    syncWaiting: "Waiting for approval…",
+    syncCancel: "Cancel",
+    syncExpired: "The code expired, try again.",
+    syncDenied: "Sign-in was declined.",
+    syncAccount: (name) => `GitHub: ${name}`,
+    syncPickRepo: "Private repo for the notes:",
+    syncNoRepos: "No repos found",
+    syncConnect: "Connect",
+    syncNewRepo: "or a new private repo:",
+    syncCreate: "Create and connect",
+    syncPublicWarn: "This repo is public: anyone can read the notes.",
+    syncEnabled: "Sync on",
+    syncDevice: "This computer's name",
+    syncInterval: "Every",
+    syncMinutes: (n) => `${n} min`,
+    syncNow: "Sync now",
+    syncLast: (ago) => `Last sync: ${ago}`,
+    syncNever: "Not synced yet",
+    syncSummary: (up, down) => `↑ ${up} sent · ↓ ${down} received`,
+    syncConflicts: (n) => `${n} conflict(s): the other version was added as a "(çakışma)" note`,
+    syncSkipped: (n) => `${n} image(s) over 20 MB were not uploaded`,
+    syncUnreadable: (n) => `${n} note file(s) in the repo could not be read; skipped until fixed`,
+    syncChangeRepo: "Change repo",
+    syncSignOut: "Disconnect",
+    syncSignOutHint: "The repo and the notes stay as they are.",
+    toastSyncConnected: "GitHub connected",
+    toastSyncErr: "Couldn't change sync settings",
     toastExported: (file) => `Exported: ${file}`,
     toastExportErr: "Export failed",
     toastImported: (count) => `Imported ${count} notes`,

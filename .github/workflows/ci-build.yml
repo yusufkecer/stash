@@ -87,6 +87,10 @@ jobs:
 
       - name: Build Tauri v2 Windows application
         run: npm run tauri build
+        env:
+          # The GitHub OAuth App used by "Sign in with GitHub" for sync (a public id, set as
+          # a repository variable; without it the build has sync sign-in turned off)
+          STASH_GITHUB_CLIENT_ID: ${{ vars.STASH_GITHUB_CLIENT_ID }}
 
       - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4

@@ -176,7 +176,7 @@ fn handle_in_app(app: &tauri::AppHandle, request: BridgeRequest) -> BridgeRespon
 /// Shows the database's version of these notes everywhere: note windows reload (a window
 /// keeps typing it has not saved, see `mergeServerNote` in NoteApp), windows of notes that
 /// were archived, trashed or deleted close, and the Hub and edge rails refresh.
-fn refresh_notes(app: &tauri::AppHandle, ids: &[String]) {
+pub(crate) fn refresh_notes(app: &tauri::AppHandle, ids: &[String]) {
     use tauri::Manager;
     let Some(state) = app.try_state::<crate::state::AppState>() else {
         return;
