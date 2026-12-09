@@ -48,8 +48,9 @@ describe("RailApp — shared edge rail", () => {
     expect(first).toHaveStyle({ top: "120px", height: `${RAIL_TAB_LENGTH}px` });
     expect(within(first).getByText("Market")).toBeInTheDocument();
     expect(screen.getByTestId("rail-tab-b")).toHaveStyle({ top: "400px" });
-    // Each tab slides out of its own edge as it appears (the rail window has no animation)
-    expect(first.className).toContain("rail-tab-in-right");
+    // Each tab slides out of its own edge as it appears (the rail window has no animation),
+    // once the window is revealed: a couple of frames after the tabs first render
+    await waitFor(() => expect(first.className).toContain("rail-tab-in-right"));
 
     act(() => {
       pushUpdate?.({ side: "right", tabs: [tab("b", "Toplantı", 500, "blue")] });
