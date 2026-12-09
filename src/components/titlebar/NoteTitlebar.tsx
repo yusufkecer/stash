@@ -84,6 +84,10 @@ export function NoteTitlebar({
   const showControls =
     isHovered || isCollapsed || isAppearanceOpen || isReminderOpen;
 
+  // Below 300px (a note can be 256px wide) the buttons draw tighter, so both groups still
+  // fit side by side instead of running into each other
+  const btnClass = "flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors @max-[300px]:w-[22px]";
+
   const btnStyle = (active = false) => ({
     color: active ? theme.accent : theme.muted,
     backgroundColor: active ? theme.activeBg : "transparent",
@@ -108,7 +112,7 @@ export function NoteTitlebar({
         e.preventDefault();
         onToggleCollapse();
       }}
-      className={`relative flex shrink-0 items-center justify-between select-none transition-colors duration-150 ${
+      className={`@container relative flex shrink-0 items-center justify-between select-none transition-colors duration-150 ${
         isCollapsed ? "min-h-[38px] flex-1 px-2" : "h-10 px-2.5"
       }`}
       style={{
@@ -165,7 +169,7 @@ export function NoteTitlebar({
         {/* Hover left controls */}
         {!isCollapsed && (
           <div
-            className="flex items-center gap-0.5 transition-opacity duration-150"
+            className="flex shrink-0 items-center gap-0.5 transition-opacity duration-150 @max-[300px]:gap-0"
             style={{
               opacity: showControls ? 1 : 0,
               pointerEvents: showControls ? "auto" : "none",
@@ -175,7 +179,7 @@ export function NoteTitlebar({
               type="button"
               onClick={onNewNote}
               title={tip(t.newNoteShortcut)}
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+              className={btnClass}
               style={btnStyle(false)}
               onMouseEnter={(e) => {
                 e.currentTarget.style.backgroundColor = theme.hoverBg;
@@ -192,7 +196,7 @@ export function NoteTitlebar({
               type="button"
               onClick={onOpenHub}
               title={tip(t.openHub)}
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+              className={btnClass}
               style={btnStyle(false)}
               onMouseEnter={(e) => {
                 e.currentTarget.style.backgroundColor = theme.hoverBg;
@@ -211,7 +215,7 @@ export function NoteTitlebar({
 
       {/* Right section: pin, lock, reminder, collapse, appearance, close */}
       <div
-        className="flex shrink-0 items-center gap-0.5 transition-opacity duration-150"
+        className="flex shrink-0 items-center gap-0.5 transition-opacity duration-150 @max-[300px]:gap-0"
         style={{
           opacity: showControls ? 1 : 0,
           pointerEvents: showControls ? "auto" : "none",
@@ -222,7 +226,7 @@ export function NoteTitlebar({
           type="button"
           onClick={onTogglePin}
           title={tip(isPinned ? t.unpin : t.pinOnTop)}
-          className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+          className={btnClass}
           style={btnStyle(isPinned)}
           onMouseEnter={(e) => {
             if (!isPinned) {
@@ -254,7 +258,7 @@ export function NoteTitlebar({
             onClick={onToggleObscured}
             title={tip(isObscured ? t.unobscureNote : t.obscureNote)}
             aria-pressed={isObscured}
-            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+            className={btnClass}
             style={btnStyle(isObscured)}
             onMouseEnter={(e) => {
               if (!isObscured) {
@@ -278,7 +282,7 @@ export function NoteTitlebar({
             type="button"
             onClick={onToggleLock}
             title={tip(isLocked ? t.unlockNote : t.lockNote)}
-            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+            className={btnClass}
             style={btnStyle(isLocked)}
             onMouseEnter={(e) => {
               if (!isLocked) {
@@ -303,7 +307,7 @@ export function NoteTitlebar({
             onClick={onToggleReminder}
             data-popover-toggle
             title={tip(hasReminder ? t.reminderActive : t.setReminder)}
-            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+            className={btnClass}
             style={btnStyle(hasReminder || isReminderOpen)}
             onMouseEnter={(e) => {
               if (!hasReminder && !isReminderOpen) {
@@ -326,7 +330,7 @@ export function NoteTitlebar({
           type="button"
           onClick={onToggleCollapse}
           title={tip(isCollapsed ? t.expandNote : t.collapseNote)}
-          className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+          className={btnClass}
           style={btnStyle(isCollapsed)}
           onMouseEnter={(e) => {
             if (!isCollapsed) {
@@ -350,7 +354,7 @@ export function NoteTitlebar({
             onClick={onToggleAppearance}
             data-popover-toggle
             title={tip(t.appearanceMenu)}
-            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+            className={btnClass}
             style={btnStyle(isAppearanceOpen)}
             onMouseEnter={(e) => {
               if (!isAppearanceOpen) {
@@ -374,7 +378,7 @@ export function NoteTitlebar({
           type="button"
           onClick={onClose}
           title={tip(t.closeNote)}
-          className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+          className={btnClass}
           style={btnStyle(false)}
           onMouseEnter={(e) => {
             e.currentTarget.style.backgroundColor = "rgba(220, 38, 38, 0.14)";

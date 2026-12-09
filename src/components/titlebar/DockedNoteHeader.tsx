@@ -71,7 +71,9 @@ export function DockedNoteHeader({
     border: `1px solid ${theme.border}`,
     boxShadow: "0 1px 3px rgba(0, 0, 0, 0.18)",
   };
-  const chip = "flex h-7 shrink-0 items-center rounded-lg";
+  // No shrink-0 here: the title chip has to be able to give way (with shrink-0 in the same
+  // class list, it never shrank and pushed the buttons out of a narrow window)
+  const chip = "flex h-7 items-center rounded-lg";
 
   const iconButton = (
     label: string,
@@ -86,7 +88,7 @@ export function DockedNoteHeader({
       title={label}
       aria-label={label}
       aria-pressed={active || undefined}
-      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors @max-[300px]:w-[22px]"
       style={{
         color: active ? theme.accent : theme.muted,
         backgroundColor: active ? theme.activeBg : "transparent",
@@ -111,30 +113,32 @@ export function DockedNoteHeader({
   return (
     <div
       data-testid="docked-header"
-      className="flex h-[36px] min-w-0 shrink-0 select-none items-center gap-1.5 px-0.5 pb-1.5"
+      className="@container flex h-[36px] min-w-0 shrink-0 select-none items-center gap-1.5 px-0.5 pb-1.5"
     >
       <button
         type="button"
         onClick={onTuck}
         title={t.dockTuck}
         aria-label={t.dockTuck}
-        className={`${chip} w-7 cursor-pointer justify-center transition-[filter] hover:brightness-95`}
+        className={`${chip} w-7 shrink-0 cursor-pointer justify-center transition-[filter] hover:brightness-95`}
         style={{ ...chipStyle, color: theme.accent }}
       >
         <TuckIcon size={15} strokeWidth={2.4} />
       </button>
 
       <div
-        className={`${chip} min-w-0 shrink px-3 text-[12px] font-semibold`}
+        className={`${chip} min-w-0 shrink px-3 text-[12px] font-semibold @max-[290px]:hidden`}
         style={chipStyle}
         title={title.trim() || t.untitledNote}
       >
         <span className="truncate">{title.trim() || t.untitledNote}</span>
       </div>
 
-      <div className="min-w-0 flex-1" />
-
-      <div className={`${chip} gap-0.5 px-0.5`} style={chipStyle}>
+      {/* Every button stays in reach at the narrowest note: tighter below 300px */}
+      <div
+        className={`${chip} ml-auto shrink-0 gap-0.5 px-0.5 @max-[300px]:gap-0`}
+        style={chipStyle}
+      >
         {iconButton(t.newNoteShortcut, onNewNote, <Plus size={14} strokeWidth={2.2} />)}
         {iconButton(
           hasReminder ? t.reminderActive : t.setReminder,
