@@ -105,7 +105,7 @@ export function NoteTitlebar({
         onToggleCollapse();
       }}
       className={`relative flex shrink-0 items-center justify-between select-none transition-colors duration-150 ${
-        isCollapsed ? "min-h-[34px] flex-1 px-2" : "h-10 px-2.5"
+        isCollapsed ? "min-h-[38px] flex-1 px-2" : "h-10 px-2.5"
       }`}
       style={{
         backgroundColor: showControls

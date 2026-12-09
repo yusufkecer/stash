@@ -42,7 +42,7 @@ export class ErrorBoundary extends Component<
         typeof document !== "undefined" &&
         document.documentElement.lang === "en";
       return (
-        <div className="flex h-full w-full flex-col overflow-hidden rounded-xl border border-white/10 bg-[#1B1D24]/95 text-[#F3F4F6]">
+        <div className="flex h-full w-full flex-col overflow-hidden rounded-lg border border-white/10 bg-[#1B1D24]/95 text-[#F3F4F6]">
           <div
             onMouseDown={(e) => {
               if (

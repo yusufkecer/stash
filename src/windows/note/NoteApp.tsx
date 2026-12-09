@@ -537,6 +537,8 @@ export function NoteApp() {
       if (!current.window.dock_side && current.window.is_collapsed) {
         await flushPendingSave();
         mergeServerNote(await stashApi.setCollapsed(current.id, false));
+        // The pill had no glass; the expanded note gets it back
+        void stashApi.setWindowGlass(true).catch(() => {});
       }
       await stashApi.raiseCurrentWindowForAttention();
     } catch {
@@ -636,6 +638,8 @@ export function NoteApp() {
         await flushPendingSave();
         if (prefersReducedMotion()) {
           mergeServerNote(await stashApi.setCollapsed(current.id, collapsed));
+          // The backend drops a pill's glass; an expanded note gets it back
+          if (!collapsed) void stashApi.setWindowGlass(true).catch(() => {});
           return done();
         }
       } catch {
@@ -728,7 +732,7 @@ export function NoteApp() {
 
   if (loadError) {
     return (
-      <div className="flex h-full w-full flex-col overflow-hidden rounded-xl border border-white/10 bg-[#1B1D24]/95 text-[#F3F4F6]">
+      <div className="flex h-full w-full flex-col overflow-hidden rounded-lg border border-white/10 bg-[#1B1D24]/95 text-[#F3F4F6]">
         <div
           onMouseDown={(e) => {
             if (e.button !== 0 || (e.target as HTMLElement).closest("button")) {
@@ -828,7 +832,7 @@ export function NoteApp() {
           ? `dock-out-${dock_side}`
           : "";
   const edgeShape =
-    dock_side === "left" ? "rounded-r-xl" : dock_side === "right" ? "rounded-l-xl" : "rounded-xl";
+    dock_side === "left" ? "rounded-r-xl" : dock_side === "right" ? "rounded-l-xl" : "rounded-lg";
 
   const handleSelectColor = (color: ThemeId) => {
     setNote((prev) => (prev ? { ...prev, color } : prev));

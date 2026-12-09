@@ -138,6 +138,40 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     setCollapsed.mockRestore();
   });
 
+  it("with reduced motion, collapse and expand skip the animation and the expanded note gets its glass back", async () => {
+    const matchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("prefers-reduced-motion"),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    const setCollapsed = vi.spyOn(stashApi, "setCollapsed");
+    const setGlass = vi.spyOn(stashApi, "setWindowGlass");
+    try {
+      render(<NoteApp />);
+      expect(await screen.findByPlaceholderText("Başlık...")).toBeInTheDocument();
+      const shell = screen.getByTestId("note-shell");
+
+      fireEvent.mouseEnter(shell);
+      fireEvent.click(screen.getByTitle("Daralt (Ctrl+M)"));
+      await waitFor(() => expect(setCollapsed).toHaveBeenCalledWith("welcome-preview", true));
+      expect(shell.className).not.toContain("note-fold");
+      // Collapsing leaves the glass to the backend, which drops it for the pill
+      expect(setGlass).not.toHaveBeenCalled();
+
+      fireEvent.mouseEnter(shell);
+      fireEvent.click(await screen.findByTitle("Genişlet (Ctrl+M)"));
+      await waitFor(() => expect(setCollapsed).toHaveBeenCalledWith("welcome-preview", false));
+      await waitFor(() => expect(setGlass).toHaveBeenCalledWith(true));
+      expect(setGlass).not.toHaveBeenCalledWith(false);
+    } finally {
+      window.matchMedia = matchMedia;
+      setCollapsed.mockRestore();
+      setGlass.mockRestore();
+    }
+  });
+
   it("detaching lifts the note off its edge, then drops it into place as a free note", async () => {
     await stashApi.setDocked("welcome-preview", "left");
     render(<NoteApp />);
@@ -188,6 +222,7 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
       }
     }
     localStorage.setItem(key, JSON.stringify(notes));
+    const setGlass = vi.spyOn(stashApi, "setWindowGlass");
 
     render(<NoteApp />);
     await waitFor(() => {
@@ -196,6 +231,9 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     await waitFor(async () => {
       expect((await stashApi.getNote("welcome-preview")).window.is_collapsed).toBe(false);
     });
+    // The pill had no glass: the note the reminder expanded asks for it back
+    await waitFor(() => expect(setGlass).toHaveBeenCalledWith(true));
+    setGlass.mockRestore();
 
     fireEvent.pointerDown(screen.getByTestId("note-shell"));
     await waitFor(() => {

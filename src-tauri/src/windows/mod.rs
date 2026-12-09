@@ -9,13 +9,13 @@ use tauri::{
     Size, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
-use crate::models::{utc_now_iso, DockSide, NoteRecord, WindowBounds};
+use crate::models::{utc_now_iso, DockSide, NoteRecord, NoteWindowState, WindowBounds};
 use crate::state::AppState;
 
 pub const MIN_NOTE_WIDTH: f64 = 256.0;
 pub const MIN_NOTE_HEIGHT: f64 = 190.0;
 /// Collapsed notes shrink to a compact title pill; their expanded width is kept in the DB.
-pub const COLLAPSED_HEIGHT: f64 = 36.0;
+pub const COLLAPSED_HEIGHT: f64 = 40.0;
 pub const COLLAPSED_WIDTH: f64 = 204.0;
 /// Edge tabs: a slim strip in the note's color, as wide as the open note's edge spine.
 pub const DOCK_WIDTH: f64 = 30.0;
@@ -50,8 +50,13 @@ pub fn apply_window_vibrancy(window: &WebviewWindow) {
 /// edge: wherever its page is transparent (around the header chips, or the whole window
 /// while it slides in or out) the glass showed as a grey box, and acrylic is costly anyway.
 pub fn set_window_glass(window: &WebviewWindow, enabled: bool) {
-    let _ = window.set_shadow(enabled);
-    if enabled {
+    set_window_backdrop(window, enabled, enabled);
+}
+
+/// The glass (acrylic) and the system shadow behind a window, each on or off.
+pub fn set_window_backdrop(window: &WebviewWindow, glass: bool, shadow: bool) {
+    let _ = window.set_shadow(shadow);
+    if glass {
         apply_window_vibrancy(window);
         return;
     }
@@ -60,6 +65,35 @@ pub fn set_window_glass(window: &WebviewWindow, enabled: bool) {
         let _ = window_vibrancy::clear_acrylic(window);
         let _ = window_vibrancy::clear_mica(window);
     }
+}
+
+/// Whether a note window may have glass: not at a screen edge (see above), and not as a
+/// collapsed pill, whose corners showed the glass as pale edges.
+pub fn window_wants_glass(window: &NoteWindowState) -> bool {
+    window.dock_side.is_none() && !window.is_collapsed
+}
+
+/// Whether a note window has the system shadow: every free note, its pill included.
+pub fn window_wants_shadow(window: &NoteWindowState) -> bool {
+    window.dock_side.is_none()
+}
+
+/// Turns a note window's glass and shadow on as far as its note may have them (see
+/// `window_wants_glass`), or both off. A note that cannot be read gets no glass, so a pill
+/// never gets its pale corners back.
+pub fn set_note_window_glass(app: &AppHandle, window: &WebviewWindow, enabled: bool) {
+    let Some(id) = window.label().strip_prefix("note-") else {
+        set_window_glass(window, enabled);
+        return;
+    };
+    let note = app
+        .try_state::<AppState>()
+        .and_then(|state| state.db.get_note(id).ok().flatten());
+    let (glass, shadow) = match note {
+        Some(note) => (window_wants_glass(&note.window), window_wants_shadow(&note.window)),
+        None => (false, true),
+    };
+    set_window_backdrop(window, enabled && glass, enabled && shadow);
 }
 
 /// Where every window's WebView keeps its browser data: `%LOCALAPPDATA%\Stash`, under the
@@ -464,12 +498,12 @@ fn schedule_reveal_fallback(app: &AppHandle, label: String, should_focus: bool) 
                 }
                 // A free note's page turns its glass back on once it has settled in; this
                 // page never got that far
-                let is_free_note = label
+                let free_note = label
                     .strip_prefix("note-")
                     .and_then(|id| handle.try_state::<AppState>()?.db.get_note(id).ok().flatten())
-                    .is_some_and(|note| note.window.dock_side.is_none());
-                if is_free_note {
-                    set_window_glass(&win, true);
+                    .filter(|note| window_wants_shadow(&note.window));
+                if let Some(note) = free_note {
+                    set_window_backdrop(&win, window_wants_glass(&note.window), true);
                 }
             }
         }
@@ -689,7 +723,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         .decorations(false)
         .transparent(true)
         .visible(false)
-        .shadow(!is_docked)
+        .shadow(window_wants_shadow(&note.window))
         .skip_taskbar(true)
         .always_on_top(note.window.is_pinned || is_docked)
         .resizable(!is_collapsed)
@@ -702,7 +736,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         rail::request_sync(app);
     }
 
-    if !is_docked {
+    if window_wants_glass(&note.window) {
         apply_window_vibrancy(&window);
     }
     state.window_starting(&label);
@@ -1073,6 +1107,8 @@ pub fn set_note_collapsed(
 
     if let Some(win) = win {
         if collapsed {
+            // The pill keeps its shadow but no glass
+            set_window_backdrop(&win, false, true);
             let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
                 COLLAPSED_WIDTH,
                 COLLAPSED_HEIGHT,
@@ -1633,9 +1669,34 @@ pub fn trash_note(app: &AppHandle, note_id: &str) -> Result<NoteRecord, String> 
 #[cfg(test)]
 mod reopen_tests {
     use super::{
-        flush_with_edge, pick_notes_to_reopen, rects_overlap, slide_clear_of, OPEN_NOTE_GAP,
+        flush_with_edge, pick_notes_to_reopen, rects_overlap, slide_clear_of, window_wants_glass,
+        window_wants_shadow, OPEN_NOTE_GAP,
     };
-    use crate::models::DockSide;
+    use crate::models::{DockSide, NoteWindowState};
+
+    fn window_state(collapsed: bool, dock_side: Option<&str>) -> NoteWindowState {
+        let dock = dock_side.map_or("null".to_string(), |side| format!("\"{side}\""));
+        serde_json::from_str(&format!(
+            r#"{{"x": 0.0, "y": 0.0, "width": 340.0, "height": 370.0, "is_pinned": false,
+                "is_open": true, "is_collapsed": {collapsed}, "is_locked": false,
+                "dock_side": {dock}, "opacity": 0.9, "font_scale": 1.0}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_an_expanded_free_note_has_glass_and_a_pill_keeps_its_shadow() {
+        let free = window_state(false, None);
+        assert!(window_wants_glass(&free) && window_wants_shadow(&free));
+
+        // The pill: its corners showed the glass as pale edges, the shadow stays
+        let pill = window_state(true, None);
+        assert!(!window_wants_glass(&pill) && window_wants_shadow(&pill));
+
+        // Beside a screen edge: neither (they showed as a grey box)
+        let docked = window_state(false, Some("right"));
+        assert!(!window_wants_glass(&docked) && !window_wants_shadow(&docked));
+    }
 
     #[test]
     fn a_resized_edge_note_goes_back_flush_with_its_edge() {

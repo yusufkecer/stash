@@ -434,7 +434,7 @@ export function HubApp() {
 
   return (
     <div
-      className="relative flex h-full w-full flex-col overflow-hidden rounded-xl transition-colors duration-150"
+      className="relative flex h-full w-full flex-col overflow-hidden rounded-lg transition-colors duration-150"
       style={{
         backgroundColor: `rgba(${hubTheme.surfaceRgb}, 0.96)`,
         color: hubTheme.text,

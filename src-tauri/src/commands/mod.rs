@@ -534,8 +534,8 @@ pub async fn set_note_docked(
 /// Turns the calling note window's glass and shadow off (just before it fades into its
 /// edge tab) or back on.
 #[tauri::command]
-pub fn set_note_window_glass(window: tauri::WebviewWindow, enabled: bool) {
-    windows::set_window_glass(&window, enabled);
+pub fn set_note_window_glass(app: AppHandle, window: tauri::WebviewWindow, enabled: bool) {
+    windows::set_note_window_glass(&app, &window, enabled);
 }
 
 #[tauri::command]
