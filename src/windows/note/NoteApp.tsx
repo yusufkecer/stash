@@ -8,6 +8,7 @@ import {
 import { NoteEditor } from "@/components/editor/NoteEditor";
 import { NoteTabsBar } from "@/components/note/NoteTabsBar";
 import { NoteTagsBar } from "@/components/note/NoteTagsBar";
+import { ResizeHandles } from "@/components/note/ResizeHandles";
 import { AppearancePopover } from "@/components/titlebar/AppearancePopover";
 import { DockedNoteHeader } from "@/components/titlebar/DockedNoteHeader";
 import { NoteTitlebar } from "@/components/titlebar/NoteTitlebar";
@@ -1023,6 +1024,10 @@ export function NoteApp() {
           </span>
         </div>
       )}
+      {/* Resizing from the note's own borders and corners (not while it is a pill or moving) */}
+      {!is_collapsed && !shellMotion && !isLifting && (
+        <ResizeHandles dockSide={dock_side} color={theme.muted} isHovered={isHovered} />
+      )}
       {!dock_side && <NoteTitlebar
         theme={theme}
         locale={locale}
@@ -1110,7 +1115,7 @@ export function NoteApp() {
         />
       )}
 
-      {/* Multi-Page Note Tabs (only visible when note has 2-3 tabs) */}
+      {/* Multi-Page Note Tabs (only visible when note has 2 or more tabs) */}
       {!is_collapsed && (
         <NoteTabsBar
           theme={theme}

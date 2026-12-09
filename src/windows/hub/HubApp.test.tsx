@@ -18,11 +18,11 @@ describe("HubApp — notes library, search, archive, trash, autostart and backup
     expect(await screen.findByText("Stash'e Hoş Geldin")).toBeInTheDocument();
     expect(screen.getByText("Backend Planı")).toBeInTheDocument();
 
-    // Search text that ONLY exists in welcome note's 2nd tab ("3 sekmeye kadar")
+    // Search text that ONLY exists in welcome note's 2nd tab ("5 sekmeye kadar")
     const searchInput = screen.getByPlaceholderText(
       "Tüm not ve sekmelerde ara... (Ctrl+F)"
     );
-    await user.type(searchInput, "3 sekmeye kadar");
+    await user.type(searchInput, "5 sekmeye kadar");
 
     expect(screen.getByText("Stash'e Hoş Geldin")).toBeInTheDocument();
     expect(screen.queryByText("Backend Planı")).not.toBeInTheDocument();

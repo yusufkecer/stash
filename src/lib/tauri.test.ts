@@ -82,7 +82,7 @@ describe("stashApi — offline mock lifecycle", () => {
     expect(styled.window.font_scale).toBe(1.2);
   });
 
-  it("manages Note Tabs: add (max 3), rename, switch active, delete (min 1)", async () => {
+  it("manages Note Tabs: add (max 5), rename, switch active, delete (min 1)", async () => {
     const note = await stashApi.createNote({ title: "Çoklu Sekme" });
     const tab1 = note.tabs[0].id;
 
@@ -94,9 +94,16 @@ describe("stashApi — offline mock lifecycle", () => {
     expect(withThree.tabs).toHaveLength(3);
     expect(withThree.tabs[2].title).toBe("Sayfa 3");
 
-    // 4th tab must be ignored (max 3)
-    const stillThree = await stashApi.addNoteTab(note.id, "Dördüncü");
-    expect(stillThree.tabs).toHaveLength(3);
+    await stashApi.addNoteTab(note.id, "Dördüncü");
+    const withFive = await stashApi.addNoteTab(note.id, "Beşinci");
+    expect(withFive.tabs).toHaveLength(5);
+
+    // 6th tab must be ignored (max 5)
+    const stillFive = await stashApi.addNoteTab(note.id, "Altıncı");
+    expect(stillFive.tabs).toHaveLength(5);
+    for (const extra of stillFive.tabs.slice(3)) {
+      await stashApi.deleteNoteTab(note.id, extra.id);
+    }
 
     const renamed = await stashApi.renameNoteTab(note.id, withTwo.tabs[1].id, "Notlarım");
     expect(renamed.tabs[1].title).toBe("Notlarım");

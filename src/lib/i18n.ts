@@ -275,7 +275,7 @@ const MESSAGES: Record<AppLocale, Messages> = {
     resetFont: "Sıfırla (%100)",
     edgeDockTitle: "Kenara Sabitle (Side Note)",
     addPageTab: "Sayfa Sekmesi Ekle",
-    maxPagesReached: "En fazla 3 sayfa",
+    maxPagesReached: "En fazla 5 sayfa",
     archive: "Arşivle",
     trash: "Çöp",
 
@@ -457,7 +457,7 @@ const MESSAGES: Record<AppLocale, Messages> = {
     resetFont: "Reset (100%)",
     edgeDockTitle: "Edge Dock (Side Note)",
     addPageTab: "Add Page Tab",
-    maxPagesReached: "Max 3 pages",
+    maxPagesReached: "Max 5 pages",
     archive: "Archive",
     trash: "Trash",
 

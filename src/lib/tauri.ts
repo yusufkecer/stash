@@ -8,6 +8,16 @@ import {
 } from "@tauri-apps/api/window";
 
 import { countNoteChecklistProgress } from "./checklist";
+
+export type ResizeDirection =
+  | "North"
+  | "South"
+  | "East"
+  | "West"
+  | "NorthEast"
+  | "NorthWest"
+  | "SouthEast"
+  | "SouthWest";
 import type { ScreenRect } from "./edgeDock";
 import type {
   CreateNoteInput,
@@ -17,6 +27,7 @@ import type {
   NoteSummary,
   RailSnapshot,
 } from "./types";
+import { MAX_TABS_PER_NOTE } from "./types";
 
 declare global {
   interface Window {
@@ -178,9 +189,9 @@ function loadMockNotes(): NoteRecord[] {
           note_id: "welcome-preview",
           title: "Kısayollar",
           content:
-            "<p>Tek not içinde <strong>3 sekmeye kadar</strong> sayfa tutabilirsin.</p>" +
+            "<p>Tek not içinde <strong>5 sekmeye kadar</strong> sayfa tutabilirsin.</p>" +
             '<pre><code class="language-typescript">Ctrl + Shift + N // Yeni not\nCtrl + L // Kilitle\nCtrl + M // Daralt</code></pre>',
-          plain_text: "Tek not içinde 3 sekmeye kadar sayfa tutabilirsin.",
+          plain_text: "Tek not içinde 5 sekmeye kadar sayfa tutabilirsin.",
           position: 1,
           updated_at: now,
         },
@@ -388,7 +399,7 @@ export const stashApi = {
     if (!isTauriRuntime()) {
       const now = new Date().toISOString();
       return updateMockNote(noteId, (n) => {
-        if (n.tabs.length >= 3) return n;
+        if (n.tabs.length >= MAX_TABS_PER_NOTE) return n;
         const tabId = crypto.randomUUID();
         return {
           ...n,
@@ -897,6 +908,12 @@ export const stashApi = {
   async startWindowDragging(): Promise<void> {
     if (!isTauriRuntime()) return;
     await getCurrentWindow().startDragging();
+  },
+
+  /** Resizes this window from one of its borders or corners, following the pointer. */
+  async startWindowResize(direction: ResizeDirection): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await getCurrentWindow().startResizeDragging(direction);
   },
 
   /** Cursor position in physical pixels (global desktop space). */

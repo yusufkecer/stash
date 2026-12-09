@@ -808,6 +808,29 @@ impl Database {
         Ok(())
     }
 
+    /// Saves the size a docked note was resized to while opened beside its edge. It is
+    /// kept with its pre-dock bounds (the size it opens at and gets back when detached),
+    /// or in width/height for a note docked before those were recorded.
+    pub fn set_dock_open_size(&self, note_id: &str, width: f64, height: f64) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn
+            .execute(
+                "UPDATE note_windows SET pre_dock_width = ?2, pre_dock_height = ?3
+                 WHERE note_id = ?1 AND dock_side IS NOT NULL AND pre_dock_width IS NOT NULL",
+                params![note_id, width, height],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            conn.execute(
+                "UPDATE note_windows SET width = ?2, height = ?3
+                 WHERE note_id = ?1 AND dock_side IS NOT NULL",
+                params![note_id, width, height],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     pub fn set_window_open(&self, note_id: &str, is_open: bool) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -1272,6 +1295,15 @@ mod tests {
         assert_eq!(while_docked.window.x, 500.0);
         assert_eq!(while_docked.window.y, 300.0);
         assert_eq!(while_docked.window.width, 360.0);
+
+        // Resized beside its edge: the size goes to its pre-dock bounds, not width/height
+        db.set_dock_open_size("n1", 420.0, 480.0).unwrap();
+        let resized = db.get_note("n1").unwrap().unwrap();
+        let bounds = resized.window.pre_dock_bounds.unwrap();
+        assert_eq!((bounds.width, bounds.height), (420.0, 480.0));
+        assert_eq!((bounds.x, bounds.y), (100.0, 120.0));
+        assert_eq!(resized.window.width, 360.0);
+        let while_docked = resized;
 
         // Once undocked & expanded, flush_window_geometry persists both width and height
         let mut undocked = while_docked;

@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 
 import { getMessages, type AppLocale } from "@/lib/i18n";
 import type { NoteTheme } from "@/lib/themes";
-import type { NoteTab } from "@/lib/types";
+import { MAX_TABS_PER_NOTE, type NoteTab } from "@/lib/types";
 
 interface NoteTabsBarProps {
   theme: NoteTheme;
@@ -31,6 +31,23 @@ export function NoteTabsBar({
   const t = getMessages(locale);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
+  const stripRef = useRef<HTMLDivElement>(null);
+
+  // A narrow note scrolls its tabs: the active one is always brought into view
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (!strip) return;
+    const reveal = () => {
+      const active = strip.querySelector<HTMLElement>('[data-active="true"]');
+      active?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    };
+    reveal();
+    // Also when the note is resized narrower
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [activeTabId, tabs.length]);
 
   if (tabs.length === 0) {
     return null;
@@ -51,6 +68,17 @@ export function NoteTabsBar({
         backgroundColor: `rgba(${theme.headerRgb}, 0.3)`,
       }}
     >
+      <div
+        ref={stripRef}
+        data-testid="note-tabs-strip"
+        className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+        onWheel={(e) => {
+          // A mouse wheel scrolls the tabs sideways
+          if (e.deltaY !== 0 && e.currentTarget.scrollWidth > e.currentTarget.clientWidth) {
+            e.currentTarget.scrollLeft += e.deltaY;
+          }
+        }}
+      >
       {tabs.map((tab) => {
         const active = tab.id === activeTabId;
         const isEditing = editingId === tab.id;
@@ -64,7 +92,10 @@ export function NoteTabsBar({
               setEditingId(tab.id);
               setDraftTitle(tab.title);
             }}
-            className="group relative flex h-5 max-w-[110px] cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors"
+            data-active={active}
+            className={`group relative flex h-5 min-w-[52px] cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors ${
+              isEditing ? "shrink-0" : "max-w-[110px] shrink"
+            }`}
             style={{
               backgroundColor: active ? theme.activeBg : "transparent",
               color: active ? theme.text : theme.muted,
@@ -98,7 +129,7 @@ export function NoteTabsBar({
                   onDeleteTab(tab.id);
                 }}
                 title={t.closeTabTooltip}
-                className="flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded opacity-0 transition-opacity hover:bg-black/10 group-hover:opacity-75"
+                className="hidden h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded opacity-75 hover:bg-black/10 group-hover:flex"
               >
                 <X size={10} />
               </button>
@@ -107,12 +138,14 @@ export function NoteTabsBar({
         );
       })}
 
-      {!isLocked && tabs.length < 3 && (
+      </div>
+
+      {!isLocked && tabs.length < MAX_TABS_PER_NOTE && (
         <button
           type="button"
           onClick={onAddTab}
           title={t.addPageTooltip}
-          className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-md transition-colors"
+          className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors"
           style={{ color: theme.muted }}
           onMouseEnter={(e) => {
             e.currentTarget.style.backgroundColor = theme.hoverBg;

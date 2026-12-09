@@ -16,7 +16,7 @@ pub const MIN_NOTE_WIDTH: f64 = 256.0;
 pub const MIN_NOTE_HEIGHT: f64 = 190.0;
 /// Collapsed notes shrink to a compact title pill; their expanded width is kept in the DB.
 pub const COLLAPSED_HEIGHT: f64 = 36.0;
-pub const COLLAPSED_WIDTH: f64 = 230.0;
+pub const COLLAPSED_WIDTH: f64 = 204.0;
 /// Edge tabs: a slim strip in the note's color, as wide as the open note's edge spine.
 pub const DOCK_WIDTH: f64 = 30.0;
 pub const DOCK_HEIGHT: f64 = 132.0;
@@ -371,11 +371,59 @@ pub fn start_geometry_flush_loop(app: AppHandle) {
 
             if should_flush {
                 if let Some(state) = app.try_state::<AppState>() {
-                    state.flush_due_window_geometry(std::time::Instant::now());
+                    let resized = state.flush_due_window_geometry(std::time::Instant::now());
+                    for note_id in resized {
+                        keep_dock_open_on_edge(&app, &note_id);
+                    }
                 }
             }
         }
     });
+}
+
+/// A note opened beside its edge was resized: if it was pulled away from its edge (by the
+/// border along the edge), it is put back flush with it. Its edge's tabs make room for it.
+fn keep_dock_open_on_edge(app: &AppHandle, note_id: &str) {
+    let state = app.state::<AppState>();
+    if !state.is_dock_open(note_id) {
+        return;
+    }
+    let Some(note) = state.db.get_note(note_id).ok().flatten() else {
+        return;
+    };
+    let Some(side) = note.window.dock_side else {
+        return;
+    };
+    let Some(win) = app.get_webview_window(&note_window_label(note_id)) else {
+        return;
+    };
+    let Ok(scale) = win.scale_factor() else {
+        return;
+    };
+    let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else {
+        return;
+    };
+    let pos = pos.to_logical::<f64>(scale);
+    let size = size.to_logical::<f64>(scale);
+    let (mx, my, mw, mh) = dock_monitor_rect(app, &note);
+    let (x, y) = flush_with_edge(side, (pos.x, pos.y, size.width, size.height), (mx, my, mw, mh));
+    if (x - pos.x).abs() > 0.5 || (y - pos.y).abs() > 0.5 {
+        let _ = win.set_position(Position::Logical(LogicalPosition::new(x, y)));
+    }
+    rail::request_sync(app);
+}
+
+/// Where a note opened beside `side` sits so it touches its edge, keeping its place along it.
+fn flush_with_edge(
+    side: DockSide,
+    (x, y, w, h): (f64, f64, f64, f64),
+    (mx, my, mw, mh): (f64, f64, f64, f64),
+) -> (f64, f64) {
+    match side {
+        DockSide::Left => (mx, y.clamp(my, (my + mh - h).max(my))),
+        DockSide::Right => ((mx + mw - w).max(mx), y.clamp(my, (my + mh - h).max(my))),
+        DockSide::Top => (x.clamp(mx, (mx + mw - w).max(mx)), my),
+    }
 }
 
 /// Ensures a hidden-until-painted window is revealed even if frontend bootstrap takes longer
@@ -560,7 +608,8 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             // so these moves are not saved over the tab position.
             let (x, y, w, h) = edge_open_place(app, note, side);
             state.set_dock_open(&note.id, true);
-            let _ = existing.set_resizable(false);
+            // Resizable from its borders and corners, like a free note
+            let _ = existing.set_resizable(true);
             let _ = existing.set_min_size(Some(Size::Logical(LogicalSize::new(
                 MIN_NOTE_WIDTH,
                 MIN_NOTE_HEIGHT,
@@ -643,7 +692,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         .shadow(!is_docked)
         .skip_taskbar(true)
         .always_on_top(note.window.is_pinned || is_docked)
-        .resizable(!is_docked && !is_collapsed)
+        .resizable(!is_collapsed)
         .build()
         .map_err(|e| {
             state.set_dock_open(&note.id, false);
@@ -698,6 +747,12 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
 
                 let state = app_handle.state::<AppState>();
                 if state.is_dock_open(&tracked_id) {
+                    // Resized by hand beside its edge: it opens at this size next time. The
+                    // size the app gives it before showing it (fitted to this screen) is not
+                    // the user's and is never saved.
+                    if win.is_visible().unwrap_or(false) {
+                        state.schedule_dock_open_size(&tracked_id, lw, lh);
+                    }
                     return;
                 }
                 state.schedule_window_size(&tracked_id, lw, lh);
@@ -779,13 +834,20 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
     Ok(())
 }
 
-pub fn restore_open_windows(app: &AppHandle) -> Result<(), String> {
+/// Startup. Signing in (`--autostart`) brings back every note left open; starting Stash
+/// by hand opens the Hub instead, and the notes left open are closed (they open from
+/// the Hub again), except "keep open" notes, which cannot be closed. Docked notes keep
+/// their edge tabs either way.
+pub fn restore_open_windows(app: &AppHandle, launched_by_hand: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
     let total = state.db.count_notes()?;
 
     if total == 0 {
         let welcome = state.seed_welcome_note()?;
         open_note_window(app, &welcome)?;
+        if launched_by_hand {
+            open_hub_window(app)?;
+        }
         return Ok(());
     }
 
@@ -795,7 +857,24 @@ pub fn restore_open_windows(app: &AppHandle) -> Result<(), String> {
         .filter(|n| n.window.is_open && !n.is_archived && n.deleted_at.is_none())
         .collect();
 
-    // At startup every note left open comes back (no window limit here)
+    if launched_by_hand {
+        let (kept, closed): (Vec<NoteRecord>, Vec<NoteRecord>) = open_notes
+            .into_iter()
+            .filter(|n| n.window.dock_side.is_none())
+            .partition(|n| n.window.keep_open);
+        for note in &closed {
+            let _ = state.db.set_window_open(&note.id, false);
+        }
+        for note in &kept {
+            let _ = open_note_window(app, note);
+        }
+        rail::request_sync(app);
+        open_hub_window(app)?;
+        emit_notes_changed(app);
+        return Ok(());
+    }
+
+    // At sign-in every note left open comes back (no window limit here)
     reopen_open_notes(app, open_notes, usize::MAX);
     rail::request_sync(app);
 
@@ -1533,7 +1612,30 @@ pub fn trash_note(app: &AppHandle, note_id: &str) -> Result<NoteRecord, String> 
 
 #[cfg(test)]
 mod reopen_tests {
-    use super::{pick_notes_to_reopen, rects_overlap, slide_clear_of, OPEN_NOTE_GAP};
+    use super::{
+        flush_with_edge, pick_notes_to_reopen, rects_overlap, slide_clear_of, OPEN_NOTE_GAP,
+    };
+    use crate::models::DockSide;
+
+    #[test]
+    fn a_resized_edge_note_goes_back_flush_with_its_edge() {
+        let screen = (0.0, 0.0, 1920.0, 1040.0);
+        // Right edge: shrunk from its right border, it moves back against the edge
+        assert_eq!(
+            flush_with_edge(DockSide::Right, (1500.0, 200.0, 300.0, 400.0), screen),
+            (1620.0, 200.0)
+        );
+        // Top edge: its top border pulled down, it goes back up and keeps its x
+        assert_eq!(
+            flush_with_edge(DockSide::Top, (700.0, 60.0, 360.0, 300.0), screen),
+            (700.0, 0.0)
+        );
+        // Left edge: grown past the bottom of the screen, it stays on screen
+        assert_eq!(
+            flush_with_edge(DockSide::Left, (30.0, 900.0, 340.0, 400.0), screen),
+            (0.0, 640.0)
+        );
+    }
 
     #[test]
     fn a_note_opened_next_to_an_open_one_slides_clear_of_it() {

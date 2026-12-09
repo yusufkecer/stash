@@ -299,7 +299,9 @@ pub fn run() {
             reminders::start_reminder_loop(app.handle().clone());
             backups::start_backup_loop(app.handle().clone());
 
-            let _ = windows::restore_open_windows(app.handle());
+            // The autostart entry passes --autostart; a double click on stash.exe does not
+            let launched_by_hand = !std::env::args().any(|arg| arg == "--autostart");
+            let _ = windows::restore_open_windows(app.handle(), launched_by_hand);
 
             Ok(())
         })

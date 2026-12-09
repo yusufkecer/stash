@@ -106,10 +106,6 @@ export function DockedNoteHeader({
   return (
     <div
       data-testid="docked-header"
-      onDoubleClick={(e) => {
-        if ((e.target as HTMLElement).closest("button")) return;
-        onTuck();
-      }}
       className="flex h-[36px] min-w-0 shrink-0 select-none items-center gap-1.5 px-0.5 pb-1.5"
     >
       <button

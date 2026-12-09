@@ -119,3 +119,6 @@ export interface DroppedFileItem {
   name: string;
   is_dir: boolean;
 }
+
+/** Most pages (tabs) one note can have. Same as MAX_TABS_PER_NOTE in src-tauri/src/state.rs. */
+export const MAX_TABS_PER_NOTE = 5;

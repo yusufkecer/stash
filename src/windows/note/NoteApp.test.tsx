@@ -51,7 +51,10 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     const header = screen.getByTestId("docked-header");
     expect(within(header).getByText("Stash'e Hoş Geldin")).toBeInTheDocument();
     expect(screen.queryByTitle("Daralt (Ctrl+M)")).not.toBeInTheDocument();
+    // A double click on the chips does nothing beside the edge; the tuck chip puts it away
     fireEvent.doubleClick(header);
+    expect(setDockOpen).not.toHaveBeenCalledWith("welcome-preview", false);
+    fireEvent.click(within(header).getByTitle("Kenara geri kapat (Esc)"));
     await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
     expect(setCollapsed).not.toHaveBeenCalled();
 

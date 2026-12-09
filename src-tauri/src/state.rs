@@ -13,7 +13,7 @@ use crate::models::{
 
 pub const DEFAULT_NOTE_WIDTH: f64 = 340.0;
 pub const DEFAULT_NOTE_HEIGHT: f64 = 370.0;
-pub const MAX_TABS_PER_NOTE: usize = 3;
+pub const MAX_TABS_PER_NOTE: usize = 5;
 pub const HUB_THEME_SETTING_KEY: &str = "hub_theme";
 pub const APP_LOCALE_SETTING_KEY: &str = "app_locale";
 pub const GEOMETRY_DEBOUNCE_MS: u64 = 300;
@@ -22,6 +22,8 @@ pub const GEOMETRY_DEBOUNCE_MS: u64 = 300;
 pub struct PendingGeometry {
     pub pos: Option<(f64, f64)>,
     pub size: Option<(f64, f64)>,
+    /// New size of a docked note resized while opened beside its edge
+    pub dock_size: Option<(f64, f64)>,
     pub deadline: Instant,
 }
 
@@ -145,6 +147,7 @@ impl AppState {
             .or_insert(PendingGeometry {
                 pos: Some((x, y)),
                 size: None,
+                dock_size: None,
                 deadline,
             });
         cvar.notify_one();
@@ -162,9 +165,37 @@ impl AppState {
             .or_insert(PendingGeometry {
                 pos: None,
                 size: Some((width, height)),
+                dock_size: None,
                 deadline,
             });
         cvar.notify_one();
+    }
+
+    /// A docked note resized while opened beside its edge: it opens at this size next
+    /// time and keeps it when it is detached.
+    pub fn schedule_dock_open_size(&self, note_id: &str, width: f64, height: f64) {
+        let (lock, cvar) = &*self.pending_geometry;
+        let mut map = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let deadline = Instant::now() + Duration::from_millis(GEOMETRY_DEBOUNCE_MS);
+        map.entry(note_id.to_string())
+            .and_modify(|entry| {
+                entry.dock_size = Some((width, height));
+                entry.deadline = deadline;
+            })
+            .or_insert(PendingGeometry {
+                pos: None,
+                size: None,
+                dock_size: Some((width, height)),
+                deadline,
+            });
+        cvar.notify_one();
+    }
+
+    fn persist_geometry(&self, note_id: &str, geom: &PendingGeometry) {
+        let _ = self.db.flush_window_geometry(note_id, geom.pos, geom.size);
+        if let Some((width, height)) = geom.dock_size {
+            let _ = self.db.set_dock_open_size(note_id, width, height);
+        }
     }
 
     /// Immediately persists and clears any debounced Move/Resize entry for `note_id`.
@@ -175,7 +206,7 @@ impl AppState {
             map.remove(note_id)
         };
         if let Some(geom) = pending {
-            let _ = self.db.flush_window_geometry(note_id, geom.pos, geom.size);
+            self.persist_geometry(note_id, &geom);
         }
     }
 
@@ -187,12 +218,14 @@ impl AppState {
             map.drain().collect()
         };
         for (note_id, geom) in drained {
-            let _ = self.db.flush_window_geometry(&note_id, geom.pos, geom.size);
+            self.persist_geometry(&note_id, &geom);
         }
     }
 
     /// Flushes entries whose debounce deadline has elapsed. Used by the single background worker.
-    pub fn flush_due_window_geometry(&self, now: Instant) {
+    /// Returns the docked notes whose size was saved, so their window can be put back
+    /// flush with its edge.
+    pub fn flush_due_window_geometry(&self, now: Instant) -> Vec<String> {
         let due: Vec<(String, PendingGeometry)> = {
             let (lock, _) = &*self.pending_geometry;
             let mut map = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -209,9 +242,14 @@ impl AppState {
             }
             out
         };
+        let mut resized_docked = Vec::new();
         for (note_id, geom) in due {
-            let _ = self.db.flush_window_geometry(&note_id, geom.pos, geom.size);
+            self.persist_geometry(&note_id, &geom);
+            if geom.dock_size.is_some() {
+                resized_docked.push(note_id);
+            }
         }
+        resized_docked
     }
 
     pub fn seed_welcome_note(&self) -> Result<NoteRecord, String> {
@@ -239,7 +277,7 @@ impl AppState {
         .to_string();
 
         let tab2_html = concat!(
-            "<p>Tek bir yapışkan not içinde <strong>3 sekmeye kadar</strong> farklı sayfalar tutabilirsin.</p>",
+            "<p>Tek bir yapışkan not içinde <strong>5 sekmeye kadar</strong> farklı sayfalar tutabilirsin.</p>",
             "<pre><code class=\"language-typescript\">// Kısayollar\n",
             "Ctrl + Shift + N  // Yeni not\n",
             "Ctrl + L          // Kilitle / Aç\n",
@@ -248,7 +286,7 @@ impl AppState {
         )
         .to_string();
 
-        let tab2_plain = "Tek bir yapışkan not içinde 3 sekmeye kadar farklı sayfalar tutabilirsin. Kısayollar: Ctrl+Shift+N, Ctrl+L, Ctrl+M, Ctrl+Scroll.".to_string();
+        let tab2_plain = "Tek bir yapışkan not içinde 5 sekmeye kadar farklı sayfalar tutabilirsin. Kısayollar: Ctrl+Shift+N, Ctrl+L, Ctrl+M, Ctrl+Scroll.".to_string();
 
         let note = NoteRecord {
             id: note_id.clone(),
