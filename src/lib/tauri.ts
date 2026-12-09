@@ -1065,10 +1065,11 @@ export const stashApi = {
   },
 
   /** Turns this note window's glass and shadow off or on (off while it fades away into
-   *  its edge tab: they would linger as an empty grey box). */
-  async setWindowGlass(enabled: boolean): Promise<void> {
+   *  its edge tab: they would linger as an empty grey box). `keepShadow` turns only the
+   *  glass off and leaves the shadow, whose toggling jolts the window (while it folds). */
+  async setWindowGlass(enabled: boolean, options?: { keepShadow?: boolean }): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke("set_note_window_glass", { enabled });
+    await invoke("set_note_window_glass", { enabled, keepShadow: options?.keepShadow ?? false });
   },
 
   /** The backend showed this (docked) window again beside its edge: play the opening. */

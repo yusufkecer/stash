@@ -121,11 +121,27 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     // A double click folds it once
     fireEvent.click(screen.getByTitle("Daralt (Ctrl+M)"));
     fireEvent.click(screen.getByTitle("Daralt (Ctrl+M)"));
-    // The fold plays before the window shrinks
+    // The fold plays before the window shrinks, with the pill fading in over the note so
+    // the real pill that takes its place looks the same
     await waitFor(() => expect(shell.className).toContain("note-fold"));
     expect(setCollapsed).not.toHaveBeenCalled();
+    const replica = screen.getByTestId("pill-replica");
+    expect(replica).toHaveAttribute("aria-hidden");
+    // Last in the shell, so the note's own title bar stays its first child (the one that
+    // cross-fades with the copy)
+    expect(shell.lastElementChild).toBe(replica);
+    expect(shell.firstElementChild?.tagName).toBe("HEADER");
+    // No background of its own (the note's shows through, as under the real pill), and only
+    // drawn: no button tooltips that would double the real title bar's
+    expect(replica.style.backgroundColor).toBe("");
+    expect(replica.querySelector("[title]")).toBeNull();
+    expect(screen.getAllByTitle("Daralt (Ctrl+M)")).toHaveLength(1);
     await waitFor(() => expect(setCollapsed).toHaveBeenCalledWith("welcome-preview", true));
+    // Held folded (pill copy on top) until the window is pill-sized
+    expect(shell.className).toContain("note-folded");
+    expect(screen.getByTestId("pill-replica")).toBeInTheDocument();
     await waitFor(() => expect(shell.className).not.toContain("note-fold"));
+    expect(screen.queryByTestId("pill-replica")).not.toBeInTheDocument();
     expect(setCollapsed).toHaveBeenCalledTimes(1);
 
     // Expanding: held folded while the window grows, then unfolds and settles
@@ -133,7 +149,10 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     fireEvent.click(screen.getByTitle("Genişlet (Ctrl+M)"));
     await waitFor(() => expect(setCollapsed).toHaveBeenCalledWith("welcome-preview", false));
     await waitFor(() => expect(shell.className).toContain("note-unfold"));
+    // The pill copy fades out over the opening note
+    expect(screen.getByTestId("pill-replica")).toBeInTheDocument();
     await waitFor(() => expect(shell.className).not.toMatch(/note-(unfold|folded)/));
+    expect(screen.queryByTestId("pill-replica")).not.toBeInTheDocument();
     expect(screen.getByTestId("note-shell")).toBe(shell);
     setCollapsed.mockRestore();
   });
@@ -283,12 +302,10 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
       expect((await stashApi.getNote("welcome-preview")).window.is_obscured).toBe(true);
     });
 
-    // Shown for now; "Hide again" or leaving the window hides it
+    // Shown for now, with no extra button; leaving the window hides it again
     fireEvent.click(screen.getByRole("button", { name: "Göster" }));
     expect(content).not.toHaveAttribute("aria-hidden");
-    fireEvent.click(screen.getByRole("button", { name: "Tekrar gizle" }));
-    expect(content).toHaveAttribute("aria-hidden", "true");
-    fireEvent.click(screen.getByRole("button", { name: "Göster" }));
+    expect(screen.queryByRole("button", { name: "Tekrar gizle" })).not.toBeInTheDocument();
     act(() => void window.dispatchEvent(new Event("blur")));
     expect(content).toHaveAttribute("aria-hidden", "true");
 
@@ -302,7 +319,7 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     // Searching a hidden note (Ctrl+F) shows it; closing the search does not show it again
     fireEvent.keyDown(window, { key: "f", ctrlKey: true });
     await waitFor(() => expect(content).not.toHaveAttribute("aria-hidden"));
-    fireEvent.click(screen.getByRole("button", { name: "Tekrar gizle" }));
+    act(() => void window.dispatchEvent(new Event("blur")));
     fireEvent.keyDown(window, { key: "f", ctrlKey: true });
     expect(content).toHaveAttribute("aria-hidden", "true");
 
@@ -352,6 +369,10 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
       expect(screen.queryByPlaceholderText("Başlık...")).not.toBeInTheDocument();
       expect(screen.getByTitle("Genişlet (Ctrl+M)")).toBeInTheDocument();
     });
+    // The fold is over (a click while it still plays is ignored)
+    await waitFor(() =>
+      expect(screen.getByTestId("note-shell").className).not.toMatch(/note-fold/)
+    );
 
     // Expand back
     await user.click(screen.getByTitle("Genişlet (Ctrl+M)"));

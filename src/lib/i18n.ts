@@ -97,7 +97,6 @@ export interface Messages {
   obscureNote: string;
   unobscureNote: string;
   revealContent: string;
-  hideContentAgain: string;
   obscuredPreview: string;
   archive: string;
   trash: string;
@@ -284,7 +283,6 @@ const MESSAGES: Record<AppLocale, Messages> = {
     obscureNote: "İçeriği gizle",
     unobscureNote: "Gizlemeyi kapat",
     revealContent: "Göster",
-    hideContentAgain: "Tekrar gizle",
     obscuredPreview: "Gizli not",
     archive: "Arşivle",
     trash: "Çöp",
@@ -471,7 +469,6 @@ const MESSAGES: Record<AppLocale, Messages> = {
     obscureNote: "Hide content",
     unobscureNote: "Stop hiding",
     revealContent: "Show",
-    hideContentAgain: "Hide again",
     obscuredPreview: "Hidden note",
     archive: "Archive",
     trash: "Trash",

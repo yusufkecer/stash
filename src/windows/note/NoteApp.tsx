@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bell, EyeOff, Lock, X } from "lucide-react";
+import { Bell, Lock, X } from "lucide-react";
 
 import {
   CommandPalette,
@@ -60,6 +60,22 @@ const FOLD_MS = 190;
 const UNFOLD_MS = 300;
 const LIFT_MS = 150;
 const SETTLE_MS = 340;
+
+/**
+ * Resolves once the window has taken its new size after a collapse (the pill) or an expand,
+ * or after a short wait: the backend resizes it, and the page must not swap layouts before.
+ */
+function waitForWindowSize(pill: boolean, timeoutMs = 300): Promise<void> {
+  return new Promise((resolve) => {
+    const started = performance.now();
+    const check = () => {
+      const there = pill ? window.innerHeight <= 60 : window.innerHeight > 60;
+      if (there || performance.now() - started > timeoutMs) resolve();
+      else requestAnimationFrame(check);
+    };
+    check();
+  });
+}
 
 function prefersReducedMotion() {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -645,13 +661,19 @@ export function NoteApp() {
       } catch {
         return done();
       }
-      await stashApi.setWindowGlass(false).catch(() => {});
+      // Only the glass goes: the shadow stays, as turning it off and on jolts the window
+      await stashApi.setWindowGlass(false, { keepShadow: true }).catch(() => {});
       const restoreGlass = () => void stashApi.setWindowGlass(true).catch(() => {});
       if (collapsed) {
+        // The pill fades in over the folding note, so the real one looks the same
         setShellMotion({ kind: "fold" });
         await new Promise((resolve) => window.setTimeout(resolve, FOLD_MS));
+        // Held folded until the window is pill-sized: before that the pill's layout would
+        // fill the whole window for a frame
+        setShellMotion({ kind: "folded" });
         try {
           mergeServerNote(await stashApi.setCollapsed(current.id, true));
+          await waitForWindowSize(true);
         } catch {
           // Stays expanded
         }
@@ -670,6 +692,7 @@ export function NoteApp() {
       }
       const start = () =>
         setShellMotion((m) => (m?.kind === "folded" ? { kind: "unfold" } : m));
+      await waitForWindowSize(false);
       requestAnimationFrame(() => requestAnimationFrame(start));
       window.setTimeout(start, 60);
       window.setTimeout(() => {
@@ -1281,20 +1304,9 @@ export function NoteApp() {
           />
 
           {/* Quiet status strip: active reminder, lock badge, or zoom toast */}
-          {(is_locked || hasActiveReminder || zoomToast !== null || (is_obscured && isRevealed)) && (
+          {(is_locked || hasActiveReminder || zoomToast !== null) && (
             <div className="mt-1.5 flex shrink-0 items-center justify-between gap-2 text-[11px] select-none">
               <div className="flex flex-wrap items-center gap-1.5">
-                {is_obscured && isRevealed && (
-                  <button
-                    type="button"
-                    onClick={() => setIsRevealed(false)}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 font-medium"
-                    style={{ backgroundColor: theme.hoverBg, color: theme.muted }}
-                  >
-                    <EyeOff size={10} />
-                    {t.hideContentAgain}
-                  </button>
-                )}
                 {is_locked && (
                   <span
                     className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium"
@@ -1358,6 +1370,46 @@ export function NoteApp() {
         extraActions={paletteActions}
         onClose={() => setIsPaletteOpen(false)}
       />
+      {/* The pill drawn over the folding note, exactly where and how the real pill will be.
+          Last child, so the note's title bar stays the shell's first child: the one it
+          cross-fades with */}
+      {!dock_side && shellMotion && (shellMotion.kind === "fold" || shellMotion.kind === "folded" || shellMotion.kind === "unfold") && (
+        <div
+          aria-hidden
+          inert
+          data-testid="pill-replica"
+          className="pill-replica"
+          style={{
+            // No background of its own: the note's shows through, as under the real pill
+            borderRight: `1px solid ${theme.border}`,
+            borderBottom: `1px solid ${theme.border}`,
+          }}
+        >
+          <NoteTitlebar
+            decorative
+            theme={theme}
+            locale={locale}
+            title={title}
+            isHovered={false}
+            isPinned={is_pinned}
+            isLocked={is_locked}
+            isKeepOpen={keep_open}
+            isCollapsed
+            hasReminder={hasActiveReminder}
+            isReminderOpen={false}
+            isAppearanceOpen={false}
+            onNewNote={() => {}}
+            onOpenHub={() => {}}
+            onTogglePin={() => {}}
+            onToggleLock={() => {}}
+            onToggleKeepOpen={() => {}}
+            onToggleCollapse={() => {}}
+            onToggleReminder={() => {}}
+            onToggleAppearance={() => {}}
+            onClose={() => {}}
+          />
+        </div>
+      )}
     </div>
   );
 

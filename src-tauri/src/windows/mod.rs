@@ -79,11 +79,17 @@ pub fn window_wants_shadow(window: &NoteWindowState) -> bool {
 }
 
 /// Turns a note window's glass and shadow on as far as its note may have them (see
-/// `window_wants_glass`), or both off. A note that cannot be read gets no glass, so a pill
-/// never gets its pale corners back.
-pub fn set_note_window_glass(app: &AppHandle, window: &WebviewWindow, enabled: bool) {
+/// `window_wants_glass`), or off; with `keep_shadow` only the glass goes (turning the
+/// shadow off and on shifts the window's content by a pixel for a moment). A note that cannot
+/// be read gets no glass, so a pill never gets its pale corners back.
+pub fn set_note_window_glass(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    enabled: bool,
+    keep_shadow: bool,
+) {
     let Some(id) = window.label().strip_prefix("note-") else {
-        set_window_glass(window, enabled);
+        set_window_backdrop(window, enabled, enabled || keep_shadow);
         return;
     };
     let note = app
@@ -93,7 +99,7 @@ pub fn set_note_window_glass(app: &AppHandle, window: &WebviewWindow, enabled: b
         Some(note) => (window_wants_glass(&note.window), window_wants_shadow(&note.window)),
         None => (false, true),
     };
-    set_window_backdrop(window, enabled && glass, enabled && shadow);
+    set_window_backdrop(window, enabled && glass, (enabled || keep_shadow) && shadow);
 }
 
 /// Where every window's WebView keeps its browser data: `%LOCALAPPDATA%\Stash`, under the
