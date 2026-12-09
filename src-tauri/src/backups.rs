@@ -209,6 +209,24 @@ pub fn list_backups(backups_dir: &Path) -> Result<Vec<BackupInfo>, String> {
     Ok(list.into_iter().map(|(_, info)| info).collect())
 }
 
+/// The text of every backup file in the folder. The attachment cleanup keeps the pictures
+/// these still show, so restoring a backup (a note deleted for good, too) brings them back.
+pub fn backup_file_texts(backups_dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(backups_dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(BackupKind::of_file)
+                .is_some()
+        })
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .collect()
+}
+
 /// Reads the notes of one backup, by its file name (never a path).
 pub fn read_backup(backups_dir: &Path, name: &str) -> Result<Vec<NoteRecord>, String> {
     let name = name.trim();
@@ -307,7 +325,11 @@ pub fn start_backup_loop(app: AppHandle) {
                 if let Err(err) = run_daily_backup(&state.db, &state.backups_dir) {
                     eprintln!("Automatic backup failed: {err}");
                 }
-                let _ = attachments::cleanup_orphan_attachments(&state.db, &state.attachments_dir);
+                let _ = attachments::cleanup_orphan_attachments(
+                    &state.db,
+                    &state.attachments_dir,
+                    &state.backups_dir,
+                );
             }
             std::thread::sleep(Duration::from_secs(12 * 60 * 60));
         }

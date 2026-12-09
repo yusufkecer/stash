@@ -107,7 +107,7 @@ so *Start automatically with Windows* keeps pointing at the installed app.
 | :--- | :--- |
 | Notes database (SQLite) | `%APPDATA%\Stash\stash.db` |
 | Pasted images | `%APPDATA%\Stash\attachments\` |
-| Backups (JSON): daily for the last 7 days, on request, and before risky AI changes | `%APPDATA%\Stash\backups\` |
+| Backups (JSON): daily for the last 7 days, on request, before risky AI changes, and notes an AI assistant deleted for good | `%APPDATA%\Stash\backups\` |
 | App (setup install folder) | `%LOCALAPPDATA%\Stash\` |
 
 Notes never leave your computer. Export to Markdown or JSON, or import a JSON backup, from the Hub.
@@ -144,7 +144,8 @@ Other clients take the same command with the `mcp` argument. Running a portable 
 
 Tools: `search_notes`, `get_note`, `list_tags`, `create_note`, `update_note`, `append_to_note`, `add_tab`,
 `set_reminder`, `archive_note`, `trash_note`, `restore_note`, `delete_permanently`, `bulk_update_notes`,
-`create_backup`, `list_backups`, `restore_backup`. Note content goes in and comes out as Markdown.
+`create_backup`, `list_backups`, `restore_backup`. Note content goes in and comes out as Markdown; underline,
+text and highlight colors, pictures and file links stay as they were when an assistant rewrites a note.
 
 What keeps your notes safe:
 - Deleting goes through the trash: `delete_permanently` only removes notes already in the trash.
@@ -152,9 +153,12 @@ What keeps your notes safe:
 - Right before a bulk change or a restore, a backup is taken (`stash-safety-*.json`, the last 20 are kept).
   A note deleted for good is first saved on its own (`stash-deleted-*.json`), and those are never pruned.
   Backups you ask for (`stash-manual-*.json`) are never pruned. Restoring never overwrites a note edited since the backup.
+  Pasted pictures stay as long as a backup still shows them, so a restored note gets them back too.
 - A note you are typing in is not changed under you: the assistant is told to try again in a moment.
+  If Stash runs as administrator and the AI app does not (or the other way round), they cannot talk,
+  so the assistant's changes to existing notes are refused; run both the same way.
 - Hidden notes are found by title and tags only, and their text is not shared unless you ask for it.
-  Locked notes keep their text.
+  Locked notes keep their text, and notes in the trash must be restored before they are changed.
 - An assistant cannot make the app load pictures from the web or add shortcuts to files on your computer:
   only pictures and file links a note already has come back when it rewrites the note.
 
@@ -258,7 +262,7 @@ böylece *Windows ile otomatik başlat* kurulu uygulamayı göstermeye devam ede
 | :--- | :--- |
 | Not veritabanı (SQLite) | `%APPDATA%\Stash\stash.db` |
 | Yapıştırılan görseller | `%APPDATA%\Stash\attachments\` |
-| Yedekler (JSON): son 7 günün günlükleri, istek üzerine alınanlar ve riskli yapay zekâ değişikliklerinden öncekiler | `%APPDATA%\Stash\backups\` |
+| Yedekler (JSON): son 7 günün günlükleri, istek üzerine alınanlar, riskli yapay zekâ değişikliklerinden öncekiler ve bir yapay zekâ asistanının kalıcı olarak sildiği notlar | `%APPDATA%\Stash\backups\` |
 | Uygulama (kurulum klasörü) | `%LOCALAPPDATA%\Stash\` |
 
 Notların bilgisayarından hiç çıkmaz. Hub'dan Markdown veya JSON olarak dışa aktarabilir, JSON yedeği içe aktarabilirsin.
@@ -295,7 +299,8 @@ Diğer istemciler de aynı komutu `mcp` argümanıyla kullanır. Tek başına bi
 
 Araçlar: `search_notes`, `get_note`, `list_tags`, `create_note`, `update_note`, `append_to_note`, `add_tab`,
 `set_reminder`, `archive_note`, `trash_note`, `restore_note`, `delete_permanently`, `bulk_update_notes`,
-`create_backup`, `list_backups`, `restore_backup`. Not içeriği Markdown olarak girer ve çıkar.
+`create_backup`, `list_backups`, `restore_backup`. Not içeriği Markdown olarak girer ve çıkar; asistan bir notu yeniden
+yazarken altı çizili yazılar, yazı ve vurgu renkleri, görseller ve dosya bağlantıları olduğu gibi kalır.
 
 Notlarını koruyan kurallar:
 - Silme çöpten geçer: `delete_permanently` yalnızca zaten çöpte olan notları siler.
@@ -303,9 +308,12 @@ Notlarını koruyan kurallar:
 - Toplu değişiklik ya da geri yüklemeden hemen önce yedek alınır (`stash-safety-*.json`, son 20'si tutulur).
   Kalıcı olarak silinen not önce tek başına kaydedilir (`stash-deleted-*.json`); bunlar hiç silinmez.
   İstediğin yedekler (`stash-manual-*.json`) hiç silinmez. Geri yükleme, yedekten sonra düzenlenmiş bir notun üstüne yazmaz.
+  Yapıştırılan görseller bir yedek onları gösterdiği sürece silinmez; geri yüklenen not görselleriyle birlikte gelir.
 - Yazmakta olduğun not altından değiştirilmez: asistana biraz sonra yeniden denemesi söylenir.
+  Stash yönetici olarak çalışıp yapay zekâ uygulaması çalışmıyorsa (ya da tersi) ikisi konuşamaz;
+  bu durumda asistanın mevcut notlardaki değişiklikleri reddedilir. İkisini de aynı şekilde çalıştır.
 - Gizli notlar yalnızca başlık ve etiketle bulunur; sen istemedikçe metinleri paylaşılmaz.
-  Kilitli notların metni değişmez.
+  Kilitli notların metni değişmez; çöpteki notlar değiştirilmeden önce geri yüklenmelidir.
 - Asistan uygulamaya internetten görsel yükletemez, bilgisayarındaki dosyalara kısayol ekleyemez:
   bir notu yeniden yazarken yalnızca notta zaten olan görseller ve dosya bağlantıları geri gelir.
 
