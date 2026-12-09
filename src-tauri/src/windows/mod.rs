@@ -1241,7 +1241,10 @@ pub fn set_note_docked(
                     let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
-                    // Its glass comes back once the note has settled in (set_note_window_glass)
+                    // A free note gets its shadow now, while the window is hidden: turning it
+                    // on after the drop shifted the window for a moment. Only the glass waits
+                    // until the note has settled in (set_note_window_glass).
+                    set_window_backdrop(&win, false, true);
                     schedule_reveal_fallback(app, label.clone(), true);
                 }
                 // Detached straight from its tab: it gets a window again
@@ -1574,7 +1577,10 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
                     )));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
-                    // Its glass comes back once the note has settled in (set_note_window_glass)
+                    // A free note gets its shadow now, while the window is hidden: turning it
+                    // on after the drop shifted the window for a moment. Only the glass waits
+                    // until the note has settled in (set_note_window_glass).
+                    set_window_backdrop(&win, false, true);
                     schedule_reveal_fallback(app, label.clone(), true);
                 }
                 // A tucked tab turns back into a free note with a window of its own
