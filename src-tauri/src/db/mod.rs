@@ -1558,7 +1558,9 @@ mod tests {
         archived.is_archived = true;
         db.upsert_note(&archived).unwrap();
 
-        db.upsert_note(&sample_note("free", "Serbest", now)).unwrap();
+        let mut free = sample_note("free", "Serbest", now);
+        free.window.dock_side = None;
+        db.upsert_note(&free).unwrap();
 
         let tabs = db.list_docked_tabs().unwrap();
         assert_eq!(tabs.len(), 1);
