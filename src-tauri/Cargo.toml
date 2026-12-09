@@ -1,6 +1,6 @@
 [package]
 name = "stash"
-version = "0.3.1"
+version = "0.3.2"
 description = "Modern, lightweight offline desktop sticky notes app"
 authors = ["Stash"]
 edition = "2021"
