@@ -197,6 +197,30 @@ fn migrate_legacy_data_if_needed(
     Ok(())
 }
 
+/// Settings key holding the version of Stash that last started.
+const LAST_RUN_VERSION_KEY: &str = "last_run_version";
+
+/// Whether this start is the first one after Stash was updated. Records this version,
+/// so the next start is an ordinary one.
+fn first_start_after_update(app: &tauri::App) -> bool {
+    let version = app.package_info().version.to_string();
+    let state = app.state::<AppState>();
+    let previous = state.db.get_setting(LAST_RUN_VERSION_KEY).ok().flatten();
+    let has_notes = state.db.count_notes().map_or(false, |count| count > 0);
+    let _ = state.db.set_setting(LAST_RUN_VERSION_KEY, &version);
+    is_update(previous.as_deref(), &version, has_notes)
+}
+
+/// Another version ran before this one. With no version recorded, notes already in the
+/// database mean an older Stash (from before versions were recorded) used it; none means
+/// a fresh install.
+fn is_update(previous: Option<&str>, current: &str, has_notes: bool) -> bool {
+    match previous {
+        Some(previous) => previous != current,
+        None => has_notes,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -299,9 +323,23 @@ pub fn run() {
             reminders::start_reminder_loop(app.handle().clone());
             backups::start_backup_loop(app.handle().clone());
 
-            // The autostart entry passes --autostart; a double click on stash.exe does not
+            // Sign-in autostart points at this copy of Stash: a new setup installs it in
+            // another folder than an older stash.exe, and a moved stash.exe changes its path
+            #[cfg(not(debug_assertions))]
+            {
+                use tauri_plugin_autostart::ManagerExt;
+                let autostart = app.autolaunch();
+                if autostart.is_enabled().unwrap_or(false) {
+                    let _ = autostart.enable();
+                }
+            }
+
+            // The autostart entry passes --autostart; a double click on stash.exe does not.
+            // The first start of a new version (the setup's "run Stash" at the end, or the
+            // new stash.exe) brings the open notes back like a sign-in does.
             let launched_by_hand = !std::env::args().any(|arg| arg == "--autostart");
-            let _ = windows::restore_open_windows(app.handle(), launched_by_hand);
+            let just_updated = first_start_after_update(app);
+            let _ = windows::restore_open_windows(app.handle(), launched_by_hand && !just_updated);
 
             Ok(())
         })
@@ -338,6 +376,16 @@ mod migration_tests {
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::create_dir_all(&target).unwrap();
         (legacy, target)
+    }
+
+    #[test]
+    fn only_an_update_restores_the_open_notes() {
+        // Updated, or an older Stash without a recorded version used this database
+        assert!(is_update(Some("0.3.0"), "0.3.1", true));
+        assert!(is_update(None, "0.3.0", true));
+        // A fresh install, and an ordinary start of the same version
+        assert!(!is_update(None, "0.3.0", false));
+        assert!(!is_update(Some("0.3.0"), "0.3.0", true));
     }
 
     #[test]

@@ -93,7 +93,7 @@ cd src-tauri && cargo test
 # Launch desktop app in dev mode
 npm run tauri dev
 
-# Build Windows installers (.exe / NSIS / .msi)
+# Build the Windows setup (NSIS, *-setup.exe)
 npm run tauri build
 ```
 
@@ -101,8 +101,9 @@ npm run tauri build
 
 [`.github/workflows/ci-build.yml`](.github/workflows/ci-build.yml) runs on every push to `main`, pull request, and manual dispatch:
 1. Executes frontend tests (`npm test`), TypeScript/Vite build (`npm run build`), and Rust unit tests (`cargo test`).
-2. Builds `stash.exe`, NSIS (`*-setup.exe`), and MSI (`*.msi`) packages on `windows-latest` and uploads them as workflow artifacts.
-3. Automatically publishes a GitHub Release when a `v*` tag is pushed (e.g., `git tag v0.2.0 && git push origin v0.2.0`).
+2. Builds the NSIS setup (`Stash_<version>_x64-setup.exe`) on `windows-latest` and uploads it as a workflow artifact.
+3. Publishes a GitHub Release with the setup when a `v*` tag is pushed. Bump the version in `package.json` (`tauri.conf.json` reads it from there) and in `src-tauri/Cargo.toml`; the tag must match it, e.g. version `0.3.0` → `git tag v0.3.0 && git push origin v0.3.0`.
+4. To update, quit Stash from the tray icon, then run the new setup over the installed one: notes and settings stay, and the notes that were open come back. (A running Stash is closed by the setup, which can cut off the last moment of typing.) When moving from a standalone `stash.exe` to the setup, delete the old `stash.exe` afterwards, so sign-in autostart keeps pointing at the installed app.
 
 ---
 
@@ -170,7 +171,7 @@ npm test                 # Frontend testlerini çalıştır (Vitest)
 npm run build            # TypeScript + Vite üretim derlemesi
 cd src-tauri; cargo test # Rust backend & SQLite testleri
 npm run tauri dev        # Geliştirme modunda başlat
-npm run tauri build      # Windows (.exe / NSIS / .msi) paketi derle
+npm run tauri build      # Windows kurulumunu (NSIS) derle
 ```
 
 </details>
