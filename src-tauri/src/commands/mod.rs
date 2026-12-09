@@ -20,21 +20,39 @@ use crate::state::{
 use crate::tray;
 use crate::windows;
 
+/// macOS executable and installer bundle types that exist as directories on disk.
+const DANGEROUS_BUNDLE_EXTENSIONS: &[&str] = &[
+    "action",
+    "app",
+    "mpkg",
+    "pkg",
+    "scptd",
+    "workflow",
+];
+
 const DANGEROUS_EXECUTABLE_EXTENSIONS: &[&str] = &[
+    "action",
     "ade",
     "adp",
+    "app",
+    "applescript",
     "application",
     "appref-ms",
     "appx",
+    "bash",
     "bat",
     "chm",
     "cmd",
     "com",
+    "command",
     "cpl",
     "diagcab",
+    "dmg",
+    "dylib",
     "exe",
     "gadget",
     "hta",
+    "inetloc",
     "inf",
     "ins",
     "iso",
@@ -44,6 +62,7 @@ const DANGEROUS_EXECUTABLE_EXTENSIONS: &[&str] = &[
     "jse",
     "library-ms",
     "lnk",
+    "mpkg",
     "msc",
     "msh",
     "msh1",
@@ -54,6 +73,7 @@ const DANGEROUS_EXECUTABLE_EXTENSIONS: &[&str] = &[
     "msp",
     "mst",
     "pif",
+    "pkg",
     "ps1",
     "ps1xml",
     "ps2",
@@ -64,11 +84,16 @@ const DANGEROUS_EXECUTABLE_EXTENSIONS: &[&str] = &[
     "pyw",
     "reg",
     "scf",
+    "scpt",
+    "scptd",
     "scr",
     "searchconnector-ms",
     "settingcontent-ms",
+    "sh",
     "shb",
     "shs",
+    "terminal",
+    "tool",
     "url",
     "vb",
     "vbe",
@@ -76,11 +101,15 @@ const DANGEROUS_EXECUTABLE_EXTENSIONS: &[&str] = &[
     "vhd",
     "vhdx",
     "vxd",
+    "webloc",
+    "workflow",
     "wsc",
     "wsf",
     "wsh",
+    "zsh",
 ];
 
+#[cfg(windows)]
 fn has_ntfs_ads_colon(trimmed: &str) -> bool {
     // Allow drive letter colon at index 1 (e.g. `C:\...`), reject any subsequent colon (NTFS ADS)
     let rest = if trimmed.as_bytes().get(1) == Some(&b':')
@@ -93,20 +122,53 @@ fn has_ntfs_ads_colon(trimmed: &str) -> bool {
     rest.contains(':')
 }
 
+#[cfg(not(windows))]
+fn has_ntfs_ads_colon(_trimmed: &str) -> bool {
+    // Colon is a legal POSIX filename character on macOS/Linux (Finder even maps `/` to `:`).
+    false
+}
+
+fn clean_file_extension(path: &Path) -> Option<String> {
+    let file_name = path.file_name()?.to_str()?;
+    // Strip trailing dots/spaces that Win32 ignores when resolving filenames (e.g. `payload.exe.`)
+    let clean_name = file_name.trim_end_matches(['.', ' ']);
+    let dot_idx = clean_name.rfind('.')?;
+    Some(clean_name[dot_idx + 1..].to_ascii_lowercase())
+}
+
 fn is_dangerous_executable_path(path: &Path) -> bool {
+    let ext = clean_file_extension(path);
+
+    // macOS executable/installer bundles (`.app`, `.scptd`, `.workflow`, `.action`, `.pkg`,
+    // `.mpkg`) are directories on disk and must be flagged before ordinary directories are skipped.
+    if let Some(ref ext) = ext {
+        if DANGEROUS_BUNDLE_EXTENSIONS.contains(&ext.as_str()) {
+            return true;
+        }
+    }
+
     if path.is_dir() {
         return false;
     }
-    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    // Strip trailing dots/spaces that Win32 ignores when resolving filenames (e.g. `payload.exe.`)
-    let clean_name = file_name.trim_end_matches(['.', ' ']);
-    let Some(dot_idx) = clean_name.rfind('.') else {
-        return false;
-    };
-    let ext = clean_name[dot_idx + 1..].to_ascii_lowercase();
-    DANGEROUS_EXECUTABLE_EXTENSIONS.contains(&ext.as_str())
+
+    if let Some(ref ext) = ext {
+        if DANGEROUS_EXECUTABLE_EXTENSIONS.contains(&ext.as_str()) {
+            return true;
+        }
+    }
+
+    // On Unix/macOS, also catch extensionless Mach-O/ELF binaries and `chmod +x` scripts.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.is_file() && (meta.permissions().mode() & 0o111 != 0) {
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
 fn validate_external_url(url: &str) -> Result<String, String> {
@@ -937,6 +999,98 @@ mod tests {
         assert!(validate_local_path(&temp_cpl.to_string_lossy(), false).is_err());
         assert!(validate_local_path(&temp_cpl.to_string_lossy(), true).is_ok());
         let _ = std::fs::remove_file(&temp_cpl);
+    }
+
+    #[test]
+    fn macos_bundles_scripts_and_unix_executables_require_confirmation() {
+        let root = std::env::temp_dir().join(format!("stash-macos-sec-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        // Ordinary directory is allowed without confirmation
+        let normal_dir = root.join("documents");
+        std::fs::create_dir_all(&normal_dir).unwrap();
+        assert!(!is_dangerous_executable_path(&normal_dir));
+        assert!(validate_local_path(&normal_dir.to_string_lossy(), false).is_ok());
+
+        // macOS executable bundles are directories on disk and MUST still be flagged
+        for bundle_name in [
+            "Evil.app",
+            "Helper.scptd",
+            "Auto.workflow",
+            "Run.action",
+            "Installer.pkg",
+            "Suite.mpkg",
+        ] {
+            let bundle_dir = root.join(bundle_name);
+            std::fs::create_dir_all(&bundle_dir).unwrap();
+            assert!(
+                is_dangerous_executable_path(&bundle_dir),
+                "{bundle_name} directory bundle must be flagged"
+            );
+            assert!(validate_local_path(&bundle_dir.to_string_lossy(), false).is_err());
+            assert!(validate_local_path(&bundle_dir.to_string_lossy(), true).is_ok());
+        }
+
+        // macOS script, installer, disk image, and web-location extensions
+        for file_name in [
+            "run.command",
+            "deploy.sh",
+            "init.bash",
+            "env.zsh",
+            "disk.dmg",
+            "macro.scpt",
+            "macro.applescript",
+            "profile.terminal",
+            "helper.tool",
+            "site.webloc",
+            "mail.inetloc",
+            "libfoo.dylib",
+        ] {
+            let f = root.join(file_name);
+            std::fs::write(&f, b"echo hi").unwrap();
+            assert!(
+                is_dangerous_executable_path(&f),
+                "{file_name} must be flagged as dangerous"
+            );
+            assert!(validate_local_path(&f.to_string_lossy(), false).is_err());
+            assert!(validate_local_path(&f.to_string_lossy(), true).is_ok());
+        }
+
+        // Unix executable bit (+x) catches extensionless binaries & scripts
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let exec_bin = root.join("extensionless-tool");
+            std::fs::write(&exec_bin, b"#!/bin/sh\necho hi\n").unwrap();
+            let mut perms = std::fs::metadata(&exec_bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&exec_bin, perms).unwrap();
+            assert!(is_dangerous_executable_path(&exec_bin));
+            assert!(validate_local_path(&exec_bin.to_string_lossy(), false).is_err());
+            assert!(validate_local_path(&exec_bin.to_string_lossy(), true).is_ok());
+
+            let non_exec = root.join("plain-readme");
+            std::fs::write(&non_exec, b"hello").unwrap();
+            let mut perms = std::fs::metadata(&non_exec).unwrap().permissions();
+            perms.set_mode(0o644);
+            std::fs::set_permissions(&non_exec, perms).unwrap();
+            assert!(!is_dangerous_executable_path(&non_exec));
+            assert!(validate_local_path(&non_exec.to_string_lossy(), false).is_ok());
+
+            // POSIX filenames containing `:` are legal on macOS/Linux (not NTFS ADS)
+            let colon_txt = root.join("notes-10:30.txt");
+            std::fs::write(&colon_txt, b"meeting").unwrap();
+            assert!(validate_local_path(&colon_txt.to_string_lossy(), false).is_ok());
+
+            // A POSIX filename with `:` AND a dangerous extension is still caught
+            let colon_sh = root.join("foo:bar.sh");
+            std::fs::write(&colon_sh, b"echo hi").unwrap();
+            assert!(validate_local_path(&colon_sh.to_string_lossy(), false).is_err());
+            assert!(validate_local_path(&colon_sh.to_string_lossy(), true).is_ok());
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

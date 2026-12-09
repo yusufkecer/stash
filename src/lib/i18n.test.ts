@@ -1,9 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { foldForMatch, getMessages, getThemeLabel, THEME_NAMES } from "./i18n";
 import { THEME_LIST } from "./themes";
 
 describe("i18n", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   const tr = getMessages("tr") as unknown as Record<string, unknown>;
   const en = getMessages("en") as unknown as Record<string, unknown>;
 
@@ -59,5 +63,35 @@ describe("i18n", () => {
     expect(foldForMatch("İSTANBUL")).toBe(foldForMatch("istanbul"));
     expect(foldForMatch("IŞIK")).toBe(foldForMatch("ışık"));
     expect(foldForMatch("IDEAS")).toBe("ideas");
+  });
+
+  it("adapts shortcut hints, autostart, and tray wording on macOS", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const macEn = getMessages("en");
+    const macTr = getMessages("tr");
+
+    expect(macEn.newNoteShortcut).toBe("New Note (⌃⌥N)");
+    expect(macEn.lockNote).toBe("Lock Read-only (⌘L)");
+    expect(macEn.collapseNote).toBe("Collapse to Header (⌘⇧M)");
+    expect(macEn.expandNote).toBe("Expand Note (⌘⇧M)");
+    expect(macEn.bold).toBe("Bold (⌘B)");
+    expect(macEn.italic).toBe("Italic (⌘I)");
+    expect(macEn.hubSearchPlaceholder).toContain("⌘F");
+    expect(macEn.emptyActiveHint).toContain("⌃⌥N");
+    expect(macEn.autostartLabel).toBe("Start automatically at login");
+    expect(macEn.toastAutostartOn).toBe("Enabled launch at login");
+    expect(macEn.closeNote).toBe("Close Note (Keep in Hub)");
+
+    expect(macTr.newNoteShortcut).toBe("Yeni Not (⌃⌥N)");
+    expect(macTr.lockNote).toBe("Düzenlemeyi Kilitle (⌘L)");
+    expect(macTr.collapseNote).toBe("Daralt (⌘⇧M)");
+    expect(macTr.bold).toBe("Kalın (⌘B)");
+    expect(macTr.italic).toBe("İtalik (⌘I)");
+    expect(macTr.hubSearchPlaceholder).toContain("⌘F");
+    expect(macTr.emptyActiveHint).toContain("⌃⌥N");
+    expect(macTr.autostartLabel).toBe("Oturum açılışında otomatik başlat");
+    expect(macTr.toastAutostartOn).toBe("Oturum açılışında otomatik başlatma açıldı");
+
+    expect(getMessages("xx" as never)).toBe(macTr);
   });
 });

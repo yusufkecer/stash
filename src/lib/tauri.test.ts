@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { invokeMock, convertFileSrcMock } = vi.hoisted(() => ({
+const { invokeMock, convertFileSrcMock, availableMonitorsMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   convertFileSrcMock: vi.fn((path: string) => `asset://localhost/${encodeURIComponent(path)}`),
+  availableMonitorsMock: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -21,7 +22,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     listen: vi.fn().mockResolvedValue(() => {}),
   }),
   currentMonitor: vi.fn().mockResolvedValue(null),
-  availableMonitors: vi.fn().mockResolvedValue([]),
+  availableMonitors: availableMonitorsMock,
   cursorPosition: vi.fn().mockResolvedValue({ x: 0, y: 0 }),
   PhysicalPosition: class {
     constructor(
@@ -352,5 +353,31 @@ describe("stashApi — Tauri Rust IPC command contract", () => {
     invokeMock.mockResolvedValueOnce(undefined);
     await stashApi.revealCurrentWindow();
     expect(invokeMock).toHaveBeenLastCalledWith("reveal_window");
+  });
+
+  it("prefers Monitor.workArea and exposes scaleFactor in getMonitorRects", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    availableMonitorsMock.mockResolvedValueOnce([
+      {
+        position: { x: 0, y: 0 },
+        size: { width: 3024, height: 1964 },
+        workArea: {
+          position: { x: 0, y: 74 },
+          size: { width: 3024, height: 1810 },
+        },
+        scaleFactor: 2,
+      },
+      {
+        position: { x: 3024, y: 0 },
+        size: { width: 1920, height: 1080 },
+        scaleFactor: 1,
+      },
+    ]);
+
+    const rects = await stashApi.getMonitorRects();
+    expect(rects).toEqual([
+      { x: 0, y: 74, width: 3024, height: 1810, scaleFactor: 2 },
+      { x: 3024, y: 0, width: 1920, height: 1080, scaleFactor: 1 },
+    ]);
   });
 });

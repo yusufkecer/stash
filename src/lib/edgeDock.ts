@@ -5,9 +5,11 @@ export interface ScreenRect {
   y: number;
   width: number;
   height: number;
+  /** Physical-to-logical scale factor (e.g. 2 on Retina displays); defaults to 1. */
+  scaleFactor?: number;
 }
 
-/** How close (in physical pixels) the pointer must get to a screen edge to dock there. */
+/** How close (in logical points; scaled by monitor.scaleFactor) the pointer must get to a screen edge to dock there. */
 export const EDGE_DOCK_THRESHOLD = 6;
 
 /**
@@ -45,13 +47,16 @@ export function detectOuterEdge(
     (m) => m.y + m.height === monitor.y && overlapsHorizontally(m)
   );
 
+  const scale = monitor.scaleFactor && monitor.scaleFactor > 0 ? monitor.scaleFactor : 1;
+  const effectiveThreshold = threshold * scale;
+
   const candidates: Array<[EdgeSide, number]> = [];
   const fromLeft = cursor.x - monitor.x;
   const fromRight = monitor.x + monitor.width - 1 - cursor.x;
   const fromTop = cursor.y - monitor.y;
-  if (fromLeft <= threshold && !hasNeighbourOnLeft) candidates.push(["left", fromLeft]);
-  if (fromRight <= threshold && !hasNeighbourOnRight) candidates.push(["right", fromRight]);
-  if (fromTop <= threshold && !hasNeighbourAbove) candidates.push(["top", fromTop]);
+  if (fromLeft <= effectiveThreshold && !hasNeighbourOnLeft) candidates.push(["left", fromLeft]);
+  if (fromRight <= effectiveThreshold && !hasNeighbourOnRight) candidates.push(["right", fromRight]);
+  if (fromTop <= effectiveThreshold && !hasNeighbourAbove) candidates.push(["top", fromTop]);
   if (candidates.length === 0) return null;
   candidates.sort((a, b) => a[1] - b[1]);
   return candidates[0][0];

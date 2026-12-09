@@ -306,4 +306,34 @@ describe("NoteEditor — instant formatting mark transitions", () => {
       expect(screen.getByText("Açık alt görev")).toBeInTheDocument();
     });
   });
+
+  it("falls back to execCommand('copy') when navigator.clipboard.writeText rejects (WKWebView)", async () => {
+    const writeTextMock = vi.fn().mockRejectedValue(new Error("NotAllowedError"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+    const execCommandMock = vi.fn().mockReturnValue(true);
+    document.execCommand = execCommandMock;
+
+    render(
+      <NoteEditor
+        tabId="t1"
+        noteTitle="macOS Notu"
+        initialContent="<p>Fallback kopyalama</p>"
+        theme={getTheme("amber")}
+        fontScale={1}
+        isLocked={false}
+        showFormatBar={true}
+        onChange={vi.fn()}
+      />
+    );
+
+    fireEvent.mouseDown(screen.getByTitle("İçeriği Kopyala"));
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith("macOS Notu\n\nFallback kopyalama");
+      expect(execCommandMock).toHaveBeenCalledWith("copy");
+      expect(screen.getByTitle("Kopyalandı!")).toBeInTheDocument();
+    });
+  });
 });

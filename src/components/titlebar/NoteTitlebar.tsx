@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { getMessages, type AppLocale } from "@/lib/i18n";
+import { isSecondaryClick } from "@/lib/platform";
 import { stashApi } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
 import type { PointerEvent as ReactPointerEvent } from "react";
@@ -96,7 +97,7 @@ export function NoteTitlebar({
   return (
     <header
       onPointerDown={(e) => {
-        if (e.button !== 0) return;
+        if (isSecondaryClick(e)) return;
         if ((e.target as HTMLElement).closest("button")) return;
         if (dragHandlers) {
           dragHandlers.onPointerDown(e);

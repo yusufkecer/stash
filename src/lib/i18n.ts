@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { isMacOS } from "./platform";
 import { stashApi } from "./tauri";
 import type { ThemeId } from "./types";
 
@@ -620,8 +621,42 @@ const MESSAGES: Record<AppLocale, Messages> = {
   },
 };
 
+const MACOS_MESSAGES: Record<AppLocale, Messages> = {
+  tr: {
+    ...MESSAGES.tr,
+    newNoteShortcut: "Yeni Not (⌃⌥N)",
+    lockNote: "Düzenlemeyi Kilitle (⌘L)",
+    unlockNote: "Kilidi Aç (⌘L)",
+    collapseNote: "Daralt (⌘⇧M)",
+    expandNote: "Genişlet (⌘⇧M)",
+    bold: "Kalın (⌘B)",
+    italic: "İtalik (⌘I)",
+    hubSearchPlaceholder: "Tüm not ve sekmelerde ara... (⌘F)",
+    emptyActiveHint:
+      "Her yerden ⌃⌥N ile yeni bir yapışkan not açabilirsin.",
+    autostartLabel: "Oturum açılışında otomatik başlat",
+    toastAutostartOn: "Oturum açılışında otomatik başlatma açıldı",
+  },
+  en: {
+    ...MESSAGES.en,
+    newNoteShortcut: "New Note (⌃⌥N)",
+    lockNote: "Lock Read-only (⌘L)",
+    unlockNote: "Unlock Note (⌘L)",
+    collapseNote: "Collapse to Header (⌘⇧M)",
+    expandNote: "Expand Note (⌘⇧M)",
+    closeNote: "Close Note (Keep in Hub)",
+    bold: "Bold (⌘B)",
+    italic: "Italic (⌘I)",
+    hubSearchPlaceholder: "Search all notes & tabs... (⌘F)",
+    emptyActiveHint: "Press ⌃⌥N anywhere to open a fresh sticky note.",
+    autostartLabel: "Start automatically at login",
+    toastAutostartOn: "Enabled launch at login",
+  },
+};
+
 export function getMessages(locale: AppLocale): Messages {
-  return MESSAGES[locale] ?? MESSAGES.tr;
+  const dict = isMacOS() ? MACOS_MESSAGES : MESSAGES;
+  return dict[locale] ?? dict.tr;
 }
 
 export function useAppLocale(): {

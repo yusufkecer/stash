@@ -12,10 +12,11 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{
-    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, Position, Size,
-    WebviewUrl,
-};
+#[cfg(target_os = "macos")]
+use tauri::{LogicalPosition, LogicalSize};
+#[cfg(not(target_os = "macos"))]
+use tauri::{PhysicalPosition, PhysicalSize};
+use tauri::{AppHandle, Emitter, Manager, Monitor, Position, Size, WebviewUrl};
 
 use super::{monitor_logical_rect, schedule_reveal_fallback, tab_size, DOCK_HEIGHT, DOCK_WIDTH};
 use crate::models::{DockSide, DockedTab};
@@ -187,10 +188,37 @@ impl PhysRect {
     }
 }
 
+/// Converts a macOS `app.cursor_position()` coordinate (scaled by the *primary* monitor's scale
+/// factor by `tao`) into the physical coordinate space of a rail whose monitor has `entry_scale`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn rescale_macos_cursor(
+    cursor_x: f64,
+    cursor_y: f64,
+    primary_scale: f64,
+    entry_scale: f64,
+) -> (f64, f64) {
+    let ratio = entry_scale / primary_scale.max(0.1);
+    (cursor_x * ratio, cursor_y * ratio)
+}
+
+/// Converts a window's physical rect (scaled by `from_scale`) into a rail's physical coordinate
+/// space (`to_scale`) on macOS mixed-DPI setups so windows on a 2x Retina display cannot falsely
+/// overlap a rail on a 1x external display.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn rescale_rect_for_scale(rect: PhysRect, from_scale: f64, to_scale: f64) -> PhysRect {
+    let ratio = to_scale / from_scale.max(0.1);
+    PhysRect {
+        x: rect.x * ratio,
+        y: rect.y * ratio,
+        w: rect.w * ratio,
+        h: rect.h * ratio,
+    }
+}
+
 struct MonitorCache {
     monitors: Vec<Monitor>,
     primary: Option<Monitor>,
-    /// Position, size and scale of every monitor: tells a real layout change apart.
+    /// Work-area position, size and scale of every monitor: tells a real layout or taskbar/Dock change apart.
     layout: Vec<(i32, i32, u32, u32, u64)>,
     fetched: Instant,
 }
@@ -199,11 +227,12 @@ fn monitor_layout(monitors: &[Monitor]) -> Vec<(i32, i32, u32, u32, u64)> {
     monitors
         .iter()
         .map(|m| {
+            let work = m.work_area();
             (
-                m.position().x,
-                m.position().y,
-                m.size().width,
-                m.size().height,
+                work.position.x,
+                work.position.y,
+                work.size.width,
+                work.size.height,
                 m.scale_factor().to_bits(),
             )
         })
@@ -435,21 +464,42 @@ fn sync_rails(app: &AppHandle) {
     // Screen rects (physical px) of the notes opened out beside an edge: a tab under one of
     // them is not drawn and takes no clicks (the rail is always on top, so a covered tab
     // would show over the note and catch clicks meant for it)
-    let open_rects: Vec<PhysRect> = tabs
+    let open_rects: Vec<(PhysRect, f64)> = tabs
         .iter()
         .filter(|(_, open)| *open)
         .filter_map(|(tab, _)| {
             let win = app.get_webview_window(&super::note_window_label(&tab.id))?;
             let pos = win.outer_position().ok()?;
             let size = win.outer_size().ok()?;
-            Some(PhysRect {
-                x: pos.x as f64,
-                y: pos.y as f64,
-                w: size.width as f64,
-                h: size.height as f64,
-            })
+            let win_scale = win.scale_factor().unwrap_or(1.0);
+            Some((
+                PhysRect {
+                    x: pos.x as f64,
+                    y: pos.y as f64,
+                    w: size.width as f64,
+                    h: size.height as f64,
+                },
+                win_scale,
+            ))
         })
         .collect();
+
+    let open_rects_for_entry = |entry_scale: f64| -> Vec<PhysRect> {
+        open_rects
+            .iter()
+            .map(|(rect, win_scale)| {
+                #[cfg(target_os = "macos")]
+                {
+                    rescale_rect_for_scale(*rect, *win_scale, entry_scale)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = (win_scale, entry_scale);
+                    *rect
+                }
+            })
+            .collect()
+    };
 
     // 2. Work out which rails should exist and what they show
     let mut wanted: HashMap<String, RailEntry> = HashMap::new();
@@ -469,8 +519,9 @@ fn sync_rails(app: &AppHandle) {
             let entry = wanted.entry(label.clone()).or_insert_with(|| {
                 let scale = monitor.scale_factor();
                 let thickness = (DOCK_WIDTH * scale).round().max(1.0) as u32;
-                let (mon_x, mon_y) = (monitor.position().x, monitor.position().y);
-                let (mon_w, mon_h) = (monitor.size().width, monitor.size().height);
+                let work = monitor.work_area();
+                let (mon_x, mon_y) = (work.position.x, work.position.y);
+                let (mon_w, mon_h) = (work.size.width, work.size.height);
                 let (phys_x, phys_y, phys_w, phys_h) = match tab.side {
                     DockSide::Left => (mon_x, mon_y, thickness, mon_h),
                     DockSide::Right => (mon_x + mon_w as i32 - thickness as i32, mon_y, thickness, mon_h),
@@ -503,7 +554,8 @@ fn sync_rails(app: &AppHandle) {
                 offset,
             };
             let rect = entry.tab_rect(offset);
-            if open_rects.iter().any(|note| note.overlaps(&rect)) {
+            let entry_open = open_rects_for_entry(entry.scale);
+            if entry_open.iter().any(|note| note.overlaps(&rect)) {
                 covered.push((label, rail_tab));
             } else {
                 entry.tabs.push(rail_tab);
@@ -515,7 +567,7 @@ fn sync_rails(app: &AppHandle) {
             let Some(entry) = wanted.get_mut(&label) else {
                 continue;
             };
-            let mut blockers = open_rects.clone();
+            let mut blockers = open_rects_for_entry(entry.scale);
             blockers.extend(entry.tabs.iter().map(|placed| entry.tab_rect(placed.offset)));
             if let Some(offset) = entry.uncovered_offset(tab.offset, &blockers) {
                 tab.offset = offset;
@@ -598,11 +650,25 @@ fn all_rails_present(app: &AppHandle, rails: &RailState) -> bool {
 }
 
 fn place_rail(window: &tauri::WebviewWindow, entry: &RailEntry) {
-    let _ = window.set_size(Size::Physical(PhysicalSize::new(entry.phys_w, entry.phys_h)));
-    let _ = window.set_position(Position::Physical(PhysicalPosition::new(
-        entry.phys_x,
-        entry.phys_y,
-    )));
+    #[cfg(target_os = "macos")]
+    {
+        // On macOS, AppKit uses unified logical points across mixed-DPI displays; passing
+        // Physical coords would convert using the window's *current* screen scale factor.
+        let lw = entry.phys_w as f64 / entry.scale;
+        let lh = entry.phys_h as f64 / entry.scale;
+        let lx = entry.phys_x as f64 / entry.scale;
+        let ly = entry.phys_y as f64 / entry.scale;
+        let _ = window.set_size(Size::Logical(LogicalSize::new(lw, lh)));
+        let _ = window.set_position(Position::Logical(LogicalPosition::new(lx, ly)));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window.set_size(Size::Physical(PhysicalSize::new(entry.phys_w, entry.phys_h)));
+        let _ = window.set_position(Position::Physical(PhysicalPosition::new(
+            entry.phys_x,
+            entry.phys_y,
+        )));
+    }
 }
 
 fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
@@ -623,8 +689,11 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
         .visible(false)
         .build();
     if let Ok(window) = built {
-        // Physical placement is exact on mixed-DPI setups; clicks pass through until hovered
+        // Physical placement on Windows/Linux (logical on macOS) is exact on mixed-DPI setups;
+        // clicks pass through until hovered
         place_rail(&window, entry);
+        #[cfg(target_os = "macos")]
+        let _ = window.set_visible_on_all_workspaces(true);
         // Windows' own show animation zoomed the whole edge-long strip from the screen's
         // middle, so a first tab grew and slid sideways; tabs slide out of the edge instead
         super::set_window_transitions(&window, false);
@@ -650,17 +719,33 @@ fn poll_cursor(app: &AppHandle) -> bool {
     let Ok(cursor) = app.cursor_position() else {
         return false;
     };
+    #[cfg(target_os = "macos")]
+    let primary_scale = rails
+        .monitor_cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .and_then(|c| c.primary.as_ref())
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0);
+
     let (near, changes) = {
         let mut registry = rails.rails.lock().unwrap_or_else(|p| p.into_inner());
-        let near = registry
-            .values()
-            .any(|entry| {
-                entry.interacting || entry.accepting_cursor || entry.is_near(cursor.x, cursor.y)
-            });
+        let near = registry.values().any(|entry| {
+            #[cfg(target_os = "macos")]
+            let (cx, cy) = rescale_macos_cursor(cursor.x, cursor.y, primary_scale, entry.scale);
+            #[cfg(not(target_os = "macos"))]
+            let (cx, cy) = (cursor.x, cursor.y);
+            entry.interacting || entry.accepting_cursor || entry.is_near(cx, cy)
+        });
         let changes: Vec<(String, bool)> = registry
             .iter_mut()
             .filter_map(|(label, entry)| {
-                let accept = entry.interacting || entry.hit(cursor.x, cursor.y);
+                #[cfg(target_os = "macos")]
+                let (cx, cy) = rescale_macos_cursor(cursor.x, cursor.y, primary_scale, entry.scale);
+                #[cfg(not(target_os = "macos"))]
+                let (cx, cy) = (cursor.x, cursor.y);
+                let accept = entry.interacting || entry.hit(cx, cy);
                 if accept != entry.accepting_cursor {
                     entry.accepting_cursor = accept;
                     Some((label.clone(), accept))
@@ -893,5 +978,78 @@ mod tests {
         );
         // An edge too short for the margins pins tabs to the first margin
         assert_eq!(clamp_tab_offset(500.0, 200.0), DOCK_EDGE_MARGIN);
+    }
+
+    #[test]
+    fn macos_mixed_dpi_cursor_and_rect_rescaling_match_secondary_monitor_rail() {
+        // Primary Retina display (2x): logical 0..1440 x 0..900
+        // Secondary external display (1x): logical 1440..3360 x 25..1080 (below menu bar)
+        let secondary_right = RailEntry {
+            side: DockSide::Right,
+            edge_start: 25.0,
+            edge_length: 1055.0,
+            phys_x: 3330,
+            phys_y: 25,
+            phys_w: 30,
+            phys_h: 1055,
+            scale: 1.0,
+            tabs: vec![RailTab {
+                id: "sec".into(),
+                title: String::new(),
+                color: "amber".into(),
+                opacity: 0.9,
+                has_reminder: false,
+                offset: 100.0, // spans y 125..257
+            }],
+            interacting: false,
+            accepting_cursor: false,
+        };
+
+        // Cursor at logical (3340, 150) is reported by tao on macOS scaled by primary (2x)
+        let (cx, cy) = rescale_macos_cursor(3340.0 * 2.0, 150.0 * 2.0, 2.0, secondary_right.scale);
+        assert!(secondary_right.hit(cx, cy));
+        assert!(secondary_right.is_near(cx, cy));
+
+        // Open note on primary 2x display at logical x=1000..1340 -> physical 2000..2680;
+        // rescaled into secondary 1x space it stays at 1000..1340 and does not overlap x=3330.
+        let primary_note = PhysRect {
+            x: 2000.0,
+            y: 200.0,
+            w: 680.0,
+            h: 740.0,
+        };
+        let rescaled = rescale_rect_for_scale(primary_note, 2.0, secondary_right.scale);
+        assert!(!rescaled.overlaps(&secondary_right.tab_rect(100.0)));
+    }
+
+    #[test]
+    fn top_rail_respects_work_area_menu_bar_inset_on_retina() {
+        // 2x Retina MacBook with a 38pt menu bar / notch -> work_area starts at phys_y = 76
+        let top = RailEntry {
+            side: DockSide::Top,
+            edge_start: 0.0,
+            edge_length: 1512.0,
+            phys_x: 0,
+            phys_y: 76,
+            phys_w: 3024,
+            phys_h: 60,
+            scale: 2.0,
+            tabs: vec![RailTab {
+                id: "t0".into(),
+                title: String::new(),
+                color: "sky".into(),
+                opacity: 0.9,
+                has_reminder: false,
+                offset: 100.0, // physical x: 200..464, y: 76..136
+            }],
+            interacting: false,
+            accepting_cursor: false,
+        };
+        // Inside the menu bar above the rail does NOT hit
+        assert!(!top.hit(250.0, 40.0));
+        // Inside the rail right below the menu bar DOES hit
+        assert!(top.hit(250.0, 76.0));
+        assert!(top.hit(463.0, 135.0));
+        assert!(!top.hit(250.0, 136.0));
     }
 }

@@ -123,4 +123,32 @@ describe("useEdgeDockDrag", () => {
     }
     expect(onDock).not.toHaveBeenCalled();
   });
+
+  it("scales drag start distance by devicePixelRatio on Retina displays", async () => {
+    const dprSpy = vi.spyOn(window, "devicePixelRatio", "get").mockReturnValue(2);
+    const setPos = vi.spyOn(stashApi, "setWindowPhysicalPosition").mockResolvedValue(undefined);
+    const onDock = vi.fn();
+    try {
+      render(<Harness onDock={onDock} />);
+      const header = screen.getByTestId("header");
+
+      fireEvent.pointerDown(header, { button: 0, pointerId: 1 });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // 5 physical px is < 4 * 2 = 8 physical px on 2x Retina -> should not start dragging
+      cursor = { x: 605, y: 310 };
+      await runFrames();
+      expect(setPos).not.toHaveBeenCalled();
+
+      // 10 physical px >= 8 -> begins dragging
+      cursor = { x: 610, y: 310 };
+      await runFrames();
+      expect(setPos).toHaveBeenCalled();
+    } finally {
+      dprSpy.mockRestore();
+    }
+  });
 });

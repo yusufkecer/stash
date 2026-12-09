@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
+import { isSecondaryClick } from "@/lib/platform";
 import { stashApi } from "@/lib/tauri";
 
 interface ErrorBoundaryProps {
@@ -46,7 +47,7 @@ export class ErrorBoundary extends Component<
           <div
             onMouseDown={(e) => {
               if (
-                e.button !== 0 ||
+                isSecondaryClick(e) ||
                 (e.target as HTMLElement).closest("button")
               ) {
                 return;

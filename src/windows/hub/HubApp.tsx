@@ -41,6 +41,11 @@ import {
   type AppLocale,
   type Messages,
 } from "@/lib/i18n";
+import {
+  globalClipboardShortcutLabel,
+  isPrimaryModifier,
+  isSecondaryClick,
+} from "@/lib/platform";
 import { stashApi } from "@/lib/tauri";
 import { getNoteTemplates, type NoteTemplate } from "@/lib/templates";
 import { getTheme, THEME_LIST } from "@/lib/themes";
@@ -219,13 +224,15 @@ export function HubApp() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key.toLowerCase() === "k") {
+      if (!isPrimaryModifier(e) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "k") {
         e.preventDefault();
         setIsPaletteOpen((o) => !o);
-      } else if (e.ctrlKey && e.key.toLowerCase() === "f") {
+      } else if (k === "f") {
         e.preventDefault();
         searchRef.current?.focus();
-      } else if (e.ctrlKey && e.key.toLowerCase() === "n") {
+      } else if (k === "n") {
         e.preventDefault();
         void stashApi.createNote().then(() => refreshNotes());
       }
@@ -447,7 +454,7 @@ export function HubApp() {
       {/* Frameless Top Header */}
       <header
         onMouseDown={(e) => {
-          if (e.button !== 0 || e.detail !== 1) return;
+          if (isSecondaryClick(e) || e.detail !== 1) return;
           // Only the bare header drags the window: never start a drag from controls
           // (e.g. the opacity / font-size sliders) or from inside an open popover.
           if (
@@ -978,7 +985,7 @@ export function HubApp() {
                     className="text-[10px]"
                     style={{ color: hubTheme.muted }}
                   >
-                    Alt+Shift+V
+                    {globalClipboardShortcutLabel()}
                   </span>
                 </button>
               </div>

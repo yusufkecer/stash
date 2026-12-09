@@ -1,4 +1,4 @@
-name: CI & Windows Build
+name: CI & Cross-Platform Builds
 
 on:
   push:
@@ -17,8 +17,12 @@ concurrency:
 
 jobs:
   test:
-    name: Frontend & Rust Tests
-    runs-on: windows-latest
+    name: Frontend & Rust Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -91,14 +95,73 @@ jobs:
       - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: stash-windows-${{ github.ref_name }}
+          name: stash-windows-${{ github.ref_type == 'tag' && github.ref_name || github.run_id }}
           retention-days: 14
           if-no-files-found: error
           path: src-tauri/target/release/bundle/nsis/*-setup.exe
 
-      - name: Publish GitHub Release on version tags
+  build-macos:
+    name: Build macOS Universal (DMG)
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable (Apple Silicon & Intel)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Check the tag matches the app version
         if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+
+      - name: Build Tauri v2 macOS Universal application
+        run: npm run tauri build -- --target universal-apple-darwin
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: stash-macos-${{ github.ref_type == 'tag' && github.ref_name || github.run_id }}
+          retention-days: 14
+          if-no-files-found: error
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: stash-*
+          path: release-assets
+
+      - name: Publish GitHub Release on version tags
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: src-tauri/target/release/bundle/nsis/*-setup.exe
+          files: release-assets/**/*

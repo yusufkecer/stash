@@ -62,4 +62,17 @@ describe("SideNoteTab", () => {
     fireEvent.pointerMove(tab, { pointerId: 3, screenY: 400 });
     expect(onDragMove).toHaveBeenCalledTimes(1);
   });
+
+  it("ignores Ctrl+Click on macOS so context menu does not also open or drag the tab", () => {
+    const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      const { tab, onOpen, onDragStart } = setup("right");
+      fireEvent.pointerDown(tab, { button: 0, ctrlKey: true, pointerId: 5, screenY: 300 });
+      fireEvent.pointerUp(tab, { button: 0, ctrlKey: true, pointerId: 5 });
+      expect(onOpen).not.toHaveBeenCalled();
+      expect(onDragStart).not.toHaveBeenCalled();
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
 });

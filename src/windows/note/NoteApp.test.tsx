@@ -639,4 +639,50 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
       expect((await stashApi.getNote("welcome-preview")).window.is_obscured).toBe(true);
     });
   });
+
+  it("supports macOS Cmd shortcuts, Cmd+Shift+M collapse, Cmd+/-/= zoom, and smooth trackpad pinch zoom", async () => {
+    const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      render(<NoteApp />);
+      await screen.findByPlaceholderText("Başlık...");
+
+      // Cmd+F opens search, whereas plain Ctrl+F does not trigger on macOS
+      fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+      expect(screen.queryByPlaceholderText("Not içinde ara...")).not.toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "f", metaKey: true });
+      expect(await screen.findByPlaceholderText("Not içinde ara...")).toBeInTheDocument();
+
+      // Cmd+K opens palette with macOS shortcut hints
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      expect(
+        await screen.findByPlaceholderText("Not, #etiket, şablon veya komut ara...")
+      ).toBeInTheDocument();
+      expect(screen.getByText("⌘N")).toBeInTheDocument();
+      expect(screen.getByText("⌃⌥V")).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      // Cmd+= zooms in by 10% (100% -> 110%), Cmd+- zooms out (110% -> 100%)
+      fireEvent.keyDown(window, { key: "=", metaKey: true });
+      expect(await screen.findByText("110%")).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: "-", metaKey: true });
+      expect(await screen.findByText("100%")).toBeInTheDocument();
+
+      // Trackpad pinch-to-zoom (ctrlKey=true on macOS) scales delta proportionally instead of ±8%
+      fireEvent.wheel(window, { ctrlKey: true, metaKey: false, deltaY: -4 });
+      expect(await screen.findByText("102%")).toBeInTheDocument();
+
+      // Cmd+0 resets back to 100%
+      fireEvent.keyDown(window, { key: "0", metaKey: true });
+      expect(await screen.findByText("100%")).toBeInTheDocument();
+
+      // Cmd+Shift+M collapses the note on macOS
+      fireEvent.keyDown(window, { key: "M", metaKey: true, shiftKey: true });
+      await waitFor(() => {
+        expect(screen.getByTitle("Genişlet (⌘⇧M)")).toBeInTheDocument();
+      });
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
 });

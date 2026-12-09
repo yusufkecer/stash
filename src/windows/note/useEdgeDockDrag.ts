@@ -34,7 +34,8 @@ export function useEdgeDockDrag(onDock: (side: EdgeSide) => void) {
     if (!drag.moved) {
       const dx = cursor.x - drag.startCursor.x;
       const dy = cursor.y - drag.startCursor.y;
-      if (Math.hypot(dx, dy) < DRAG_START_DISTANCE) return;
+      const minDistance = DRAG_START_DISTANCE * (window.devicePixelRatio || 1);
+      if (Math.hypot(dx, dy) < minDistance) return;
       drag.moved = true;
     }
 

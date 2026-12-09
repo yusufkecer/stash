@@ -41,6 +41,9 @@ pub fn save_pasted_image(
         "image/jpeg" | "image/jpg" => "jpg",
         "image/webp" => "webp",
         "image/gif" => "gif",
+        "image/tiff" => "tiff",
+        "image/heic" => "heic",
+        "image/heif" => "heif",
         _ => "png",
     };
 
@@ -69,7 +72,12 @@ pub fn copy_dropped_image(attachments_dir: &Path, source_path: &str) -> Result<S
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_lowercase())
-        .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif"))
+        .filter(|e| {
+            matches!(
+                e.as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "tiff" | "tif" | "heic" | "heif"
+            )
+        })
         .ok_or_else(|| "Unsupported image extension".to_string())?;
 
     std::fs::create_dir_all(attachments_dir)
@@ -248,6 +256,16 @@ mod tests {
             copy_dropped_image(&dir, &src_png.to_string_lossy()).expect("copy dropped image");
         assert!(copied.starts_with(&dir.to_string_lossy().to_string()));
         assert_eq!(std::fs::read(&copied).unwrap(), b"png-bytes");
+
+        // Accept macOS/iOS image formats (.tiff, .tif, .heic, .heif)
+        for ext in ["tiff", "tif", "heic", "heif"] {
+            let src = src_dir.join(format!("photo.{ext}"));
+            std::fs::write(&src, b"img-bytes").unwrap();
+            let out = copy_dropped_image(&dir, &src.to_string_lossy())
+                .unwrap_or_else(|e| panic!("should copy .{ext}: {e}"));
+            assert!(out.ends_with(&format!(".{ext}")));
+            assert_eq!(std::fs::read(&out).unwrap(), b"img-bytes");
+        }
 
         // Reject non-image extension
         let src_exe = src_dir.join("evil.exe");

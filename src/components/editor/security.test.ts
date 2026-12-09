@@ -64,4 +64,31 @@ describe("FileChip & pasted HTML security", () => {
     expect(isExecutablePath("C:\\Notes\\todo.md")).toBe(false);
     expect(isExecutablePath("C:\\Notes\\exe")).toBe(false);
   });
+
+  it("flags macOS executables, app bundles (even as directories), and POSIX colon filenames", () => {
+    // macOS executable files & installers
+    expect(isExecutablePath("/Users/alice/Downloads/run.command")).toBe(true);
+    expect(isExecutablePath("/Users/alice/scripts/deploy.sh")).toBe(true);
+    expect(isExecutablePath("/Users/alice/scripts/setup.zsh")).toBe(true);
+    expect(isExecutablePath("/Users/alice/Downloads/Installer.dmg")).toBe(true);
+    expect(isExecutablePath("/Users/alice/Downloads/App.pkg")).toBe(true);
+    expect(isExecutablePath("/Users/alice/Downloads/link.webloc")).toBe(true);
+    expect(isExecutablePath("/usr/local/lib/plugin.dylib")).toBe(true);
+
+    // macOS bundles are directories on disk (isDir === true) and must still prompt
+    expect(isExecutablePath("/Applications/Evil.app", true)).toBe(true);
+    expect(isExecutablePath("/Applications/Evil.app/", true)).toBe(true);
+    expect(isExecutablePath("/Users/alice/auto.workflow", true)).toBe(true);
+    expect(isExecutablePath("/Users/alice/script.scptd", true)).toBe(true);
+    expect(isExecutablePath("/Users/alice/installer.mpkg", true)).toBe(true);
+
+    // Ordinary directories (even with a non-bundle dotted name) must not false-positive
+    expect(isExecutablePath("/Users/alice/Documents", true)).toBe(false);
+    expect(isExecutablePath("/Users/alice/my.sh", true)).toBe(false);
+
+    // POSIX filenames containing ':' must not be truncated like Windows NTFS ADS
+    expect(isExecutablePath("/tmp/foo:bar.sh")).toBe(true);
+    expect(isExecutablePath("foo:bar.sh")).toBe(true);
+    expect(isExecutablePath("/tmp/notes:2026.pdf")).toBe(false);
+  });
 });

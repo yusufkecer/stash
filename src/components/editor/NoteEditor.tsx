@@ -751,9 +751,16 @@ export function NoteEditor({
     if (!payload) return;
 
     try {
+      let copiedOk = false;
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(payload);
-      } else {
+        try {
+          await navigator.clipboard.writeText(payload);
+          copiedOk = true;
+        } catch {
+          // WKWebView on macOS may reject navigator.clipboard.writeText; fall back below.
+        }
+      }
+      if (!copiedOk) {
         const ta = document.createElement("textarea");
         ta.value = payload;
         ta.style.position = "fixed";

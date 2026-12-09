@@ -91,7 +91,7 @@ pub fn looks_like_code(text: &str) -> bool {
 
 pub fn text_to_note_payload(text: &str, locale: &str) -> (String, String, String) {
     let is_en = locale == "en";
-    let normalized = text.replace("\r\n", "\n");
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let trimmed = normalized.trim();
 
     if looks_like_code(trimmed) {
@@ -275,6 +275,14 @@ mod tests {
         assert!(html.contains("Süt &amp; Ekmek"));
         assert!(!html.contains("<script>"));
         assert!(plain.contains("Süt & Ekmek"));
+    }
+
+    #[test]
+    fn normalizes_crlf_and_standalone_cr_line_endings() {
+        let (title, html, plain) = text_to_note_payload("Line 1\rLine 2\r\rLine 3\r\nLine 4", "en");
+        assert_eq!(title, "Line 1");
+        assert_eq!(plain, "Line 1\nLine 2\n\nLine 3\nLine 4");
+        assert_eq!(html, "<p>Line 1<br>Line 2</p><p>Line 3<br>Line 4</p>");
     }
 
     #[test]

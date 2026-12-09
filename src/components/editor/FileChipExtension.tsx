@@ -16,6 +16,7 @@ import { getMessages } from "@/lib/i18n";
 import { stashApi } from "@/lib/tauri";
 
 const EXECUTABLE_EXTENSIONS = new Set([
+  // Windows executables, scripts & shell types
   "ade",
   "adp",
   "application",
@@ -74,6 +75,35 @@ const EXECUTABLE_EXTENSIONS = new Set([
   "wsc",
   "wsf",
   "wsh",
+  // macOS executables, app bundles, installers & scripts
+  "app",
+  "command",
+  "sh",
+  "zsh",
+  "bash",
+  "pkg",
+  "mpkg",
+  "dmg",
+  "scpt",
+  "scptd",
+  "applescript",
+  "workflow",
+  "action",
+  "terminal",
+  "tool",
+  "webloc",
+  "inetloc",
+  "dylib",
+]);
+
+/** macOS directory-backed executable bundles that LaunchServices executes on open. */
+const BUNDLE_EXECUTABLE_EXTENSIONS = new Set([
+  "app",
+  "scptd",
+  "workflow",
+  "action",
+  "pkg",
+  "mpkg",
 ]);
 
 /**
@@ -87,21 +117,45 @@ export function deriveDisplayNameFromPath(rawPath: string): string {
   return segments[segments.length - 1] || cleaned;
 }
 
-export function isExecutablePath(path: string): boolean {
-  const base = deriveDisplayNameFromPath(path);
-  // Strip NTFS alternate data stream suffixes (e.g. `payload.exe::$DATA`) and Win32 trailing dots/spaces
-  const withoutAds = base.split(":")[0] ?? base;
+export function isExecutablePath(path: string, isDir = false): boolean {
+  const trimmed = path.trim();
+  const base = deriveDisplayNameFromPath(trimmed);
+  // Only strip NTFS alternate data stream suffixes (e.g. `payload.exe::$DATA`) on
+  // Windows-style paths so a POSIX/macOS filename containing `:` (e.g. `foo:bar.sh`)
+  // cannot bypass extension checks.
+  const isWindowsStylePath =
+    /^[a-zA-Z]:[\\/]/.test(trimmed) ||
+    trimmed.startsWith("\\\\") ||
+    trimmed.includes("\\");
+  const withoutAds = isWindowsStylePath ? (base.split(":")[0] ?? base) : base;
   const cleaned = withoutAds.replace(/[. ]+$/, "");
   const dotIdx = cleaned.lastIndexOf(".");
   if (dotIdx < 0) return false;
   const ext = cleaned.slice(dotIdx + 1).toLowerCase();
+  if (isDir) {
+    return BUNDLE_EXECUTABLE_EXTENSIONS.has(ext);
+  }
   return EXECUTABLE_EXTENSIONS.has(ext);
 }
 
 function getFileIcon(name: string, isDir: boolean) {
   if (isDir) return Folder;
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  if (["png", "jpg", "jpeg", "gif", "webp", "svg", "ico"].includes(ext)) {
+  if (
+    [
+      "png",
+      "jpg",
+      "jpeg",
+      "gif",
+      "webp",
+      "svg",
+      "ico",
+      "tiff",
+      "tif",
+      "heic",
+      "heif",
+    ].includes(ext)
+  ) {
     return FileImage;
   }
   if (
@@ -121,6 +175,9 @@ function getFileIcon(name: string, isDir: boolean) {
       "css",
       "sql",
       "sh",
+      "zsh",
+      "bash",
+      "command",
       "ps1",
     ].includes(ext)
   ) {
@@ -140,7 +197,7 @@ function FileChipView({ node }: NodeViewProps) {
     e.stopPropagation();
     if (!path.trim()) return;
     let allowExecutable = false;
-    if (!isDir && isExecutablePath(path)) {
+    if (isExecutablePath(path, isDir)) {
       const loc = document.documentElement.lang === "en" ? "en" : "tr";
       const ok = window.confirm(getMessages(loc).confirmExecutable(path));
       if (!ok) return;

@@ -221,6 +221,78 @@ fn is_update(previous: Option<&str>, current: &str, has_notes: bool) -> bool {
     }
 }
 
+/// Gracefully terminates Stash from either the system tray/menu bar Quit item or the macOS
+/// application menu (`Cmd+Q`), preserving open-note session state and flushing window geometry.
+pub(crate) fn quit_app(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.is_exiting.store(true, Ordering::SeqCst);
+        state.flush_all_window_geometry();
+    }
+    app.exit(0);
+}
+
+/// Builds and attaches the native macOS application menu bar.
+///
+/// - **App menu ("Stash")**: standard macOS Hide/About items plus a custom `Cmd+Q` item wired
+///   to `quit_app` so exiting sets `is_exiting = true` and preserves open notes across restarts.
+/// - **Edit menu ("Edit")**: standard predefined items required for `Cmd+C/V/X/A/Z` in WKWebView.
+/// - **Window menu ("Window")**: `Cmd+W` Close Window (deliberately omitting Minimize so `Cmd+M`
+///   is not intercepted by macOS).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn setup_macos_menu(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+
+    let about = PredefinedMenuItem::about(app, None, None)?;
+    let sep_app_1 = PredefinedMenuItem::separator(app)?;
+    let hide = PredefinedMenuItem::hide(app, None)?;
+    let hide_others = PredefinedMenuItem::hide_others(app, None)?;
+    let show_all = PredefinedMenuItem::show_all(app, None)?;
+    let sep_app_2 = PredefinedMenuItem::separator(app)?;
+    let app_quit = MenuItem::with_id(app, "app_quit", "Quit Stash", true, Some("CmdOrCtrl+Q"))?;
+
+    let app_submenu = Submenu::with_items(
+        app,
+        "Stash",
+        true,
+        &[
+            &about,
+            &sep_app_1,
+            &hide,
+            &hide_others,
+            &show_all,
+            &sep_app_2,
+            &app_quit,
+        ],
+    )?;
+
+    let undo = PredefinedMenuItem::undo(app, None)?;
+    let redo = PredefinedMenuItem::redo(app, None)?;
+    let sep_edit = PredefinedMenuItem::separator(app)?;
+    let cut = PredefinedMenuItem::cut(app, None)?;
+    let copy = PredefinedMenuItem::copy(app, None)?;
+    let paste = PredefinedMenuItem::paste(app, None)?;
+    let select_all = PredefinedMenuItem::select_all(app, None)?;
+
+    let edit_submenu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[&undo, &redo, &sep_edit, &cut, &copy, &paste, &select_all],
+    )?;
+
+    let close_window = PredefinedMenuItem::close_window(app, None)?;
+    let window_submenu = Submenu::with_items(app, "Window", true, &[&close_window])?;
+
+    let menu = Menu::with_items(app, &[&app_submenu, &edit_submenu, &window_submenu])?;
+    app.set_menu(menu)?;
+    app.on_menu_event(|app_handle, event| {
+        if event.id() == "app_quit" {
+            quit_app(app_handle);
+        }
+    });
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -317,6 +389,9 @@ pub fn run() {
             app.manage(AppState::new(database, attachments_dir, backups_dir));
             app.manage(windows::rail::RailState::default());
 
+            #[cfg(target_os = "macos")]
+            setup_macos_menu(app)?;
+
             tray::setup_tray(app)?;
             shortcuts::setup_shortcuts(app);
             windows::start_geometry_flush_loop(app.handle().clone());
@@ -325,8 +400,10 @@ pub fn run() {
             backups::start_backup_loop(app.handle().clone());
 
             // Sign-in autostart points at this copy of Stash: a new setup installs it in
-            // another folder than an older stash.exe, and a moved stash.exe changes its path
-            #[cfg(not(debug_assertions))]
+            // another folder than an older stash.exe, and a moved stash.exe changes its path.
+            // Windows-only: on macOS 13+, rewriting the LaunchAgent on every launch repeatedly
+            // triggers the "Background Items Added" system notification.
+            #[cfg(all(target_os = "windows", not(debug_assertions)))]
             {
                 use tauri_plugin_autostart::ManagerExt;
                 let autostart = app.autolaunch();
@@ -348,9 +425,28 @@ pub fn run() {
         .expect("Failed to start Stash");
 
     app.run(|app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen {
+            has_visible_windows: _,
+            ..
+        } => {
+            // Clicking the Dock icon or re-launching from Spotlight brings up the Hub
+            // (matching the single-instance handler on Windows).
+            let handle = app_handle.clone();
+            std::thread::spawn(move || {
+                let _ = windows::open_hub_window(&handle);
+            });
+        }
         tauri::RunEvent::ExitRequested { api, code, .. } => {
-            if code.is_none() {
-                // Keep Stash alive in the System Tray when the last window closes
+            let is_exiting = app_handle
+                .try_state::<AppState>()
+                .map_or(false, |s| s.is_exiting.load(Ordering::SeqCst));
+            if is_exiting {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.flush_all_window_geometry();
+                }
+            } else if code.is_none() {
+                // Keep Stash alive in the System Tray / Menu Bar when the last window closes
                 api.prevent_exit();
             } else if let Some(state) = app_handle.try_state::<AppState>() {
                 state.is_exiting.store(true, Ordering::SeqCst);

@@ -68,6 +68,10 @@ WHERE deleted_at IS NULL;`;
       expect(isImageFilename("banner.jpeg")).toBe(true);
       expect(isImageFilename("clip.webp")).toBe(true);
       expect(isImageFilename("anim.GIF")).toBe(true);
+      expect(isImageFilename("scan.tiff")).toBe(true);
+      expect(isImageFilename("preview.TIF")).toBe(true);
+      expect(isImageFilename("IMG_001.heic")).toBe(true);
+      expect(isImageFilename("IMG_002.HEIF")).toBe(true);
     });
 
     it("rejects non-image files and paths without extensions", () => {

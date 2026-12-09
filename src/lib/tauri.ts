@@ -9,6 +9,7 @@ import {
 
 import { countNoteChecklistProgress } from "./checklist";
 import { buildNotePreview } from "./notePreview";
+import { isMacOS } from "./platform";
 
 export type ResizeDirection =
   | "North"
@@ -178,7 +179,7 @@ function loadMockNotes(): NoteRecord[] {
             "<p>Masaüstünde hafif, cam efektli ve tamamen yerel yapışkan notların hazır.</p>" +
             '<ul data-type="taskList">' +
             '<li data-type="taskItem" data-checked="true"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Üst kısma gelerek araç çubuğunu aç</p></div></li>' +
-            '<li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p><strong>Ctrl + V</strong> ile ekran görüntüsü veya kod yapıştır</p></div></li>' +
+            `<li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p><strong>${isMacOS() ? "⌘V" : "Ctrl + V"}</strong> ile ekran görüntüsü veya kod yapıştır</p></div></li>` +
             '<li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p>Bir dosya veya klasörü sürükleyip bırak</p></div></li>' +
             "</ul>",
           plain_text:
@@ -192,7 +193,11 @@ function loadMockNotes(): NoteRecord[] {
           title: "Kısayollar",
           content:
             "<p>Tek not içinde <strong>5 sekmeye kadar</strong> sayfa tutabilirsin.</p>" +
-            '<pre><code class="language-typescript">Ctrl + Shift + N // Yeni not\nCtrl + L // Kilitle\nCtrl + M // Daralt</code></pre>',
+            `<pre><code class="language-typescript">${
+              isMacOS()
+                ? "⌃⌥N // Yeni not\n⌘L // Kilitle\n⌘⇧M // Daralt"
+                : "Ctrl + Shift + N // Yeni not\nCtrl + L // Kilitle\nCtrl + M // Daralt"
+            }</code></pre>`,
           plain_text: "Tek not içinde 5 sekmeye kadar sayfa tutabilirsin.",
           position: 1,
           updated_at: now,
@@ -912,7 +917,9 @@ export const stashApi = {
 
   async openBackupsFolder(): Promise<string> {
     if (!isTauriRuntime()) {
-      return "%APPDATA%/Stash/backups";
+      return isMacOS()
+        ? "~/Library/Application Support/com.stash.notes/backups"
+        : "%APPDATA%/Stash/backups";
     }
     return invoke<string>("open_backups_folder");
   },
@@ -959,16 +966,20 @@ export const stashApi = {
     await getCurrentWindow().setPosition(new PhysicalPosition(Math.round(x), Math.round(y)));
   },
 
-  /** Every monitor's bounds in physical pixels. */
+  /** Every monitor's bounds in physical pixels (preferring workArea to exclude menu bar/dock/taskbar). */
   async getMonitorRects(): Promise<ScreenRect[]> {
     if (!isTauriRuntime()) return [];
     const monitors = await availableMonitors();
-    return monitors.map((m) => ({
-      x: m.position.x,
-      y: m.position.y,
-      width: m.size.width,
-      height: m.size.height,
-    }));
+    return monitors.map((m) => {
+      const area = m.workArea ?? { position: m.position, size: m.size };
+      return {
+        x: area.position.x,
+        y: area.position.y,
+        width: area.size.width,
+        height: area.size.height,
+        scaleFactor: m.scaleFactor ?? 1,
+      };
+    });
   },
 
   async closeCurrentWindow(): Promise<void> {

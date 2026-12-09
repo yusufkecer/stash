@@ -38,4 +38,16 @@ describe("detectOuterEdge", () => {
   it("returns null when the pointer is outside every monitor", () => {
     expect(detectOuterEdge({ x: -50, y: 500 }, [primary])).toBeNull();
   });
+
+  it("scales the edge dock threshold for 2x Retina monitors", () => {
+    const retina = { x: 0, y: 0, width: 3024, height: 1964, scaleFactor: 2 };
+    // 6 logical points * 2x = 12 physical pixels
+    expect(detectOuterEdge({ x: 10, y: 500 }, [retina])).toBe("left");
+    expect(detectOuterEdge({ x: 12, y: 500 }, [retina])).toBe("left");
+    expect(detectOuterEdge({ x: 13, y: 500 }, [retina])).toBeNull();
+    expect(detectOuterEdge({ x: 3011, y: 500 }, [retina])).toBe("right");
+    expect(detectOuterEdge({ x: 3010, y: 500 }, [retina])).toBeNull();
+    expect(detectOuterEdge({ x: 1500, y: 12 }, [retina])).toBe("top");
+    expect(detectOuterEdge({ x: 1500, y: 13 }, [retina])).toBeNull();
+  });
 });

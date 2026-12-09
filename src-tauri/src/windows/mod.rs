@@ -1,5 +1,6 @@
 pub mod rail;
 
+#[cfg(target_os = "windows")]
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
@@ -40,7 +41,17 @@ pub fn apply_window_vibrancy(window: &WebviewWindow) {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window_vibrancy::apply_vibrancy(
+            window,
+            window_vibrancy::NSVisualEffectMaterial::HudWindow,
+            None,
+            Some(10.0),
+        );
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = window;
     }
@@ -96,6 +107,10 @@ pub fn set_window_backdrop(window: &WebviewWindow, glass: bool, shadow: bool) {
         let _ = window_vibrancy::clear_acrylic(window);
         let _ = window_vibrancy::clear_mica(window);
     }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window_vibrancy::clear_vibrancy(window);
+    }
 }
 
 /// Whether a note window may have glass: not at a screen edge (see above), and not as a
@@ -135,27 +150,32 @@ pub fn set_note_window_glass(
 
 /// Where every window's WebView keeps its browser data: `%LOCALAPPDATA%\Stash`, under the
 /// app's name instead of its bundle identifier (Tauri's default folder).
+#[cfg(target_os = "windows")]
 pub fn webview_data_dir(app: &AppHandle) -> Option<PathBuf> {
     app.path().local_data_dir().ok().map(|base| base.join("Stash"))
 }
 
-/// Starts a window builder that keeps its WebView data in `webview_data_dir`. Every window
-/// must use the same folder: WebView2 runs one browser per folder.
+/// Starts a window builder that keeps its WebView data in `webview_data_dir` on Windows.
+/// Every window must use the same folder: WebView2 runs one browser per folder.
+/// On macOS/Linux, WKWebView/WebKitGTK manage their own per-app data store; passing
+/// `local_data_dir().join("Stash")` on macOS would collide with the SQLite data directory.
 pub fn stash_window_builder<'a>(
     app: &'a AppHandle,
     label: &str,
     url: WebviewUrl,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let builder = WebviewWindowBuilder::new(app, label, url);
-    match webview_data_dir(app) {
-        Some(dir) => builder.data_directory(dir),
-        None => builder,
+    #[cfg(target_os = "windows")]
+    if let Some(dir) = webview_data_dir(app) {
+        return builder.data_directory(dir);
     }
+    builder
 }
 
 /// Removes the WebView data Tauri kept under the bundle identifier
 /// (`%LOCALAPPDATA%\com.stash.stickynotes`) before `webview_data_dir` took over. Only a
 /// folder holding nothing but that WebView data is removed.
+#[cfg(target_os = "windows")]
 pub fn remove_legacy_webview_dir(app: &AppHandle) {
     let (Ok(legacy), Some(current)) = (app.path().app_local_data_dir(), webview_data_dir(app))
     else {
@@ -176,6 +196,9 @@ pub fn remove_legacy_webview_dir(app: &AppHandle) {
         }
     });
 }
+
+#[cfg(not(target_os = "windows"))]
+pub fn remove_legacy_webview_dir(_app: &AppHandle) {}
 
 // Every note change also refreshes the edge rails (titles, colors, which tabs exist)
 pub fn emit_note_updated(app: &AppHandle, note: &NoteRecord) {
@@ -616,11 +639,12 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) -> bool {
 
 fn monitor_logical_rect(m: &Monitor) -> (f64, f64, f64, f64) {
     let scale = m.scale_factor();
+    let work = m.work_area();
     (
-        m.position().x as f64 / scale,
-        m.position().y as f64 / scale,
-        m.size().width as f64 / scale,
-        m.size().height as f64 / scale,
+        work.position.x as f64 / scale,
+        work.position.y as f64 / scale,
+        work.size.width as f64 / scale,
+        work.size.height as f64 / scale,
     )
 }
 
@@ -688,6 +712,8 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             let _ = existing.set_size(Size::Logical(LogicalSize::new(w, h)));
             let _ = existing.set_position(Position::Logical(LogicalPosition::new(x, y)));
             let _ = existing.set_always_on_top(true);
+            #[cfg(target_os = "macos")]
+            let _ = existing.set_visible_on_all_workspaces(true);
             // No glass or shadow beside the edge (they showed as a grey box), and only its
             // own slide out of the tab
             set_window_glass(&existing, false);
@@ -771,6 +797,10 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             state.set_dock_open(&note.id, false);
             format!("Failed to create note window: {e}")
         })?;
+    #[cfg(target_os = "macos")]
+    if note.window.is_pinned || is_docked {
+        let _ = window.set_visible_on_all_workspaces(true);
+    }
     if is_docked {
         rail::request_sync(app);
     }
@@ -1038,6 +1068,8 @@ pub fn set_note_pinned(app: &AppHandle, note_id: &str, pinned: bool) -> Result<N
     if let Some(win) = app.get_webview_window(&note_window_label(note_id)) {
         let effective_top = pinned || record.window.dock_side.is_some();
         let _ = win.set_always_on_top(effective_top);
+        #[cfg(target_os = "macos")]
+        let _ = win.set_visible_on_all_workspaces(effective_top);
     }
 
     emit_note_updated(app, &record);
@@ -1275,6 +1307,8 @@ pub fn set_note_docked(
                     let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
+                    #[cfg(target_os = "macos")]
+                    let _ = win.set_visible_on_all_workspaces(record.window.is_pinned);
                     // A free note gets its glass and shadow now, while the window is hidden:
                     // it is shown ready and Windows fades it in whole (turning either on once
                     // it shows jolted it or left an empty shadow outline).
@@ -1612,6 +1646,8 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
                     )));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
+                    #[cfg(target_os = "macos")]
+                    let _ = win.set_visible_on_all_workspaces(record.window.is_pinned);
                     // A free note gets its glass and shadow now, while the window is hidden:
                     // it is shown ready and Windows fades it in whole (turning either on once
                     // it shows jolted it or left an empty shadow outline).
@@ -1819,5 +1855,33 @@ mod reopen_tests {
         let (reopen, close) = pick_notes_to_reopen(&crowded, 1);
         assert_eq!(reopen.len(), 2);
         assert_eq!(close, vec![2]);
+    }
+
+    #[test]
+    fn docking_respects_work_area_insets_for_menu_bar_and_dock() {
+        use super::{tab_position, DOCK_WIDTH};
+
+        // Simulated macOS work area: left Dock = 70pt, top Menu Bar / notch = 38pt
+        let work_area = (70.0, 38.0, 1442.0, 944.0);
+
+        // Top-docked tab sits flush at y = 38 (below the menu bar), never at y = 0
+        let (tx, ty) = tab_position(DockSide::Top, work_area, 300.0);
+        assert_eq!(ty, 38.0);
+        assert_eq!(tx, 300.0);
+
+        // Left-docked tab sits flush at x = 70 (beside the Dock) and stays below top margin
+        let (lx, ly) = tab_position(DockSide::Left, work_area, 0.0);
+        assert_eq!(lx, 70.0);
+        assert_eq!(ly, 38.0 + super::rail::DOCK_EDGE_MARGIN);
+
+        // Right-docked tab sits flush against the right edge of the work area
+        let (rx, _) = tab_position(DockSide::Right, work_area, 400.0);
+        assert_eq!(rx, 70.0 + 1442.0 - DOCK_WIDTH);
+
+        // Opened top note flushes back to y = 38 (work_area top), not y = 0
+        assert_eq!(
+            flush_with_edge(DockSide::Top, (500.0, 90.0, 340.0, 360.0), work_area),
+            (500.0, 38.0)
+        );
     }
 }

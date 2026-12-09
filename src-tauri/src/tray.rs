@@ -1,10 +1,10 @@
-use std::sync::atomic::Ordering;
-
 use tauri::{
     menu::{Menu, MenuBuilder, MenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::TrayIconBuilder,
     App, AppHandle, Manager, Runtime,
 };
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 
 use crate::clipboard;
 use crate::state::AppState;
@@ -13,26 +13,53 @@ use crate::windows;
 const TRAY_ID: &str = "stash-tray";
 
 fn tray_labels(locale: &str) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
-    if locale == "en" {
-        (
-            "Stash — Sticky Notes",
-            "New Note (Ctrl+Shift+N)",
-            "Note from Clipboard (Alt+Shift+V)",
-            "Notes Manager (Hub)",
-            "Show Hidden Notes",
-            "Hide All Notes",
-            "Quit",
-        )
-    } else {
-        (
-            "Stash — Yapışkan Notlar",
-            "Yeni Not (Ctrl+Shift+N)",
-            "Panodan Not Oluştur (Alt+Shift+V)",
-            "Not Yöneticisi (Hub)",
-            "Gizlenen Notları Göster",
-            "Tüm Notları Gizle",
-            "Çıkış",
-        )
+    #[cfg(target_os = "macos")]
+    {
+        if locale == "en" {
+            (
+                "Stash — Sticky Notes",
+                "New Note (⌃⌥N)",
+                "Note from Clipboard (⌃⌥V)",
+                "Notes Manager (Hub)",
+                "Show Hidden Notes",
+                "Hide All Notes",
+                "Quit",
+            )
+        } else {
+            (
+                "Stash — Yapışkan Notlar",
+                "Yeni Not (⌃⌥N)",
+                "Panodan Not Oluştur (⌃⌥V)",
+                "Not Yöneticisi (Hub)",
+                "Gizlenen Notları Göster",
+                "Tüm Notları Gizle",
+                "Çıkış",
+            )
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if locale == "en" {
+            (
+                "Stash — Sticky Notes",
+                "New Note (Ctrl+Shift+N)",
+                "Note from Clipboard (Alt+Shift+V)",
+                "Notes Manager (Hub)",
+                "Show Hidden Notes",
+                "Hide All Notes",
+                "Quit",
+            )
+        } else {
+            (
+                "Stash — Yapışkan Notlar",
+                "Yeni Not (Ctrl+Shift+N)",
+                "Panodan Not Oluştur (Alt+Shift+V)",
+                "Not Yöneticisi (Hub)",
+                "Gizlenen Notları Göster",
+                "Tüm Notları Gizle",
+                "Çıkış",
+            )
+        }
     }
 }
 
@@ -80,7 +107,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(tooltip)
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id.as_ref() {
             "new_note" => {
                 let handle = app.clone();
@@ -110,15 +137,14 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
                 let _ = windows::hide_all_notes(app);
             }
             "quit" => {
-                if let Some(state) = app.try_state::<AppState>() {
-                    state.is_exiting.store(true, Ordering::SeqCst);
-                    state.flush_all_window_geometry();
-                }
-                app.exit(0);
+                crate::quit_app(app);
             }
             _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
+        });
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -132,11 +158,40 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
                 });
             }
         });
+    }
 
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(icon) =
+            tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))
+        {
+            #[allow(deprecated)]
+            {
+                builder = builder.icon(icon).icon_as_template(true);
+            }
+        } else if let Some(icon) = app.default_window_icon() {
+            builder = builder.icon(icon.clone());
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(icon) = app.default_window_icon() {
+            builder = builder.icon(icon.clone());
+        }
     }
 
     builder.build(app)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn macos_tray_template_icon_decodes_cleanly() {
+        let icon =
+            tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))
+                .expect("tray-template.png should decode as a valid PNG");
+        assert!(icon.width() > 0 && icon.height() > 0);
+    }
 }

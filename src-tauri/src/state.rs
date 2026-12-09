@@ -258,6 +258,19 @@ impl AppState {
         let tab1_id = Uuid::new_v4().to_string();
         let tab2_id = Uuid::new_v4().to_string();
 
+        #[cfg(target_os = "macos")]
+        let tab1_html = concat!(
+            "<p>Masaüstünde hafif, cam efektli ve tamamen yerel yapışkan notların hazır.</p>",
+            "<ul data-type=\"taskList\">",
+            "<li data-type=\"taskItem\" data-checked=\"true\"><label><input type=\"checkbox\" checked=\"checked\"><span></span></label><div><p>Üst kısma gelerek araç çubuğunu aç</p></div></li>",
+            "<li data-type=\"taskItem\" data-checked=\"false\"><label><input type=\"checkbox\"><span></span></label><div><p><strong>⌘ + V</strong> ile ekran görüntüsü veya kod yapıştır</p></div></li>",
+            "<li data-type=\"taskItem\" data-checked=\"false\"><label><input type=\"checkbox\"><span></span></label><div><p>Bir dosya veya klasörü sürükleyip bırak</p></div></li>",
+            "<li data-type=\"taskItem\" data-checked=\"false\"><label><input type=\"checkbox\"><span></span></label><div><p><strong>⌃ + ⌥ + N</strong> ile her yerden yeni not aç</p></div></li>",
+            "</ul>"
+        )
+        .to_string();
+
+        #[cfg(not(target_os = "macos"))]
         let tab1_html = concat!(
             "<p>Masaüstünde hafif, cam efektli ve tamamen yerel yapışkan notların hazır.</p>",
             "<ul data-type=\"taskList\">",
@@ -269,6 +282,15 @@ impl AppState {
         )
         .to_string();
 
+        #[cfg(target_os = "macos")]
+        let tab1_plain = concat!(
+            "Masaüstünde hafif, cam efektli ve tamamen yerel yapışkan notların hazır. ",
+            "Üst kısma gelerek araç çubuğunu aç. ⌘ + V ile ekran görüntüsü veya kod yapıştır. ",
+            "Bir dosya veya klasörü sürükleyip bırak. ⌃ + ⌥ + N ile her yerden yeni not aç."
+        )
+        .to_string();
+
+        #[cfg(not(target_os = "macos"))]
         let tab1_plain = concat!(
             "Masaüstünde hafif, cam efektli ve tamamen yerel yapışkan notların hazır. ",
             "Üst kısma gelerek araç çubuğunu aç. Ctrl + V ile ekran görüntüsü veya kod yapıştır. ",
@@ -276,6 +298,19 @@ impl AppState {
         )
         .to_string();
 
+        #[cfg(target_os = "macos")]
+        let tab2_html = concat!(
+            "<p>Tek bir yapışkan not içinde <strong>5 sekmeye kadar</strong> farklı sayfalar tutabilirsin.</p>",
+            "<pre><code class=\"language-typescript\">// Kısayollar\n",
+            "⌃ + ⌥ + N    // Yeni not\n",
+            "⌃ + ⌥ + V    // Panodan not\n",
+            "⌘ + L        // Kilitle / Aç\n",
+            "⌘ + ⇧ + M    // Daralt / Genişlet\n",
+            "⌘ + Scroll   // Yazı boyutu</code></pre>"
+        )
+        .to_string();
+
+        #[cfg(not(target_os = "macos"))]
         let tab2_html = concat!(
             "<p>Tek bir yapışkan not içinde <strong>5 sekmeye kadar</strong> farklı sayfalar tutabilirsin.</p>",
             "<pre><code class=\"language-typescript\">// Kısayollar\n",
@@ -286,6 +321,10 @@ impl AppState {
         )
         .to_string();
 
+        #[cfg(target_os = "macos")]
+        let tab2_plain = "Tek bir yapışkan not içinde 5 sekmeye kadar farklı sayfalar tutabilirsin. Kısayollar: ⌃ + ⌥ + N, ⌃ + ⌥ + V, ⌘ + L, ⌘ + ⇧ + M, ⌘ + Scroll.".to_string();
+
+        #[cfg(not(target_os = "macos"))]
         let tab2_plain = "Tek bir yapışkan not içinde 5 sekmeye kadar farklı sayfalar tutabilirsin. Kısayollar: Ctrl+Shift+N, Ctrl+L, Ctrl+M, Ctrl+Scroll.".to_string();
 
         let note = NoteRecord {

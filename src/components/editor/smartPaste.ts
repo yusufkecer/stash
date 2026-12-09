@@ -9,7 +9,17 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
 
 export function isImageFilename(name: string): boolean {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  return ["png", "jpg", "jpeg", "webp", "gif"].includes(ext);
+  return [
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "gif",
+    "tiff",
+    "tif",
+    "heic",
+    "heif",
+  ].includes(ext);
 }
 
 /**

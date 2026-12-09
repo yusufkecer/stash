@@ -105,7 +105,11 @@ describe("NoteTabsBar", () => {
     const strip = screen.getByTestId("note-tabs-strip");
     Object.defineProperty(strip, "scrollWidth", { value: 400, configurable: true });
     Object.defineProperty(strip, "clientWidth", { value: 220, configurable: true });
-    fireEvent.wheel(strip, { deltaY: 60 });
+    fireEvent.wheel(strip, { deltaY: 60, deltaX: 0 });
+    expect(strip.scrollLeft).toBe(60);
+
+    // Native horizontal trackpad scroll (|deltaX| >= |deltaY|) is left to the browser
+    fireEvent.wheel(strip, { deltaX: 50, deltaY: 5 });
     expect(strip.scrollLeft).toBe(60);
   });
 
