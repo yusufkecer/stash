@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -9,6 +9,21 @@ use crate::models::{
     normalize_tags_for_locale, DockSide, DockedTab, NoteRecord, NoteSummary, NoteTab,
     NoteTabSummary, NoteWindowState, WindowBounds,
 };
+
+/// The note-level fields `Database::update_note_state` can change; `None` keeps a field.
+#[derive(Default)]
+pub struct NoteStateChange<'a> {
+    pub is_archived: Option<bool>,
+    /// `Some(None)` takes the note out of the trash, `Some(Some(at))` moves it there.
+    pub deleted_at: Option<Option<&'a str>>,
+    pub color: Option<&'a str>,
+    /// `Some(None)` clears the title color.
+    pub title_color: Option<Option<&'a str>>,
+    /// Marks the note's window closed (archived and trashed notes have none).
+    pub close_window: bool,
+    /// Marks the note's window open (bringing a note back opens it).
+    pub open_window: bool,
+}
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -243,6 +258,242 @@ impl Database {
         })
     }
 
+    /// The connection, even after a panic elsewhere poisoned the lock: every write runs in a
+    /// transaction or a single statement, so a panic cannot leave half a change behind, and
+    /// one failed call must not break every call after it (the MCP server keeps running).
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Changes only the note-level fields in `change`. Unlike `upsert_note` it never rewrites
+    /// the tabs or the window, so a save the note's window makes at the same moment (from this
+    /// process or another one) is never replaced by an older copy.
+    pub fn update_note_state(
+        &self,
+        note_id: &str,
+        change: &NoteStateChange<'_>,
+        updated_at: &str,
+    ) -> Result<(), String> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let rows = tx
+            .execute(
+                "UPDATE notes SET
+                    is_archived = COALESCE(?1, is_archived),
+                    deleted_at = CASE WHEN ?2 THEN ?3 ELSE deleted_at END,
+                    color = COALESCE(?4, color),
+                    title_color = CASE WHEN ?7 THEN ?8 ELSE title_color END,
+                    updated_at = ?5
+                 WHERE id = ?6",
+                params![
+                    change.is_archived.map(i32::from),
+                    change.deleted_at.is_some() as i32,
+                    change.deleted_at.flatten(),
+                    change.color,
+                    updated_at,
+                    note_id,
+                    change.title_color.is_some() as i32,
+                    change.title_color.flatten(),
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        if rows == 0 {
+            return Err("Note not found".to_string());
+        }
+        if change.close_window || change.open_window {
+            tx.execute(
+                "UPDATE note_windows SET is_open = ?2 WHERE note_id = ?1",
+                params![note_id, change.open_window as i32],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Rewrites one tab from its current content in a single write transaction, so text
+    /// saved meanwhile (by a note window, or by another `stash.exe mcp`) is never lost:
+    /// `change` gets the stored HTML and returns the new HTML and plain text.
+    pub fn update_tab_with<F>(
+        &self,
+        note_id: &str,
+        tab_id: &str,
+        updated_at: &str,
+        change: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(&str) -> (String, String),
+    {
+        let mut conn = self.lock();
+        // IMMEDIATE takes the write lock before reading: no other process writes in between
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let current: Option<String> = tx
+            .query_row(
+                "SELECT content FROM note_tabs WHERE id = ?1 AND note_id = ?2",
+                params![tab_id, note_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(current) = current else {
+            return Err("Tab not found".to_string());
+        };
+        let (content, plain_text) = change(&current);
+        tx.execute(
+            "UPDATE note_tabs SET content = ?1, plain_text = ?2, updated_at = ?3
+             WHERE id = ?4 AND note_id = ?5",
+            params![content, plain_text, updated_at, tab_id, note_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE notes SET updated_at = ?1 WHERE id = ?2",
+            params![updated_at, note_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Switches the tab a note shows. `Ok(false)` when the note has no such tab.
+    pub fn set_active_tab(&self, note_id: &str, tab_id: &str) -> Result<bool, String> {
+        let conn = self.lock();
+        let rows = conn
+            .execute(
+                "UPDATE notes SET active_tab_id = ?2
+                 WHERE id = ?1 AND EXISTS(SELECT 1 FROM note_tabs WHERE id = ?2 AND note_id = ?1)",
+                params![note_id, tab_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(rows > 0)
+    }
+
+    /// Renames one tab, leaving its content and the other tabs alone.
+    pub fn rename_tab(
+        &self,
+        note_id: &str,
+        tab_id: &str,
+        title: &str,
+        updated_at: &str,
+    ) -> Result<(), String> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let rows = tx
+            .execute(
+                "UPDATE note_tabs SET title = ?1, updated_at = ?2 WHERE id = ?3 AND note_id = ?4",
+                params![title, updated_at, tab_id, note_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if rows == 0 {
+            return Err("Tab not found".to_string());
+        }
+        tx.execute(
+            "UPDATE notes SET updated_at = ?1 WHERE id = ?2",
+            params![updated_at, note_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Deletes one tab, closes the gap in the positions and, if it was shown, shows the first
+    /// tab. The other tabs are not rewritten. `Ok(false)` when it is the note's last tab.
+    pub fn delete_tab(&self, note_id: &str, tab_id: &str, updated_at: &str) -> Result<bool, String> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare("SELECT id FROM note_tabs WHERE note_id = ?1 ORDER BY position, rowid")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![note_id], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+        };
+        if !ids.iter().any(|id| id == tab_id) {
+            return Err("Tab not found".to_string());
+        }
+        if ids.len() <= 1 {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM note_tabs WHERE id = ?1 AND note_id = ?2",
+            params![tab_id, note_id],
+        )
+        .map_err(|e| e.to_string())?;
+        let remaining: Vec<&String> = ids.iter().filter(|id| *id != tab_id).collect();
+        for (pos, id) in remaining.iter().enumerate() {
+            tx.execute(
+                "UPDATE note_tabs SET position = ?1 WHERE id = ?2 AND position <> ?1",
+                params![pos as i32, id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.execute(
+            "UPDATE notes SET
+                active_tab_id = CASE WHEN active_tab_id = ?2 THEN ?3 ELSE active_tab_id END,
+                updated_at = ?4
+             WHERE id = ?1",
+            params![note_id, tab_id, remaining[0], updated_at],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    /// Adds an empty tab after a note's last one without rewriting the other tabs. Returns
+    /// `Ok(false)` when the note already has `max_tabs` tabs; `make_active` switches to it.
+    pub fn append_tab(
+        &self,
+        note_id: &str,
+        tab_id: &str,
+        title: &str,
+        max_tabs: usize,
+        make_active: bool,
+        updated_at: &str,
+    ) -> Result<bool, String> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?1)",
+                params![note_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !exists {
+            return Err("Note not found".to_string());
+        }
+        let (count, next_pos): (i64, i64) = tx
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(position) + 1, 0) FROM note_tabs WHERE note_id = ?1",
+                params![note_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        if count as usize >= max_tabs {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO note_tabs (id, note_id, title, content, plain_text, position, updated_at)
+             VALUES (?1, ?2, ?3, '', '', ?4, ?5)",
+            params![tab_id, note_id, title, next_pos, updated_at],
+        )
+        .map_err(|e| e.to_string())?;
+        let touched = if make_active {
+            tx.execute(
+                "UPDATE notes SET active_tab_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![tab_id, updated_at, note_id],
+            )
+        } else {
+            tx.execute(
+                "UPDATE notes SET updated_at = ?1 WHERE id = ?2",
+                params![updated_at, note_id],
+            )
+        };
+        touched.map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
     /// Ids of notes whose title, tags or any tab contains `query` (case-insensitive,
     /// I/İ/ı/i-insensitive, substring match). Archived and trashed notes are included;
     /// the caller filters by section.
@@ -251,7 +502,7 @@ impl Database {
         if folded.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let like = format!("%{}%", escape_like(&folded));
 
         let (sql, param) = if self.fts_available && folded.chars().count() >= 3 {
@@ -287,7 +538,7 @@ impl Database {
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.query_row(
             "SELECT value FROM app_settings WHERE key = ?1",
             params![key],
@@ -306,7 +557,7 @@ impl Database {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -317,13 +568,13 @@ impl Database {
     }
 
     pub fn count_notes(&self) -> Result<i64, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0))
             .map_err(|e| e.to_string())
     }
 
     pub fn upsert_note(&self, note: &NoteRecord) -> Result<(), String> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.lock();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         Self::upsert_note_in_tx(&tx, note, false)?;
         tx.commit().map_err(|e| e.to_string())
@@ -481,7 +732,7 @@ impl Database {
         plain_text: &str,
         updated_at: &str,
     ) -> Result<(), String> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.lock();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
 
         let rows = tx
@@ -520,7 +771,7 @@ impl Database {
         updated_at: &str,
     ) -> Result<(), String> {
         let tags_json = serde_json::to_string(tags).map_err(|e| e.to_string())?;
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let rows = conn
             .execute(
                 "UPDATE notes SET tags = ?1, updated_at = ?2 WHERE id = ?3",
@@ -536,7 +787,7 @@ impl Database {
     /// Lightweight query returning deduplicated, sorted tags across all non-deleted notes
     /// without reading note tab bodies.
     pub fn list_tags(&self) -> Result<Vec<String>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn
             .prepare("SELECT tags FROM notes WHERE deleted_at IS NULL AND tags != '[]'")
             .map_err(|e| e.to_string())?;
@@ -572,7 +823,7 @@ impl Database {
     /// Returns the raw HTML `content` of every tab across all notes (active, archived, and trashed)
     /// so attachment garbage collection never deletes an image still referenced anywhere in the DB.
     pub fn list_all_tab_contents(&self) -> Result<Vec<String>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn
             .prepare("SELECT content FROM note_tabs WHERE content != ''")
             .map_err(|e| e.to_string())?;
@@ -592,7 +843,7 @@ impl Database {
         reminder_at: Option<&str>,
         updated_at: &str,
     ) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let rows = conn
             .execute(
                 "UPDATE notes SET reminder_at = ?1, reminder_notified = 0, updated_at = ?2 WHERE id = ?3",
@@ -611,7 +862,7 @@ impl Database {
     ///   and preserves local window state (coordinates, open status, pin, dock, opacity).
     /// Returns the list of newly inserted or updated notes.
     pub fn import_notes_safe(&self, imported: Vec<NoteRecord>) -> Result<Vec<NoteRecord>, String> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.lock();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let mut applied_ids: Vec<String> = Vec::new();
 
@@ -685,7 +936,7 @@ impl Database {
     /// Docked notes that show an edge tab: open, not archived, not in the trash.
     /// A light query (no tab contents): the rails re-read it after every note change.
     pub fn list_docked_tabs(&self) -> Result<Vec<DockedTab>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn
             .prepare(
                 "SELECT n.id, n.title, n.color, w.dock_side, w.x, w.y, w.opacity,
@@ -731,7 +982,7 @@ impl Database {
     }
 
     pub fn update_window_state(&self, note_id: &str, w: &NoteWindowState) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let (pdx, pdy, pdw, pdh) = match w.pre_dock_bounds {
             Some(b) => (Some(b.x), Some(b.y), Some(b.width), Some(b.height)),
             None => (None, None, None, None),
@@ -784,7 +1035,7 @@ impl Database {
         pos: Option<(f64, f64)>,
         size: Option<(f64, f64)>,
     ) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         if let Some((x, y)) = pos {
             // A docked note's x/y is its tab's place on the edge, set only by docking and by
             // dragging the tab. Its window can still be moved while it waits hidden, or Windows
@@ -825,7 +1076,7 @@ impl Database {
     /// kept with its pre-dock bounds (the size it opens at and gets back when detached),
     /// or in width/height for a note docked before those were recorded.
     pub fn set_dock_open_size(&self, note_id: &str, width: f64, height: f64) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let changed = conn
             .execute(
                 "UPDATE note_windows SET pre_dock_width = ?2, pre_dock_height = ?3
@@ -845,7 +1096,7 @@ impl Database {
     }
 
     pub fn set_window_open(&self, note_id: &str, is_open: bool) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "UPDATE note_windows SET is_open = ?2 WHERE note_id = ?1",
             params![note_id, is_open as i32],
@@ -855,7 +1106,7 @@ impl Database {
     }
 
     pub fn get_note(&self, id: &str) -> Result<Option<NoteRecord>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
 
         let row = conn
             .query_row(
@@ -916,7 +1167,7 @@ impl Database {
     }
 
     pub fn list_notes(&self) -> Result<Vec<NoteRecord>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
 
         let mut tabs_by_note: HashMap<String, Vec<NoteTab>> = HashMap::new();
         {
@@ -989,7 +1240,7 @@ impl Database {
     /// Lightweight summary query for Hub and Command Palette: computes checklist counts
     /// in Rust from `note_tabs.content` and drops HTML bodies before crossing IPC.
     pub fn list_note_summaries(&self) -> Result<Vec<NoteSummary>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
 
         let mut tabs_by_note: HashMap<String, Vec<NoteTabSummary>> = HashMap::new();
         let mut checklist_by_note: HashMap<String, (usize, usize)> = HashMap::new();
@@ -1110,7 +1361,7 @@ impl Database {
     }
 
     pub fn due_reminders(&self, now_iso: &str) -> Result<Vec<(String, String)>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn
             .prepare(
                 "
@@ -1135,7 +1386,7 @@ impl Database {
     }
 
     pub fn mark_reminder_notified(&self, note_id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute(
             "UPDATE notes SET reminder_notified = 1 WHERE id = ?1",
             params![note_id],
@@ -1145,14 +1396,14 @@ impl Database {
     }
 
     pub fn delete_note_permanently(&self, id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         conn.execute("DELETE FROM notes WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn empty_trash(&self) -> Result<Vec<String>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock();
         let mut stmt = conn
             .prepare("SELECT id FROM notes WHERE deleted_at IS NOT NULL")
             .map_err(|e| e.to_string())?;
@@ -1691,6 +1942,60 @@ mod tests {
         assert_eq!(tabs[1].id, "dock4");
         assert_eq!(tabs[1].side, DockSide::Top);
         assert!(!tabs[1].has_reminder);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tab_changes_and_colors_leave_other_text_alone() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+        let now = "2026-12-10T10:00:00.000Z";
+        let mut note = sample_note("n", "Not", now);
+        note.tabs.push(NoteTab {
+            id: "n-t3".to_string(),
+            note_id: "n".to_string(),
+            title: "Sayfa 3".to_string(),
+            content: "<p>Üç</p>".to_string(),
+            plain_text: "Üç".to_string(),
+            position: 2,
+            updated_at: now.to_string(),
+        });
+        db.upsert_note(&note).unwrap();
+        // Another process saves new text after the app read the note
+        db.update_tab_content("n", "n-t1", None, "<p>AI</p>", "AI", now).unwrap();
+
+        assert!(db.set_active_tab("n", "n-t2").unwrap());
+        assert!(!db.set_active_tab("n", "missing").unwrap());
+        db.rename_tab("n", "n-t2", "Detaylar", now).unwrap();
+        assert!(db.rename_tab("n", "missing", "x", now).is_err());
+        let change = NoteStateChange {
+            color: Some("rose"),
+            title_color: Some(None),
+            ..Default::default()
+        };
+        db.update_note_state("n", &change, now).unwrap();
+
+        let after = db.get_note("n").unwrap().unwrap();
+        assert_eq!(after.tabs[0].content, "<p>AI</p>");
+        assert_eq!(after.active_tab_id, "n-t2");
+        assert_eq!(after.tabs[1].title, "Detaylar");
+        assert_eq!(after.color, "rose");
+        assert_eq!(after.title_color, None);
+
+        // Deleting the shown tab shows the first one and closes the gap
+        assert!(db.delete_tab("n", "n-t2", now).unwrap());
+        let after = db.get_note("n").unwrap().unwrap();
+        assert_eq!(after.active_tab_id, "n-t1");
+        assert_eq!(
+            after.tabs.iter().map(|t| (t.id.as_str(), t.position)).collect::<Vec<_>>(),
+            vec![("n-t1", 0), ("n-t3", 1)]
+        );
+        assert_eq!(after.tabs[0].content, "<p>AI</p>");
+        assert!(db.delete_tab("n", "n-t3", now).unwrap());
+        // The last tab stays
+        assert!(!db.delete_tab("n", "n-t1", now).unwrap());
+        assert!(db.delete_tab("n", "missing", now).is_err());
 
         let _ = std::fs::remove_file(&path);
     }

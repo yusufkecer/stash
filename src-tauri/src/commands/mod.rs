@@ -4,19 +4,17 @@ use chrono::Utc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
-use uuid::Uuid;
 
 use crate::attachments;
 use crate::backups;
 use crate::clipboard;
 use crate::models::{
-    canonicalize_tags, normalize_iso, normalize_tags_for_locale, utc_now_iso, CreateNoteInput,
-    DockSide, NoteRecord, NoteSummary, NoteTab, SaveImageInput, UpdateStyleInput,
-    UpdateTabContentInput,
+    normalize_iso, utc_now_iso, CreateNoteInput, DockSide, NoteRecord, NoteSummary,
+    SaveImageInput, UpdateStyleInput, UpdateTabContentInput,
 };
-use crate::state::{
-    AppState, APP_LOCALE_SETTING_KEY, HUB_THEME_SETTING_KEY, MAX_TABS_PER_NOTE,
-};
+use crate::db::NoteStateChange;
+use crate::note_ops;
+use crate::state::{AppState, APP_LOCALE_SETTING_KEY, HUB_THEME_SETTING_KEY};
 use crate::tray;
 use crate::windows;
 
@@ -146,6 +144,14 @@ fn validate_local_path(path: &str, allow_executable: bool) -> Result<String, Str
     Ok(trimmed.to_string())
 }
 
+/// A note as stored now (after a change, so the reply shows what is in the database).
+fn load_note_record(state: &AppState, id: &str) -> Result<NoteRecord, String> {
+    state
+        .db
+        .get_note(id)?
+        .ok_or_else(|| "Note not found".to_string())
+}
+
 #[tauri::command]
 pub fn get_note(state: State<'_, AppState>, id: String) -> Result<NoteRecord, String> {
     state
@@ -194,21 +200,28 @@ pub async fn open_note(
     id: String,
 ) -> Result<NoteRecord, String> {
     state.flush_window_geometry(&id);
-    let mut record = state
+    let current = state
         .db
         .get_note(&id)?
         .ok_or_else(|| "Note not found".to_string())?;
 
-    let was_hidden_from_active = record.is_archived || record.deleted_at.is_some();
-    record.window.is_open = true;
-    record.is_archived = false;
-    record.deleted_at = None;
-    if was_hidden_from_active {
-        record.updated_at = utc_now_iso();
-        state.db.upsert_note(&record)?;
+    // Only the note's state changes: its tabs are never written back from this read, so an
+    // edit that lands meanwhile (an AI client through `stash.exe mcp`) is kept
+    if current.is_archived || current.deleted_at.is_some() {
+        let change = NoteStateChange {
+            is_archived: Some(false),
+            deleted_at: Some(None),
+            open_window: true,
+            ..Default::default()
+        };
+        state.db.update_note_state(&id, &change, &utc_now_iso())?;
     } else {
         state.db.set_window_open(&id, true)?;
     }
+    let record = state
+        .db
+        .get_note(&id)?
+        .ok_or_else(|| "Note not found".to_string())?;
 
     windows::open_note_window(&app, &record)?;
     windows::emit_note_updated(&app, &record);
@@ -257,37 +270,7 @@ pub fn add_note_tab(
     title: Option<String>,
 ) -> Result<NoteRecord, String> {
     state.flush_window_geometry(&note_id);
-    let mut record = state
-        .db
-        .get_note(&note_id)?
-        .ok_or_else(|| "Note not found".to_string())?;
-
-    if record.tabs.len() >= MAX_TABS_PER_NOTE {
-        return Err(format!(
-            "Bir notta en fazla {MAX_TABS_PER_NOTE} sekme olabilir"
-        ));
-    }
-
-    let now = utc_now_iso();
-    let next_pos = record.tabs.len() as i32;
-    let tab_id = Uuid::new_v4().to_string();
-    let tab_title = title
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("Sayfa {}", next_pos + 1));
-
-    record.tabs.push(NoteTab {
-        id: tab_id.clone(),
-        note_id: record.id.clone(),
-        title: tab_title,
-        content: String::new(),
-        plain_text: String::new(),
-        position: next_pos,
-        updated_at: now.clone(),
-    });
-    record.active_tab_id = tab_id;
-    record.updated_at = now;
-
-    state.db.upsert_note(&record)?;
+    let (record, _) = note_ops::add_tab(&state.db, &note_id, title, true)?;
     windows::emit_note_updated(&app, &record);
     Ok(record)
 }
@@ -301,27 +284,14 @@ pub fn rename_note_tab(
     title: String,
 ) -> Result<NoteRecord, String> {
     state.flush_window_geometry(&note_id);
-    let mut record = state
-        .db
-        .get_note(&note_id)?
-        .ok_or_else(|| "Note not found".to_string())?;
-
     let trimmed = title.trim();
-    if trimmed.is_empty() {
-        return Ok(record);
+    if !trimmed.is_empty() {
+        state.db.rename_tab(&note_id, &tab_id, trimmed, &utc_now_iso())?;
     }
-
-    let now = utc_now_iso();
-    if let Some(tab) = record.tabs.iter_mut().find(|t| t.id == tab_id) {
-        tab.title = trimmed.to_string();
-        tab.updated_at = now.clone();
-    } else {
-        return Err("Tab not found".to_string());
+    let record = load_note_record(&state, &note_id)?;
+    if !trimmed.is_empty() {
+        windows::emit_note_updated(&app, &record);
     }
-    record.updated_at = now;
-
-    state.db.upsert_note(&record)?;
-    windows::emit_note_updated(&app, &record);
     Ok(record)
 }
 
@@ -333,28 +303,10 @@ pub fn delete_note_tab(
     tab_id: String,
 ) -> Result<NoteRecord, String> {
     state.flush_window_geometry(&note_id);
-    let mut record = state
-        .db
-        .get_note(&note_id)?
-        .ok_or_else(|| "Note not found".to_string())?;
-
-    if record.tabs.len() <= 1 {
+    if !state.db.delete_tab(&note_id, &tab_id, &utc_now_iso())? {
         return Err("Son sekme silinemez".to_string());
     }
-
-    record.tabs.retain(|t| t.id != tab_id);
-    for (idx, tab) in record.tabs.iter_mut().enumerate() {
-        tab.position = idx as i32;
-    }
-
-    if record.active_tab_id == tab_id {
-        if let Some(first) = record.tabs.first() {
-            record.active_tab_id = first.id.clone();
-        }
-    }
-
-    record.updated_at = utc_now_iso();
-    state.db.upsert_note(&record)?;
+    let record = load_note_record(&state, &note_id)?;
     windows::emit_note_updated(&app, &record);
     Ok(record)
 }
@@ -367,14 +319,9 @@ pub fn set_active_tab(
     tab_id: String,
 ) -> Result<NoteRecord, String> {
     state.flush_window_geometry(&note_id);
-    let mut record = state
-        .db
-        .get_note(&note_id)?
-        .ok_or_else(|| "Note not found".to_string())?;
-
-    if record.tabs.iter().any(|t| t.id == tab_id) {
-        record.active_tab_id = tab_id;
-        state.db.upsert_note(&record)?;
+    let switched = state.db.set_active_tab(&note_id, &tab_id)?;
+    let record = load_note_record(&state, &note_id)?;
+    if switched {
         windows::emit_note_updated(&app, &record);
     }
     Ok(record)
@@ -392,31 +339,31 @@ pub fn update_note_style(
         .get_note(&input.id)?
         .ok_or_else(|| "Note not found".to_string())?;
 
-    let mut note_meta_changed = false;
-    if let Some(color) = input.color {
-        record.color = color;
-        note_meta_changed = true;
-    }
-    if input.clear_title_color == Some(true) {
-        record.title_color = None;
-        note_meta_changed = true;
-    } else if let Some(tc) = input.title_color {
-        record.title_color = Some(tc);
-        note_meta_changed = true;
-    }
-    if let Some(opacity) = input.opacity {
-        record.window.opacity = opacity.clamp(0.45, 1.0);
-    }
-    if let Some(font_scale) = input.font_scale {
-        record.window.font_scale = font_scale.clamp(0.75, 1.75);
-    }
-
-    if note_meta_changed {
-        record.updated_at = utc_now_iso();
-        state.db.upsert_note(&record)?;
+    // Colors change in place (never the tabs, see `open_note`); opacity and zoom are window
+    // state, written only when given
+    let title_color = if input.clear_title_color == Some(true) {
+        Some(None)
     } else {
+        input.title_color.as_deref().map(Some)
+    };
+    if input.color.is_some() || title_color.is_some() {
+        let change = NoteStateChange {
+            color: input.color.as_deref(),
+            title_color,
+            ..Default::default()
+        };
+        state.db.update_note_state(&input.id, &change, &utc_now_iso())?;
+    }
+    if input.opacity.is_some() || input.font_scale.is_some() {
+        if let Some(opacity) = input.opacity {
+            record.window.opacity = opacity.clamp(0.45, 1.0);
+        }
+        if let Some(font_scale) = input.font_scale {
+            record.window.font_scale = font_scale.clamp(0.75, 1.75);
+        }
         state.db.update_window_state(&record.id, &record.window)?;
     }
+    let record = load_note_record(&state, &input.id)?;
     windows::emit_note_updated(&app, &record);
     Ok(record)
 }
@@ -599,15 +546,7 @@ pub fn restore_note_from_trash(
     id: String,
 ) -> Result<NoteRecord, String> {
     state.flush_window_geometry(&id);
-    let mut record = state
-        .db
-        .get_note(&id)?
-        .ok_or_else(|| "Note not found".to_string())?;
-
-    record.deleted_at = None;
-    record.is_archived = false;
-    record.updated_at = utc_now_iso();
-    state.db.upsert_note(&record)?;
+    let record = note_ops::restore_from_trash(&state.db, &id)?;
     windows::emit_note_updated(&app, &record);
     Ok(record)
 }
@@ -764,37 +703,10 @@ pub fn import_notes_json(
     state: State<'_, AppState>,
     json_content: String,
 ) -> Result<usize, String> {
-    let mut imported: Vec<NoteRecord> = serde_json::from_str(&json_content)
+    let imported: Vec<NoteRecord> = serde_json::from_str(&json_content)
         .map_err(|e| format!("Invalid JSON backup file: {e}"))?;
 
-    let locale = state.db.get_app_locale();
-    // Imported spellings are matched against existing tags (and earlier imported notes)
-    // so a backup made under the other UI locale does not split tags in two.
-    let mut known_tags = state.db.list_tags().unwrap_or_default();
-    for note in &mut imported {
-        if note.id.trim().is_empty() {
-            note.id = Uuid::new_v4().to_string();
-        }
-        let normalized = normalize_tags_for_locale(std::mem::take(&mut note.tags), &locale);
-        note.tags = canonicalize_tags(normalized, &known_tags);
-        known_tags.extend(note.tags.iter().cloned());
-        if note.tabs.is_empty() {
-            let tab_id = Uuid::new_v4().to_string();
-            let now = utc_now_iso();
-            note.active_tab_id = tab_id.clone();
-            note.tabs.push(NoteTab {
-                id: tab_id,
-                note_id: note.id.clone(),
-                title: "Sayfa 1".to_string(),
-                content: String::new(),
-                plain_text: String::new(),
-                position: 0,
-                updated_at: now,
-            });
-        }
-    }
-
-    let applied = state.db.import_notes_safe(imported)?;
+    let applied = state.db.import_notes_safe(note_ops::prepare_import(&state.db, imported))?;
     let count = applied.len();
 
     for note in &applied {
@@ -882,6 +794,13 @@ pub async fn capture_clipboard_note(app: AppHandle) -> Result<NoteRecord, String
     clipboard::capture_clipboard_to_note(&app)
 }
 
+/// The note window reports typing (at most about once a second): the MCP server leaves a
+/// note alone while it has unsaved typing, see `mcp::bridge`.
+#[tauri::command]
+pub fn note_typing(state: State<'_, AppState>, id: String) {
+    state.mark_typing(&id);
+}
+
 #[tauri::command]
 pub fn open_backups_folder(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let _ = backups::run_daily_backup(&state.db, &state.backups_dir);
@@ -897,6 +816,8 @@ pub fn open_backups_folder(app: AppHandle, state: State<'_, AppState>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::normalize_tags_for_locale;
+    use uuid::Uuid;
 
     #[test]
     fn external_url_validation_allows_only_safe_schemes() {

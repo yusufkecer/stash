@@ -88,10 +88,16 @@ jobs:
       - name: Build Tauri v2 Windows application
         run: npm run tauri build
 
+      # An artifact name cannot hold "/", which branch names like feat/x do
+      - name: Name the build artifact
+        id: artifact
+        shell: bash
+        run: echo "name=stash-windows-${GITHUB_REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
+
       - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: stash-windows-${{ github.ref_name }}
+          name: ${{ steps.artifact.outputs.name }}
           retention-days: 14
           if-no-files-found: error
           path: src-tauri/target/release/bundle/nsis/*-setup.exe

@@ -8,7 +8,8 @@ use uuid::Uuid;
 use crate::db::Database;
 
 /// Minimum continuous orphan duration before an unreferenced attachment may be removed
-/// (8 days: daily JSON backups are kept for 7 days and do not embed image binaries).
+/// (8 days). Backups do not embed image binaries, so a picture any backup in the folder
+/// still shows counts as referenced too (see `cleanup_orphan_attachments_at`).
 pub const ORPHAN_ATTACHMENT_MAX_AGE_SECS: u64 = 8 * 24 * 60 * 60;
 const ORPHANS_STATE_FILENAME: &str = ".orphans.json";
 
@@ -122,10 +123,15 @@ fn save_orphan_state(attachments_dir: &Path, orphans: &HashMap<String, u64>) {
 /// continuously unreferenced for at least 8 days (tracked in `.orphans.json`).
 /// If a previously orphaned file is referenced again (e.g., via undo or backup restore),
 /// its orphan timestamp is cleared. Never recurses into subdirectories or follows symlinks.
-pub fn cleanup_orphan_attachments(db: &Database, attachments_dir: &Path) -> usize {
+pub fn cleanup_orphan_attachments(
+    db: &Database,
+    attachments_dir: &Path,
+    backups_dir: &Path,
+) -> usize {
     cleanup_orphan_attachments_at(
         db,
         attachments_dir,
+        Some(backups_dir),
         unix_now_secs(),
         ORPHAN_ATTACHMENT_MAX_AGE_SECS,
     )
@@ -134,6 +140,7 @@ pub fn cleanup_orphan_attachments(db: &Database, attachments_dir: &Path) -> usiz
 pub fn cleanup_orphan_attachments_at(
     db: &Database,
     attachments_dir: &Path,
+    backups_dir: Option<&Path>,
     now_secs: u64,
     min_orphan_age_secs: u64,
 ) -> usize {
@@ -141,9 +148,14 @@ pub fn cleanup_orphan_attachments_at(
         return 0;
     }
 
-    let Ok(contents) = db.list_all_tab_contents() else {
+    let Ok(mut contents) = db.list_all_tab_contents() else {
         return 0;
     };
+    // A note kept only in a backup (one deleted for good, one changed since) must get its
+    // pictures back when the backup is restored, so what backups show stays too
+    if let Some(dir) = backups_dir {
+        contents.extend(crate::backups::backup_file_texts(dir));
+    }
 
     let Ok(entries) = std::fs::read_dir(attachments_dir) else {
         return 0;
@@ -343,6 +355,17 @@ mod tests {
         // Old mtime (30 days) that JUST became orphaned today -> MUST NOT be deleted on day 0
         let old_newly_orphaned = write_aged("old-newly-orphaned.png", true);
         let re_referenced = write_aged("re-referenced.png", true);
+        // Only a backup shows it (its note was deleted for good)
+        let backed_up = write_aged("backed-up.png", true);
+        let bak_dir = std::env::temp_dir().join(format!("stash-gc-bak-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&bak_dir).unwrap();
+        std::fs::write(
+            bak_dir.join("stash-deleted-20261210-100000-000-n1.json"),
+            r#"[{"tabs":[{"content":"<img src=\"http://asset.localhost/backed-up.png\">"}]}]"#,
+        )
+        .unwrap();
+        // Files that are not backups do not count
+        std::fs::write(bak_dir.join("notes.json"), "old-newly-orphaned.png").unwrap();
 
         // Subdirectory inside attachments must never be entered or deleted
         let sub_dir = attach_dir.join("nested");
@@ -356,7 +379,7 @@ mod tests {
 
         // Pass 1 (day 0): records newly orphaned files without deleting even 30-day-old files
         assert_eq!(
-            cleanup_orphan_attachments_at(&db, &attach_dir, day_0, ORPHAN_ATTACHMENT_MAX_AGE_SECS),
+            cleanup_orphan_attachments_at(&db, &attach_dir, Some(&bak_dir), day_0, ORPHAN_ATTACHMENT_MAX_AGE_SECS),
             0
         );
         assert!(old_newly_orphaned.exists(), "30-day-old file newly orphaned today must stay");
@@ -370,23 +393,25 @@ mod tests {
         );
         db.upsert_note(&restored_note).unwrap();
         assert_eq!(
-            cleanup_orphan_attachments_at(&db, &attach_dir, day_5, ORPHAN_ATTACHMENT_MAX_AGE_SECS),
+            cleanup_orphan_attachments_at(&db, &attach_dir, Some(&bak_dir), day_5, ORPHAN_ATTACHMENT_MAX_AGE_SECS),
             0
         );
         assert!(old_newly_orphaned.exists(), "orphan under 8 days must stay");
 
         // Pass 3 (day 9): old_newly_orphaned has been continuously orphaned >= 8 days -> deleted!
         assert_eq!(
-            cleanup_orphan_attachments_at(&db, &attach_dir, day_9, ORPHAN_ATTACHMENT_MAX_AGE_SECS),
+            cleanup_orphan_attachments_at(&db, &attach_dir, Some(&bak_dir), day_9, ORPHAN_ATTACHMENT_MAX_AGE_SECS),
             1
         );
         assert!(referenced_old.exists(), "referenced file must stay");
         assert!(trashed_old.exists(), "trashed-note referenced file must stay");
         assert!(re_referenced.exists(), "re-referenced file must stay");
+        assert!(backed_up.exists(), "a file a backup still shows must stay");
         assert!(!old_newly_orphaned.exists(), "continuously orphaned >= 8 days must be deleted");
         assert!(nested_file.exists(), "files inside subdirectories must never be touched");
 
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_dir_all(&attach_dir);
+        let _ = std::fs::remove_dir_all(&bak_dir);
     }
 }

@@ -408,6 +408,15 @@ export const stashApi = {
     return invoke<NoteRecord>("update_tab_content", { input });
   },
 
+  /**
+   * Tells the backend this note window has typing that may not be saved yet, so an AI
+   * client connected through `stash.exe mcp` leaves the note alone for a moment.
+   */
+  async reportTyping(noteId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("note_typing", { id: noteId });
+  },
+
   async addNoteTab(noteId: string, title?: string): Promise<NoteRecord> {
     if (!isTauriRuntime()) {
       const now = new Date().toISOString();

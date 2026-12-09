@@ -55,6 +55,16 @@ interface PendingSave {
   plainText: string;
 }
 
+/** How often, at most, typing is reported to the backend (it counts as typing for 3 s). */
+const TYPING_REPORT_INTERVAL_MS = 1000;
+/** A save this soon after a key, click, paste or drop in the window comes from the user
+ *  (the editor also emits changes of its own, like when it first loads a note). */
+const USER_INPUT_WINDOW_MS = 1500;
+const USER_INPUT_EVENTS = ["keydown", "pointerdown", "paste", "cut", "drop", "compositionend"] as const;
+/** Input that is about to change the note: reported at once, before the editor even
+ *  applies it, so an AI edit checked a moment later already sees the note as busy. */
+const EDITING_INPUT_EVENTS: ReadonlySet<string> = new Set(["keydown", "paste", "cut", "drop", "compositionend"]);
+
 /** Motion timings (ms); they match the animations in globals.css. */
 const FOLD_MS = 190;
 const UNFOLD_MS = 300;
@@ -160,6 +170,41 @@ export function NoteApp() {
     plainText: string;
   } | null>(null);
   const lastLocalEditRef = useRef<number>(0);
+  const lastTypingReportRef = useRef<number>(0);
+  const lastUserInputRef = useRef<number>(0);
+  /** Tells the backend this note is being edited (at most once a second): an AI client
+   *  (stash.exe mcp) then leaves it alone until the typing is saved. */
+  const reportTyping = useCallback(() => {
+    const now = Date.now();
+    if (now - lastTypingReportRef.current < TYPING_REPORT_INTERVAL_MS) return;
+    lastTypingReportRef.current = now;
+    void stashApi.reportTyping(noteIdRef.current).catch(() => {});
+  }, []);
+  useEffect(() => {
+    const markInput = (event: Event) => {
+      lastUserInputRef.current = Date.now();
+      if (EDITING_INPUT_EVENTS.has(event.type)) reportTyping();
+    };
+    for (const type of USER_INPUT_EVENTS) window.addEventListener(type, markInput, true);
+    // Files dropped from Explorer arrive through Tauri, not as DOM drop events
+    let disposed = false;
+    let unlistenDrop: (() => void) | undefined;
+    void stashApi
+      .onFilesDropped(() => {
+        lastUserInputRef.current = Date.now();
+        reportTyping();
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenDrop = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlistenDrop?.();
+      for (const type of USER_INPUT_EVENTS) window.removeEventListener(type, markInput, true);
+    };
+  }, [reportTyping]);
 
   /**
    * Merge an incoming backend NoteRecord without clobbering unsaved local
@@ -369,7 +414,10 @@ export function NoteApp() {
 
   const scheduleSave = useCallback(
     (nextTitle: string, nextHtml: string, nextPlain: string, tabId: string) => {
-      lastLocalEditRef.current = Date.now();
+      const now = Date.now();
+      lastLocalEditRef.current = now;
+      // Edits made by clicks (toolbar, checkboxes) count as typing too
+      if (now - lastUserInputRef.current < USER_INPUT_WINDOW_MS) reportTyping();
       pendingSaveRef.current = {
         noteId: noteIdRef.current,
         tabId,
@@ -384,7 +432,7 @@ export function NoteApp() {
         void flushPendingSave();
       }, 240);
     },
-    [flushPendingSave]
+    [flushPendingSave, reportTyping]
   );
 
   const showZoomFeedback = useCallback((scale: number) => {

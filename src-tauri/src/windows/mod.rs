@@ -9,7 +9,7 @@ use tauri::{
     Size, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
-use crate::models::{utc_now_iso, DockSide, NoteRecord, NoteWindowState, WindowBounds};
+use crate::models::{DockSide, NoteRecord, NoteWindowState, WindowBounds};
 use crate::state::AppState;
 
 pub const MIN_NOTE_WIDTH: f64 = 256.0;
@@ -1670,17 +1670,7 @@ pub fn open_hub_window(app: &AppHandle) -> Result<(), String> {
 pub fn archive_note(app: &AppHandle, note_id: &str, archived: bool) -> Result<NoteRecord, String> {
     let state = app.state::<AppState>();
     state.flush_window_geometry(note_id);
-    let mut record = state
-        .db
-        .get_note(note_id)?
-        .ok_or_else(|| "Note not found".to_string())?;
-
-    record.is_archived = archived;
-    record.updated_at = utc_now_iso();
-    if archived {
-        record.window.is_open = false;
-    }
-    state.db.upsert_note(&record)?;
+    let record = crate::note_ops::set_archived(&state.db, note_id, archived)?;
 
     if archived {
         if let Some(win) = app.get_webview_window(&note_window_label(note_id)) {
@@ -1695,16 +1685,7 @@ pub fn archive_note(app: &AppHandle, note_id: &str, archived: bool) -> Result<No
 pub fn trash_note(app: &AppHandle, note_id: &str) -> Result<NoteRecord, String> {
     let state = app.state::<AppState>();
     state.flush_window_geometry(note_id);
-    let mut record = state
-        .db
-        .get_note(note_id)?
-        .ok_or_else(|| "Note not found".to_string())?;
-
-    let now = utc_now_iso();
-    record.deleted_at = Some(now.clone());
-    record.updated_at = now;
-    record.window.is_open = false;
-    state.db.upsert_note(&record)?;
+    let record = crate::note_ops::move_to_trash(&state.db, note_id)?;
 
     if let Some(win) = app.get_webview_window(&note_window_label(note_id)) {
         let _ = win.close();

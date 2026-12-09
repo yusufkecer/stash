@@ -35,6 +35,43 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     });
   });
 
+  it("reports typing to the backend at most about once a second", async () => {
+    const user = userEvent.setup();
+    const reportTyping = vi.spyOn(stashApi, "reportTyping");
+    render(<NoteApp />);
+
+    const titleInput = await screen.findByPlaceholderText("Başlık...");
+    expect(reportTyping).not.toHaveBeenCalled();
+    await user.type(titleInput, "abc");
+
+    // Three keystrokes well inside a second: one report, for this note
+    expect(reportTyping).toHaveBeenCalledTimes(1);
+    expect(reportTyping).toHaveBeenCalledWith("welcome-preview");
+    reportTyping.mockRestore();
+  });
+
+  it("files dropped from Explorer count as typing", async () => {
+    const reportTyping = vi.spyOn(stashApi, "reportTyping");
+    const dropHandlers: Array<(items: []) => void> = [];
+    const onFilesDropped = vi
+      .spyOn(stashApi, "onFilesDropped")
+      .mockImplementation(async (handler) => {
+        dropHandlers.push(handler as (items: []) => void);
+        return () => {};
+      });
+    render(<NoteApp />);
+    await screen.findByPlaceholderText("Başlık...");
+    await waitFor(() => expect(dropHandlers.length).toBeGreaterThan(0));
+    expect(reportTyping).not.toHaveBeenCalled();
+
+    act(() => {
+      for (const handler of dropHandlers) handler([]);
+    });
+    expect(reportTyping).toHaveBeenCalledWith("welcome-preview");
+    onFilesDropped.mockRestore();
+    reportTyping.mockRestore();
+  });
+
   it("a docked note opens out of its tab once shown; Esc and the arrow tuck it, detach undocks", async () => {
     await stashApi.setDocked("welcome-preview", "right");
     const setDockOpen = vi.spyOn(stashApi, "setDockOpen");
