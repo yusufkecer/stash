@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { stashApi } from "@/lib/tauri";
 import type { RailSnapshot, RailTab } from "@/lib/types";
-import { RailApp, RAIL_EDGE_MARGIN, RAIL_TAB_LENGTH } from "./RailApp";
+import {
+  RailApp,
+  RAIL_EDGE_MARGIN,
+  RAIL_TAB_CLICK_GUARD_MS,
+  RAIL_TAB_LENGTH,
+  RAIL_TAB_OPENING_MS,
+} from "./RailApp";
 
 const tab = (id: string, title: string, offset: number, color = "amber"): RailTab => ({
   id,
@@ -68,12 +74,46 @@ describe("RailApp — shared edge rail", () => {
     const menu = vi.spyOn(stashApi, "showContextMenu").mockResolvedValue(undefined);
     render(<RailApp />);
 
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
     const button = within(await screen.findByTestId("rail-tab-a")).getByRole("button");
-    fireEvent.pointerDown(button, { button: 0, pointerId: 1, screenY: 200 });
-    fireEvent.pointerUp(button, { pointerId: 1 });
+    const click = () => {
+      fireEvent.pointerDown(button, { button: 0, pointerId: 1, screenY: 200 });
+      fireEvent.pointerUp(button, { pointerId: 1 });
+    };
+
+    // A tab that just appeared (its note was tucked by the first click of a double-click)
+    // ignores the second click instead of reopening the note
+    click();
+    expect(open).not.toHaveBeenCalled();
+
+    now.mockReturnValue(1_000 + RAIL_TAB_CLICK_GUARD_MS + 1);
+    click();
     expect(open).toHaveBeenCalledWith("a", true);
 
-    fireEvent.contextMenu(button);
+    // Clicking again while the note window starts up does not open it twice
+    click();
+    expect(open).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(1_000 + RAIL_TAB_CLICK_GUARD_MS + RAIL_TAB_OPENING_MS + 2);
+    click();
+    expect(open).toHaveBeenCalledTimes(2);
+
+    // Opened (its tab goes away) and tucked again quickly: the returning tab opens on the
+    // first click after its short guard, without waiting out the opening lock
+    act(() => {
+      pushUpdate?.({ side: "right", tabs: [tab("b", "Toplantı", 400, "blue")] });
+    });
+    const back = 1_000 + RAIL_TAB_CLICK_GUARD_MS + RAIL_TAB_OPENING_MS + 100;
+    now.mockReturnValue(back);
+    act(() => {
+      pushUpdate?.({ side: "right", tabs: [tab("a", "Market", 120), tab("b", "Toplantı", 400, "blue")] });
+    });
+    const returned = within(await screen.findByTestId("rail-tab-a")).getByRole("button");
+    now.mockReturnValue(back + RAIL_TAB_CLICK_GUARD_MS + 1);
+    fireEvent.pointerDown(returned, { button: 0, pointerId: 2, screenY: 200 });
+    fireEvent.pointerUp(returned, { pointerId: 2 });
+    expect(open).toHaveBeenCalledTimes(3);
+
+    fireEvent.contextMenu(returned);
     const items = menu.mock.calls[0][0];
     expect(items.map((item) => item.text)).toEqual(["Notu aç", "Kenardan ayır"]);
     items[1].action();

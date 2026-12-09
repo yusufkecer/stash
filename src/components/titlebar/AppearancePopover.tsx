@@ -56,6 +56,9 @@ export function AppearancePopover({
 
   useEffect(() => {
     const handlePointerDown = (e: MouseEvent) => {
+      // The button that toggles this popover closes it itself (closing here first
+      // would make that click open it right again)
+      if ((e.target as HTMLElement | null)?.closest?.("[data-popover-toggle]")) return;
       if (ref.current && !ref.current.contains(e.target as Node)) {
         onClose();
       }
@@ -77,7 +80,10 @@ export function AppearancePopover({
   return (
     <div
       ref={ref}
-      className="stash-scroll absolute right-2.5 top-10 z-50 max-h-[calc(100%-3rem)] w-56 overflow-y-auto rounded-xl p-3 shadow-xl select-none"
+      className={`stash-scroll absolute right-2.5 z-50 w-56 overflow-y-auto rounded-xl p-3 shadow-xl select-none ${
+        // At an edge the note has no title bar: the popover sits right under the chips
+        dockSide ? "top-2 max-h-[calc(100%-1rem)]" : "top-10 max-h-[calc(100%-3rem)]"
+      }`}
       style={{
         backgroundColor: theme.popoverBg,
         border: `1px solid ${theme.border}`,

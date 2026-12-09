@@ -1020,11 +1020,17 @@ export const stashApi = {
     return getCurrentWindow().listen("note:flush-now", () => handler());
   },
 
-  /** Turns this window's system shadow off or on (off while a note fades away into its
-   *  edge tab: the shadow would linger as an empty grey box). */
-  async setCurrentWindowShadow(enable: boolean): Promise<void> {
+  /** Turns this note window's glass and shadow off or on (off while it fades away into
+   *  its edge tab: they would linger as an empty grey box). */
+  async setWindowGlass(enabled: boolean): Promise<void> {
     if (!isTauriRuntime()) return;
-    await getCurrentWindow().setShadow(enable);
+    await invoke("set_note_window_glass", { enabled });
+  },
+
+  /** The backend tucked this (docked) note away because another opened on its edge. */
+  async onDockHidden(handler: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return getCurrentWindow().listen("note:dock-hidden", () => handler());
   },
 
   /** The backend showed this (docked) window again beside its edge: play the opening. */

@@ -8,6 +8,8 @@ interface ReminderPopoverProps {
   theme: NoteTheme;
   locale?: AppLocale;
   reminderAt: string | null;
+  /** At a screen edge the note has no title bar: sit right under the header chips. */
+  docked?: boolean;
   onSetReminder: (iso: string | null) => void;
   onClose: () => void;
 }
@@ -23,6 +25,7 @@ export function ReminderPopover({
   theme,
   locale = "tr",
   reminderAt,
+  docked = false,
   onSetReminder,
   onClose,
 }: ReminderPopoverProps) {
@@ -37,6 +40,9 @@ export function ReminderPopover({
 
   useEffect(() => {
     const onMouseDown = (e: MouseEvent) => {
+      // The button that toggles this popover closes it itself (closing here first
+      // would make that click open it right again)
+      if ((e.target as HTMLElement | null)?.closest?.("[data-popover-toggle]")) return;
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -75,7 +81,9 @@ export function ReminderPopover({
   return (
     <div
       ref={ref}
-      className="absolute right-8 top-10 z-50 w-56 rounded-xl p-3 shadow-xl select-none"
+      className={`absolute right-8 z-50 w-56 rounded-xl p-3 shadow-xl select-none ${
+        docked ? "top-2" : "top-10"
+      }`}
       style={{
         backgroundColor: theme.popoverBg,
         border: `1px solid ${theme.border}`,

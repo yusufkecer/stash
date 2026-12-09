@@ -35,7 +35,7 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     });
   });
 
-  it("a docked note opens out of its tab once shown; Esc, spine and arrow tuck it, detach undocks", async () => {
+  it("a docked note opens out of its tab once shown; Esc and the arrow tuck it, detach undocks", async () => {
     await stashApi.setDocked("welcome-preview", "right");
     const setDockOpen = vi.spyOn(stashApi, "setDockOpen");
     const setCollapsed = vi.spyOn(stashApi, "setCollapsed");
@@ -55,6 +55,14 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
     expect(setCollapsed).not.toHaveBeenCalled();
 
+    // Its menus open right under the chips, and their own chip closes them again
+    const user = userEvent.setup();
+    const edgeTitle = /Kenara Sabitle/;
+    await user.click(within(header).getByTitle("Görünüm, Sekme, Kenara Sabitle & Arşiv"));
+    expect(screen.getByText(edgeTitle)).toBeInTheDocument();
+    await user.click(within(header).getByTitle("Görünüm, Sekme, Kenara Sabitle & Arşiv"));
+    await waitFor(() => expect(screen.queryByText(edgeTitle)).not.toBeInTheDocument());
+
     // Tucked: drawn invisible while hidden, so showing the window again never flashes
     await waitFor(() => expect(frame.className).toContain("dock-pre"));
     const reopen = () => act(() => void window.dispatchEvent(new Event("focus")));
@@ -66,12 +74,6 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
     await waitFor(() => expect(frame.className).toContain("dock-pre"));
-
-    // The spine on the edge side (the unfolded tab) tucks it too
-    reopen();
-    setDockOpen.mockClear();
-    fireEvent.click(screen.getByTestId("dock-spine"));
-    await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
 
     // And so does the arrow chip
     reopen();
@@ -86,7 +88,6 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
       expect((await stashApi.getNote("welcome-preview")).window.dock_side).toBeNull();
     });
     await waitFor(() => expect(screen.queryByTestId("dock-frame")).not.toBeInTheDocument());
-    expect(screen.queryByTestId("dock-spine")).not.toBeInTheDocument();
     expect(screen.getByTestId("note-shell").className).not.toMatch(/(^|\s)dock-(in|out|pre)/);
     setDockOpen.mockRestore();
     setCollapsed.mockRestore();

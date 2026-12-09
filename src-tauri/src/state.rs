@@ -40,6 +40,8 @@ pub struct AppState {
     /// docked note comes back tucked). Their Move/Resize events are not persisted, so the saved
     /// tab position and the pre-dock bounds stay intact while the note is open.
     dock_open: Mutex<HashSet<String>>,
+    /// Note windows created but not yet shown by their page (still loading and painting).
+    starting_windows: Mutex<HashSet<String>>,
     pub pending_geometry: Arc<(Mutex<HashMap<String, PendingGeometry>>, Condvar)>,
     cascade_index: Mutex<u32>,
 }
@@ -54,6 +56,7 @@ impl AppState {
             hide_generation: AtomicU64::new(0),
             window_open_generation: Mutex::new(HashMap::new()),
             dock_open: Mutex::new(HashSet::new()),
+            starting_windows: Mutex::new(HashSet::new()),
             pending_geometry: Arc::new((Mutex::new(HashMap::new()), Condvar::new())),
             cascade_index: Mutex::new(0),
         }
@@ -74,6 +77,29 @@ impl AppState {
             .iter()
             .cloned()
             .collect()
+    }
+
+    /// A note window was just created hidden: its page shows it once painted.
+    pub fn window_starting(&self, label: &str) {
+        self.starting_windows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(label.to_string());
+    }
+
+    /// The window has been shown for the first time (or is gone).
+    pub fn window_started(&self, label: &str) {
+        self.starting_windows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(label);
+    }
+
+    pub fn is_window_starting(&self, label: &str) -> bool {
+        self.starting_windows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(label)
     }
 
     pub fn set_dock_open(&self, note_id: &str, open: bool) {

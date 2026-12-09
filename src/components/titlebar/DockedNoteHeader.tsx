@@ -21,8 +21,6 @@ interface DockedNoteHeaderProps {
   locale?: AppLocale;
   title: string;
   side: DockSide;
-  /** On the top edge the chips sit on the spine itself instead of floating above the note. */
-  onSpine?: boolean;
   isLocked: boolean;
   isKeepOpen: boolean;
   hasReminder: boolean;
@@ -47,7 +45,6 @@ export function DockedNoteHeader({
   locale = "tr",
   title,
   side,
-  onSpine = false,
   isLocked,
   isKeepOpen,
   hasReminder,
@@ -64,23 +61,23 @@ export function DockedNoteHeader({
   const t = getMessages(locale);
 
   const chipStyle = {
-    backgroundColor: onSpine ? `rgba(${theme.headerRgb}, 0.75)` : `rgb(${theme.surfaceRgb})`,
+    backgroundColor: `rgb(${theme.surfaceRgb})`,
     color: theme.text,
     border: `1px solid ${theme.border}`,
-    boxShadow: onSpine ? "none" : "0 1px 3px rgba(0, 0, 0, 0.18)",
+    boxShadow: "0 1px 3px rgba(0, 0, 0, 0.18)",
   };
-  const chip = `flex shrink-0 items-center rounded-lg ${onSpine ? "h-6" : "h-7"}`;
+  const chip = "flex h-7 shrink-0 items-center rounded-lg";
 
   const iconButton = (
     label: string,
     onClick: () => void,
     icon: ReactNode,
-    active = false,
-    danger = false
+    { active = false, danger = false, popoverToggle = false } = {}
   ) => (
     <button
       type="button"
       onClick={onClick}
+      data-popover-toggle={popoverToggle || undefined}
       title={label}
       aria-label={label}
       aria-pressed={active || undefined}
@@ -113,9 +110,7 @@ export function DockedNoteHeader({
         if ((e.target as HTMLElement).closest("button")) return;
         onTuck();
       }}
-      className={`flex min-w-0 select-none items-center gap-1.5 ${
-        onSpine ? "h-full w-full px-1.5" : "h-[36px] shrink-0 px-0.5 pb-1.5"
-      }`}
+      className="flex h-[36px] min-w-0 shrink-0 select-none items-center gap-1.5 px-0.5 pb-1.5"
     >
       <button
         type="button"
@@ -144,17 +139,20 @@ export function DockedNoteHeader({
           hasReminder ? t.reminderActive : t.setReminder,
           onToggleReminder,
           <Bell size={13} />,
-          hasReminder || isReminderOpen
+          { active: hasReminder || isReminderOpen, popoverToggle: true }
         )}
         {iconButton(
           isLocked ? t.unlockNote : t.lockNote,
           onToggleLock,
           isLocked ? <Lock size={13} /> : <Unlock size={13} />,
-          isLocked
+          { active: isLocked }
         )}
-        {iconButton(t.appearanceMenu, onToggleAppearance, <Palette size={13} />, isAppearanceOpen)}
+        {iconButton(t.appearanceMenu, onToggleAppearance, <Palette size={13} />, {
+          active: isAppearanceOpen,
+          popoverToggle: true,
+        })}
         {iconButton(t.dockDetach, onUndock, <Unplug size={13} />)}
-        {!isKeepOpen && iconButton(t.closeNote, onClose, <X size={14} />, false, true)}
+        {!isKeepOpen && iconButton(t.closeNote, onClose, <X size={14} />, { danger: true })}
       </div>
     </div>
   );

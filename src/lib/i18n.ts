@@ -92,8 +92,6 @@ export interface Messages {
   increaseFont: string;
   resetFont: string;
   edgeDockTitle: string;
-  dockLeft: string;
-  dockRight: string;
   addPageTab: string;
   maxPagesReached: string;
   archive: string;
@@ -109,7 +107,6 @@ export interface Messages {
   removeReminderTooltip: string;
 
   // Side Note
-  sideNoteDragTitle: string;
   dockOpenNote: string;
   dockDetach: string;
   dockTuck: string;
@@ -277,8 +274,6 @@ const MESSAGES: Record<AppLocale, Messages> = {
     increaseFont: "Büyüt",
     resetFont: "Sıfırla (%100)",
     edgeDockTitle: "Kenara Sabitle (Side Note)",
-    dockLeft: "Sol Kenar",
-    dockRight: "Sağ Kenar",
     addPageTab: "Sayfa Sekmesi Ekle",
     maxPagesReached: "En fazla 3 sayfa",
     archive: "Arşivle",
@@ -292,7 +287,6 @@ const MESSAGES: Record<AppLocale, Messages> = {
     clearReminder: "Hatırlatıcıyı Kaldır",
     removeReminderTooltip: "Hatırlatıcıyı Kaldır",
 
-    sideNoteDragTitle: "Kenar boyunca kaydırmak için tut ve sürükle",
     dockOpenNote: "Notu aç",
     dockDetach: "Kenardan ayır",
     dockTuck: "Kenara geri kapat (Esc)",
@@ -462,8 +456,6 @@ const MESSAGES: Record<AppLocale, Messages> = {
     increaseFont: "Increase",
     resetFont: "Reset (100%)",
     edgeDockTitle: "Edge Dock (Side Note)",
-    dockLeft: "Left Edge",
-    dockRight: "Right Edge",
     addPageTab: "Add Page Tab",
     maxPagesReached: "Max 3 pages",
     archive: "Archive",
@@ -477,7 +469,6 @@ const MESSAGES: Record<AppLocale, Messages> = {
     clearReminder: "Clear Reminder",
     removeReminderTooltip: "Remove Reminder",
 
-    sideNoteDragTitle: "Hold and drag to slide along the edge",
     dockOpenNote: "Open note",
     dockDetach: "Detach from edge",
     dockTuck: "Tuck back into edge (Esc)",

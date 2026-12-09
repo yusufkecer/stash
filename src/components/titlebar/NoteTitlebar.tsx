@@ -1,8 +1,6 @@
 import {
   Bell,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
   LayoutGrid,
   Lock,
@@ -10,14 +8,12 @@ import {
   Pin,
   Plus,
   Unlock,
-  Unplug,
   X,
 } from "lucide-react";
 
 import { getMessages, type AppLocale } from "@/lib/i18n";
 import { stashApi } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
-import type { DockSide } from "@/lib/types";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
 export interface TitlebarDragHandlers {
@@ -48,10 +44,6 @@ interface NoteTitlebarProps {
   onToggleReminder: () => void;
   onToggleAppearance: () => void;
   onClose: () => void;
-  /** Set while a docked note is opened out beside its edge. */
-  dockOpenSide?: DockSide | null;
-  onTuck?: () => void;
-  onUndockFromEdge?: () => void;
   /** Custom header drag (drag-to-edge docking); falls back to the native window drag. */
   dragHandlers?: TitlebarDragHandlers;
 }
@@ -77,9 +69,6 @@ export function NoteTitlebar({
   onToggleReminder,
   onToggleAppearance,
   onClose,
-  dockOpenSide = null,
-  onTuck,
-  onUndockFromEdge,
   dragHandlers,
 }: NoteTitlebarProps) {
   const t = getMessages(locale);
@@ -96,8 +85,6 @@ export function NoteTitlebar({
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         if ((e.target as HTMLElement).closest("button")) return;
-        // A note opened out of its edge tab stays glued to the edge
-        if (dockOpenSide) return;
         if (dragHandlers) {
           dragHandlers.onPointerDown(e);
         } else {
@@ -110,10 +97,6 @@ export function NoteTitlebar({
       onDoubleClick={(e) => {
         if ((e.target as HTMLElement).closest("button")) return;
         e.preventDefault();
-        if (dockOpenSide) {
-          onTuck?.();
-          return;
-        }
         onToggleCollapse();
       }}
       className={`relative flex shrink-0 items-center justify-between select-none transition-colors duration-150 ${
@@ -281,6 +264,7 @@ export function NoteTitlebar({
           <button
             type="button"
             onClick={onToggleReminder}
+            data-popover-toggle
             title={hasReminder ? t.reminderActive : t.setReminder}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
             style={btnStyle(hasReminder || isReminderOpen)}
@@ -301,44 +285,6 @@ export function NoteTitlebar({
           </button>
         )}
 
-        {dockOpenSide && (
-          <>
-            <button
-              type="button"
-              onClick={onUndockFromEdge}
-              title={t.dockDetach}
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
-              style={btnStyle(false)}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = theme.hoverBg;
-                e.currentTarget.style.color = theme.text;
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = "transparent";
-                e.currentTarget.style.color = theme.muted;
-              }}
-            >
-              <Unplug size={13} />
-            </button>
-            <button
-              type="button"
-              onClick={onTuck}
-              title={t.dockTuck}
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
-              style={btnStyle(true)}
-            >
-              {dockOpenSide === "right" ? (
-                <ChevronRight size={14} />
-              ) : dockOpenSide === "top" ? (
-                <ChevronUp size={14} />
-              ) : (
-                <ChevronLeft size={14} />
-              )}
-            </button>
-          </>
-        )}
-
-        {!dockOpenSide && (
         <button
           type="button"
           onClick={onToggleCollapse}
@@ -360,12 +306,12 @@ export function NoteTitlebar({
         >
           {isCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
         </button>
-        )}
 
         {!isCollapsed && (
           <button
             type="button"
             onClick={onToggleAppearance}
+            data-popover-toggle
             title={t.appearanceMenu}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
             style={btnStyle(isAppearanceOpen)}

@@ -10,6 +10,11 @@ import { SideNoteTab } from "@/windows/note/SideNoteTab";
  *  (match DOCK_HEIGHT / DOCK_EDGE_MARGIN in the backend). */
 export const RAIL_TAB_LENGTH = 132;
 export const RAIL_EDGE_MARGIN = 48;
+/** A tab that has just (re)appeared ignores clicks this long: the second click of a
+ *  double-click that tucked its note would otherwise land on it and reopen the note. */
+export const RAIL_TAB_CLICK_GUARD_MS = 450;
+/** A clicked tab ignores further clicks while its note window starts up. */
+export const RAIL_TAB_OPENING_MS = 1200;
 
 function sideFromUrl(): DockSide {
   const side = new URLSearchParams(window.location.search).get("side");
@@ -26,6 +31,19 @@ export function RailApp() {
   const [drag, setDrag] = useState<{ id: string; start: number; offset: number } | null>(null);
   const dragRef = useRef(drag);
   dragRef.current = drag;
+  // When each tab last appeared on this rail, and when it was last clicked open
+  const appearedAtRef = useRef(new Map<string, number>());
+  const openedAtRef = useRef(new Map<string, number>());
+  useEffect(() => {
+    const appeared = appearedAtRef.current;
+    const ids = new Set(snapshot?.tabs.map((tab) => tab.id) ?? []);
+    for (const id of ids) if (!appeared.has(id)) appeared.set(id, performance.now());
+    for (const id of [...appeared.keys()]) if (!ids.has(id)) appeared.delete(id);
+    // A tab that went away (its note opened) is clickable again as soon as it returns
+    for (const id of [...openedAtRef.current.keys()]) {
+      if (!ids.has(id)) openedAtRef.current.delete(id);
+    }
+  }, [snapshot]);
 
   useEffect(() => {
     let active = true;
@@ -104,6 +122,17 @@ export function RailApp() {
   };
 
   const openNote = (id: string) => void stashApi.setDockOpen(id, true).catch(() => {});
+  // Ignores the second click of a double-click: on a tab that just reappeared (its note was
+  // tucked by the first click) and on a tab whose note is already opening
+  const openFromClick = (id: string) => {
+    const now = performance.now();
+    const appeared = appearedAtRef.current.get(id);
+    if (appeared !== undefined && now - appeared < RAIL_TAB_CLICK_GUARD_MS) return;
+    const opened = openedAtRef.current.get(id);
+    if (opened !== undefined && now - opened < RAIL_TAB_OPENING_MS) return;
+    openedAtRef.current.set(id, now);
+    openNote(id);
+  };
   const detachNote = (id: string) => void stashApi.setDocked(id, null).catch(() => {});
 
   return (
@@ -127,7 +156,7 @@ export function RailApp() {
               title={tab.title}
               side={side}
               hasReminder={tab.has_reminder}
-              onOpen={() => openNote(tab.id)}
+              onOpen={() => openFromClick(tab.id)}
               onMenu={() =>
                 void stashApi
                   .showContextMenu([

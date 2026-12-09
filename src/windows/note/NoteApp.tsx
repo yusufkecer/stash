@@ -427,13 +427,23 @@ export function NoteApp() {
   playDockInRef.current = playDockInSoon;
   useEffect(() => {
     let active = true;
-    let unlisten: (() => void) | undefined;
+    const unlisteners: Array<() => void> = [];
+    const keep = (fn: () => void) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    };
+    void stashApi.onDockShown(playDockInSoon).then(keep);
+    // Tucked by the backend (another note opened on this edge): draw it tucked too
     void stashApi
-      .onDockShown(playDockInSoon)
-      .then((fn) => {
-        if (!active) fn();
-        else unlisten = fn;
-      });
+      .onDockHidden(() => {
+        setIsPaletteOpen(false);
+        setIsSearchOpen(false);
+        setIsAppearanceOpen(false);
+        setIsReminderOpen(false);
+        setIsAddingTag(false);
+        setDockPhase("hidden");
+      })
+      .then(keep);
     // Backstop: a docked window that gets the focus is on screen
     const onFocus = () => {
       if (dockPhaseRef.current === "hidden") playDockIn();
@@ -441,7 +451,7 @@ export function NoteApp() {
     window.addEventListener("focus", onFocus);
     return () => {
       active = false;
-      unlisten?.();
+      unlisteners.forEach((fn) => fn());
       window.removeEventListener("focus", onFocus);
     };
   }, [playDockIn, playDockInSoon]);
@@ -461,7 +471,7 @@ export function NoteApp() {
     window.setTimeout(
       () => {
         // The backend hides this window and frees it shortly after; if the note is opened
-        // again before that, the same window comes back already open
+        // again before that, the same window is shown and slides out again
         void flushPendingSave()
           .then(() => stashApi.setDockOpen(current.id, false))
           // Stays drawn invisible while hidden, ready to slide out again when reopened
@@ -661,8 +671,8 @@ export function NoteApp() {
   overlayOpenRef.current =
     isSearchOpen || isPaletteOpen || isAppearanceOpen || isReminderOpen || isAddingTag;
 
-  // Free notes animate the note itself; a docked note animates its whole frame (spine,
-  // header chips and note together)
+  // Free notes animate the note itself; a docked note animates its whole frame (header
+  // chips and note together)
   const shellAnimationClass = dockingAway
     ? `dock-away-${dockingAway}`
     : !dock_side && isSettling
@@ -677,16 +687,8 @@ export function NoteApp() {
         : dockPhase === "closing"
           ? `dock-out-${dock_side}`
           : "";
-  // Opened out of its edge tab, the note keeps a spine on the edge side in the tab's look,
-  // so it reads as the tab unfolded rather than an ordinary floating note
-  const spineSize = 30;
-  const edgeShape = !dock_side
-    ? "rounded-xl"
-    : dock_side === "top"
-      ? "rounded-b-xl"
-      : dock_side === "left"
-        ? "rounded-r-xl"
-        : "rounded-l-xl";
+  const edgeShape =
+    dock_side === "left" ? "rounded-r-xl" : dock_side === "right" ? "rounded-l-xl" : "rounded-xl";
 
   const handleSelectColor = (color: ThemeId) => {
     setNote((prev) => (prev ? { ...prev, color } : prev));
@@ -726,8 +728,8 @@ export function NoteApp() {
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     // A free note shrinks away towards its edge first; an opened-out note just moves on
     if (!note.window.dock_side && !reduceMotion) {
-      // The fading note must not leave its window's shadow behind as a grey box
-      await stashApi.setCurrentWindowShadow(false).catch(() => {});
+      // The fading note must not leave its window's glass behind as a grey box
+      await stashApi.setWindowGlass(false).catch(() => {});
       setDockingAway(side);
       await new Promise((resolve) => window.setTimeout(resolve, 150));
     }
@@ -738,7 +740,7 @@ export function NoteApp() {
       setNote(updated);
     } catch {
       setDockingAway(null);
-      void stashApi.setCurrentWindowShadow(true).catch(() => {});
+      void stashApi.setWindowGlass(true).catch(() => {});
     }
   };
 
@@ -868,10 +870,9 @@ export function NoteApp() {
         backgroundColor: `rgba(${theme.surfaceRgb}, ${opacity})`,
         color: theme.text,
         border: `1px solid ${theme.border}`,
-        // The screen edge side joins the spine
+        // Flush with the screen edge on that side (the top edge has the header chips)
         ...(dock_side === "right" && { borderRight: "none" }),
         ...(dock_side === "left" && { borderLeft: "none" }),
-        ...(dock_side === "top" && { borderTop: "none" }),
         ["--flash-color" as string]: theme.accent,
         boxShadow: theme.isDark
           ? "inset 0 1px 0 rgba(255, 255, 255, 0.08)"
@@ -913,9 +914,6 @@ export function NoteApp() {
         isPinned={is_pinned}
         isLocked={is_locked}
         isKeepOpen={keep_open}
-        dockOpenSide={dock_side}
-        onTuck={tuckToEdge}
-        onUndockFromEdge={() => void undockFromEdge()}
         dragHandlers={edgeDrag}
         isCollapsed={is_collapsed}
         hasReminder={hasActiveReminder}
@@ -969,6 +967,7 @@ export function NoteApp() {
           theme={theme}
           locale={locale}
           reminderAt={note.reminder_at}
+          docked={dock_side !== null}
           onSetReminder={(iso) => {
             void stashApi.setReminder(note.id, iso).then(mergeServerNote);
           }}
@@ -1182,14 +1181,12 @@ export function NoteApp() {
 
   if (!dock_side) return shell;
 
-  const isTopDock = dock_side === "top";
   const dockedHeader = (
     <DockedNoteHeader
       theme={theme}
       locale={locale}
       title={title}
       side={dock_side}
-      onSpine={isTopDock}
       isLocked={is_locked}
       isKeepOpen={keep_open}
       hasReminder={hasActiveReminder}
@@ -1214,16 +1211,7 @@ export function NoteApp() {
       onClose={() => void handleCloseNote()}
     />
   );
-  // The spine: the tab unfolded along the screen edge, in the tab's look. Clicking it tucks.
-  const spineStyle = {
-    backgroundColor: `rgb(${theme.surfaceRgb})`,
-    boxShadow: isTopDock
-      ? `inset 0 2px 0 ${theme.accent}`
-      : dock_side === "left"
-        ? `inset 2px 0 0 ${theme.accent}`
-        : `inset -2px 0 0 ${theme.accent}`,
-  };
-
+  // Opened out of its edge tab: header chips over the note, which sits flush with the edge
   return (
     <div
       data-testid="dock-frame"
@@ -1231,38 +1219,11 @@ export function NoteApp() {
         if (e.target !== e.currentTarget) return;
         setDockPhase((phase) => (phase === "in" ? "open" : phase));
       }}
-      className={`flex h-full w-full ${isTopDock ? "flex-col" : dock_side === "left" ? "flex-row" : "flex-row-reverse"} ${frameAnimationClass}`}
+      className={`flex h-full w-full flex-col ${frameAnimationClass}`}
       style={{ color: theme.text }}
     >
-      {isTopDock ? (
-        <div
-          data-testid="dock-spine"
-          className="flex shrink-0 items-center"
-          style={{
-            ...spineStyle,
-            height: spineSize + 4,
-            borderBottom: `1px solid ${theme.border}`,
-          }}
-        >
-          {dockedHeader}
-        </div>
-      ) : (
-        <button
-          type="button"
-          data-testid="dock-spine"
-          onClick={tuckToEdge}
-          title={t.dockTuck}
-          aria-label={t.dockTuck}
-          className={`h-full shrink-0 cursor-pointer transition-[filter] duration-150 hover:brightness-[1.04] ${
-            dock_side === "left" ? "rounded-tr-xl" : "rounded-tl-xl"
-          }`}
-          style={{ ...spineStyle, width: spineSize }}
-        />
-      )}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {!isTopDock && dockedHeader}
-        <div className="min-h-0 flex-1">{shell}</div>
-      </div>
+      {dockedHeader}
+      <div className="min-h-0 flex-1">{shell}</div>
     </div>
   );
 }

@@ -45,6 +45,22 @@ pub fn apply_window_vibrancy(window: &WebviewWindow) {
     }
 }
 
+/// The glass (acrylic) and system shadow behind a note window. Off for a note at a screen
+/// edge: wherever its page is transparent (around the header chips, or the whole window
+/// while it slides in or out) the glass showed as a grey box, and acrylic is costly anyway.
+pub fn set_window_glass(window: &WebviewWindow, enabled: bool) {
+    let _ = window.set_shadow(enabled);
+    if enabled {
+        apply_window_vibrancy(window);
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window_vibrancy::clear_acrylic(window);
+        let _ = window_vibrancy::clear_mica(window);
+    }
+}
+
 // Every note change also refreshes the edge rails (titles, colors, which tabs exist)
 pub fn emit_note_updated(app: &AppHandle, note: &NoteRecord) {
     let _ = app.emit_to(note_window_label(&note.id), "note:updated", note);
@@ -150,7 +166,7 @@ fn dock_monitor_rect(app: &AppHandle, note: &NoteRecord) -> (f64, f64, f64, f64)
 }
 
 /// One note opens out of each edge at a time: opening a docked note tucks any other note
-/// that is open on the same edge of the same screen, so its spine is never covered by tabs.
+/// that is open on the same edge of the same screen, so the two never overlap.
 fn tuck_others_on_edge(app: &AppHandle, note: &NoteRecord) {
     let Some(side) = note.window.dock_side else {
         return;
@@ -168,6 +184,9 @@ fn tuck_others_on_edge(app: &AppHandle, note: &NoteRecord) {
             continue;
         }
         state.set_dock_open(&other_id, false);
+        // Its page draws itself tucked (invisible), so opening it again before the window
+        // is freed slides it out instead of flashing its old frame
+        let _ = app.emit_to(note_window_label(&other_id), "note:dock-hidden", ());
         park_note_window_soon(app, &other_id);
     }
 }
@@ -257,6 +276,8 @@ fn schedule_reveal_fallback(app: &AppHandle, label: String, should_focus: bool) 
         std::thread::sleep(std::time::Duration::from_millis(1600));
         if label.starts_with("note-") {
             if let Some(state) = handle.try_state::<AppState>() {
+                // Past its start-up either way: opening it again may show it directly
+                state.window_started(&label);
                 if state.hide_generation.load(Ordering::SeqCst) != hide_gen {
                     return;
                 }
@@ -316,6 +337,9 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) {
     let _ = window.show();
     let _ = window.set_focus();
     if label.starts_with("note-") {
+        if let Some(state) = app.try_state::<AppState>() {
+            state.window_started(label);
+        }
         // A docked note's tab stays on its rail until the note window is really on screen
         rail::request_sync(app);
     }
@@ -369,6 +393,15 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
     }
 
     if let Some(existing) = app.get_webview_window(&label) {
+        let still_starting = note.window.dock_side.is_some()
+            && state.is_dock_open(&note.id)
+            && state.is_window_starting(&label)
+            && !existing.is_visible().unwrap_or(true);
+        if still_starting {
+            // Opened twice in a row (a double-click on its tab): the window is still
+            // starting up and shows itself once its page has painted
+            return Ok(());
+        }
         if let Some(side) = note.window.dock_side {
             // A window still waiting to be freed (just docked or tucked) may sit at its old
             // free-note place: put it beside its edge before showing it. Marked open first
@@ -384,9 +417,8 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             let _ = existing.set_size(Size::Logical(LogicalSize::new(w, h)));
             let _ = existing.set_position(Position::Logical(LogicalPosition::new(x, y)));
             let _ = existing.set_always_on_top(true);
-            // No system shadow beside the edge: it would outline the transparent
-            // window before the note has painted (a grey box flashing up)
-            let _ = existing.set_shadow(false);
+            // No glass or shadow beside the edge (they showed as a grey box)
+            set_window_glass(&existing, false);
         }
         let _ = existing.unminimize();
         let _ = existing.show();
@@ -471,7 +503,10 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         rail::request_sync(app);
     }
 
-    apply_window_vibrancy(&window);
+    if !is_docked {
+        apply_window_vibrancy(&window);
+    }
+    state.window_starting(&label);
     schedule_reveal_fallback(app, label.clone(), true);
 
     let app_handle = app.clone();
@@ -567,6 +602,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             let state = app_handle.state::<AppState>();
             state.flush_window_geometry(&tracked_id);
             state.set_dock_open(&tracked_id, false);
+            state.window_started(&tracked_label);
             state
                 .window_open_generation
                 .lock()
@@ -759,29 +795,6 @@ pub fn set_note_collapsed(
         return Ok(record);
     }
 
-    let mut was_docked = false;
-    let mut restored_pos: Option<(f64, f64)> = None;
-
-    if record.window.dock_side.is_some() {
-        was_docked = true;
-        state.set_dock_open(note_id, false);
-        record.window.dock_side = None;
-        if let Some(bounds) = record.window.pre_dock_bounds.take() {
-            let (cx, cy) = clamp_bounds_to_monitor(
-                app,
-                bounds.x,
-                bounds.y,
-                if collapsed { COLLAPSED_WIDTH } else { bounds.width },
-                if collapsed { COLLAPSED_HEIGHT } else { bounds.height },
-            );
-            record.window.x = cx;
-            record.window.y = cy;
-            record.window.width = bounds.width;
-            record.window.height = bounds.height;
-            restored_pos = Some((cx, cy));
-        }
-    }
-
     let (target_width, target_height) = if collapsed && !record.window.is_collapsed {
         record.window.pre_collapse_height = Some(record.window.height.max(MIN_NOTE_HEIGHT));
         record.window.is_collapsed = true;
@@ -809,17 +822,7 @@ pub fn set_note_collapsed(
 
     state.db.update_window_state(note_id, &record.window)?;
 
-    if was_docked && win.is_none() {
-        // Collapsing a tucked tab turns it back into an ordinary (collapsed) note window
-        record.window.is_open = true;
-        state.db.set_window_open(note_id, true)?;
-        open_note_window(app, &record)?;
-    }
-
     if let Some(win) = win {
-        if was_docked {
-            let _ = win.show();
-        }
         if collapsed {
             let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
                 COLLAPSED_WIDTH,
@@ -835,19 +838,6 @@ pub fn set_note_collapsed(
             ))));
             let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
         }
-        if let Some((rx, ry)) = restored_pos {
-            let _ = win.set_position(Position::Logical(LogicalPosition::new(rx, ry)));
-        } else if was_docked {
-            let (cx, cy) = clamp_bounds_to_monitor(
-                app,
-                record.window.x,
-                record.window.y,
-                target_width,
-                target_height,
-            );
-            let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
-        }
-        let _ = win.set_always_on_top(record.window.is_pinned);
     }
 
     emit_note_updated(app, &record);
@@ -955,7 +945,7 @@ pub fn set_note_docked(
                     let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
-                    let _ = win.set_shadow(true);
+                    set_window_glass(&win, true);
                     schedule_reveal_fallback(app, label.clone(), true);
                 }
                 // Detached straight from its tab: it gets a window again
@@ -1284,7 +1274,7 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
                     )));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
-                    let _ = win.set_shadow(true);
+                    set_window_glass(&win, true);
                     schedule_reveal_fallback(app, label.clone(), true);
                 }
                 // A tucked tab turns back into a free note with a window of its own
