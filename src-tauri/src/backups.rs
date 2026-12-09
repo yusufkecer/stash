@@ -8,14 +8,187 @@ use uuid::Uuid;
 
 use crate::attachments;
 use crate::db::Database;
+use crate::models::NoteRecord;
 use crate::state::AppState;
 
 pub const MAX_DAILY_BACKUPS: usize = 7;
+/// Backups taken automatically before a destructive change from the MCP server: the most
+/// recent ones are kept. Backups made on request are never pruned.
+pub const MAX_SAFETY_BACKUPS: usize = 20;
+
+const DAILY_PREFIX: &str = "stash-backup-";
+const MANUAL_PREFIX: &str = "stash-manual-";
+const SAFETY_PREFIX: &str = "stash-safety-";
 
 static BACKUP_LOCK: Mutex<()> = Mutex::new(());
 
 fn backup_filename_for_date(date_ymd: &str) -> String {
-    format!("stash-backup-{date_ymd}.json")
+    format!("{DAILY_PREFIX}{date_ymd}.json")
+}
+
+/// What made a backup; each kind has its own file name prefix, so the daily pruning
+/// (which only looks at daily backups) never removes the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupKind {
+    Daily,
+    /// Asked for (the MCP `create_backup` tool)
+    Manual,
+    /// Taken right before a destructive change
+    Safety,
+}
+
+impl BackupKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BackupKind::Daily => "daily",
+            BackupKind::Manual => "manual",
+            BackupKind::Safety => "safety",
+        }
+    }
+
+    fn of_file(name: &str) -> Option<Self> {
+        if !name.ends_with(".json") {
+            return None;
+        }
+        if name.starts_with(DAILY_PREFIX) {
+            Some(BackupKind::Daily)
+        } else if name.starts_with(MANUAL_PREFIX) {
+            Some(BackupKind::Manual)
+        } else if name.starts_with(SAFETY_PREFIX) {
+            Some(BackupKind::Safety)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BackupInfo {
+    pub name: String,
+    pub kind: &'static str,
+    pub size_bytes: u64,
+    pub modified_at: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub name: String,
+    pub path: PathBuf,
+    pub note_count: usize,
+}
+
+fn write_atomic(dir: &Path, target: &Path, payload: &str) -> Result<(), String> {
+    let tmp = dir.join(format!(".stash-backup-{}.tmp", Uuid::new_v4()));
+    std::fs::write(&tmp, payload).map_err(|e| format!("Failed to write backup: {e}"))?;
+    std::fs::rename(&tmp, target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Failed to move backup file into place: {e}")
+    })
+}
+
+/// Writes a backup of every note, the trash included (so a note deleted for good can be
+/// brought back from it), named by kind and time. `label` says why (`before-delete`).
+/// Safety backups beyond `MAX_SAFETY_BACKUPS` are pruned, oldest first.
+pub fn write_snapshot(
+    db: &Database,
+    backups_dir: &Path,
+    kind: BackupKind,
+    label: &str,
+) -> Result<Snapshot, String> {
+    let prefix = match kind {
+        BackupKind::Daily => return Err("Daily backups are written by the backup loop".to_string()),
+        BackupKind::Manual => MANUAL_PREFIX,
+        BackupKind::Safety => SAFETY_PREFIX,
+    };
+    let _guard = BACKUP_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    std::fs::create_dir_all(backups_dir)
+        .map_err(|e| format!("Failed to create backups directory: {e}"))?;
+
+    let notes = db.list_notes()?;
+    let payload = serde_json::to_string_pretty(&notes).map_err(|e| e.to_string())?;
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f");
+    let label: String = label
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(40)
+        .collect();
+    let mut name = if label.is_empty() {
+        format!("{prefix}{stamp}.json")
+    } else {
+        format!("{prefix}{stamp}-{label}.json")
+    };
+    // Two in the same millisecond: never overwrite one
+    let mut n = 1;
+    while backups_dir.join(&name).exists() {
+        n += 1;
+        name = format!("{prefix}{stamp}-{n}.json");
+    }
+    let target = backups_dir.join(&name);
+    write_atomic(backups_dir, &target, &payload)?;
+
+    if kind == BackupKind::Safety {
+        prune_by_prefix(backups_dir, SAFETY_PREFIX, MAX_SAFETY_BACKUPS);
+    }
+    Ok(Snapshot {
+        name,
+        path: target,
+        note_count: notes.len(),
+    })
+}
+
+/// Every backup in the folder, newest first.
+pub fn list_backups(backups_dir: &Path) -> Result<Vec<BackupInfo>, String> {
+    let entries = match std::fs::read_dir(backups_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Failed to read backups directory: {e}")),
+    };
+    let mut list: Vec<(std::time::SystemTime, BackupInfo)> = Vec::new();
+    for entry in entries.filter_map(|e| e.ok()) {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some(kind) = BackupKind::of_file(&name) else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().ok();
+        list.push((
+            modified.unwrap_or(std::time::UNIX_EPOCH),
+            BackupInfo {
+                name,
+                kind: kind.as_str(),
+                size_bytes: meta.len(),
+                modified_at: modified.map(|t| {
+                    chrono::DateTime::<Utc>::from(t)
+                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                }),
+            },
+        ));
+    }
+    list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.name.cmp(&a.1.name)));
+    Ok(list.into_iter().map(|(_, info)| info).collect())
+}
+
+/// Reads the notes of one backup, by its file name (never a path).
+pub fn read_backup(backups_dir: &Path, name: &str) -> Result<Vec<NoteRecord>, String> {
+    let name = name.trim();
+    if name.contains(['/', '\\', ':']) || name.contains("..") || BackupKind::of_file(name).is_none() {
+        return Err(format!(
+            "Unknown backup \"{name}\": use a file name from list_backups"
+        ));
+    }
+    let path = backups_dir.join(name);
+    let json = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read backup \"{name}\": {e}"))?;
+    serde_json::from_str(&json).map_err(|e| format!("Backup \"{name}\" is not a Stash backup: {e}"))
 }
 
 /// Writes an atomic daily JSON backup of all non-deleted notes if today's backup
@@ -49,12 +222,7 @@ pub fn run_daily_backup_for_date(
     }
 
     let payload = serde_json::to_string_pretty(&notes).map_err(|e| e.to_string())?;
-    let tmp = backups_dir.join(format!(".stash-backup-{date_ymd}-{}.tmp", Uuid::new_v4()));
-    std::fs::write(&tmp, payload).map_err(|e| format!("Failed to write backup: {e}"))?;
-    std::fs::rename(&tmp, &target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("Failed to move backup file into place: {e}")
-    })?;
+    write_atomic(backups_dir, &target, &payload)?;
 
     prune_old_backups(backups_dir, MAX_DAILY_BACKUPS);
     Ok(Some(target))
@@ -66,6 +234,12 @@ pub fn run_daily_backup(db: &Database, backups_dir: &Path) -> Result<Option<Path
 }
 
 fn prune_old_backups(backups_dir: &Path, keep: usize) {
+    prune_by_prefix(backups_dir, DAILY_PREFIX, keep);
+}
+
+/// Keeps the newest `keep` backups whose name starts with `prefix` (names carry the
+/// date, so name order is time order).
+fn prune_by_prefix(backups_dir: &Path, prefix: &str, keep: usize) {
     let Ok(entries) = std::fs::read_dir(backups_dir) else {
         return;
     };
@@ -76,7 +250,7 @@ fn prune_old_backups(backups_dir: &Path, keep: usize) {
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .map(|n| n.starts_with("stash-backup-") && n.ends_with(".json"))
+                .map(|n| n.starts_with(prefix) && n.ends_with(".json"))
                 .unwrap_or(false)
         })
         .collect();
@@ -187,6 +361,50 @@ mod tests {
         assert_eq!(remaining.len(), 7);
         assert_eq!(remaining.first().unwrap(), "stash-backup-2026-12-03.json");
         assert_eq!(remaining.last().unwrap(), "stash-backup-2026-12-09.json");
+
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_dir_all(&bak_dir);
+    }
+
+    #[test]
+    fn manual_and_safety_backups_survive_daily_pruning_and_include_the_trash() {
+        let db_path = std::env::temp_dir().join(format!("stash-bak-db-{}.sqlite", Uuid::new_v4()));
+        let bak_dir = std::env::temp_dir().join(format!("stash-bak-dir-{}", Uuid::new_v4()));
+        let db = Database::init(&db_path).expect("init db");
+        db.upsert_note(&sample_note()).unwrap();
+        let mut trashed = sample_note();
+        trashed.deleted_at = Some(utc_now_iso());
+        db.upsert_note(&trashed).unwrap();
+
+        let manual = write_snapshot(&db, &bak_dir, BackupKind::Manual, "").unwrap();
+        assert!(manual.name.starts_with("stash-manual-"));
+        assert_eq!(manual.note_count, 2);
+        for day in 1..=9 {
+            run_daily_backup_for_date(&db, &bak_dir, &format!("2026-12-{day:02}")).unwrap();
+        }
+        let list = list_backups(&bak_dir).unwrap();
+        assert_eq!(list.iter().filter(|b| b.kind == "daily").count(), MAX_DAILY_BACKUPS);
+        assert!(list.iter().any(|b| b.name == manual.name && b.kind == "manual"));
+
+        // The trashed note is in it, so it can come back after a permanent delete
+        let notes = read_backup(&bak_dir, &manual.name).unwrap();
+        assert!(notes.iter().any(|n| n.id == trashed.id));
+
+        // Safety backups keep only the newest few
+        for _ in 0..(MAX_SAFETY_BACKUPS + 3) {
+            write_snapshot(&db, &bak_dir, BackupKind::Safety, "before-delete").unwrap();
+        }
+        let safety = list_backups(&bak_dir)
+            .unwrap()
+            .into_iter()
+            .filter(|b| b.kind == "safety")
+            .count();
+        assert_eq!(safety, MAX_SAFETY_BACKUPS);
+
+        // Only file names from the folder are read
+        assert!(read_backup(&bak_dir, "../stash.db").is_err());
+        assert!(read_backup(&bak_dir, "C:\\Windows\\win.ini").is_err());
+        assert!(read_backup(&bak_dir, "notes.json").is_err());
 
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_dir_all(&bak_dir);

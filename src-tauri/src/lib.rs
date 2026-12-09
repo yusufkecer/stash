@@ -3,7 +3,10 @@ mod backups;
 mod clipboard;
 mod commands;
 mod db;
+mod markdown;
+mod mcp;
 mod models;
+mod note_ops;
 mod notify_identity;
 mod reminders;
 mod shortcuts;
@@ -221,6 +224,12 @@ fn is_update(previous: Option<&str>, current: &str, has_notes: bool) -> bool {
     }
 }
 
+/// `stash.exe mcp`: serves the Model Context Protocol over stdio for AI clients, without
+/// starting the app (see `mcp`). Returns the process exit code.
+pub fn run_mcp() -> i32 {
+    mcp::run_stdio()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -292,6 +301,7 @@ pub fn run() {
             commands::reveal_window,
             commands::capture_clipboard_note,
             commands::open_backups_folder,
+            commands::note_typing,
         ])
         .setup(|app| {
             let app_dir = resolve_and_migrate_data_dir(app)?;
@@ -316,6 +326,8 @@ pub fn run() {
             let backups_dir = app_dir.join("backups");
             app.manage(AppState::new(database, attachments_dir, backups_dir));
             app.manage(windows::rail::RailState::default());
+            // AI clients connected through `stash.exe mcp` tell the app about their changes
+            mcp::bridge::start_server(app.handle().clone());
 
             tray::setup_tray(app)?;
             shortcuts::setup_shortcuts(app);

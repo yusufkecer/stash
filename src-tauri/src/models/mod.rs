@@ -279,7 +279,7 @@ pub struct PreviewLine {
 }
 
 /// Decodes the entities TipTap writes; text without any is returned as is, unallocated.
-fn decode_html_entities(text: &str) -> Cow<'_, str> {
+pub(crate) fn decode_html_entities(text: &str) -> Cow<'_, str> {
     if !text.contains('&') {
         return Cow::Borrowed(text);
     }
