@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import {
+  EyeOff,
   Bell,
   ChevronLeft,
   ChevronRight,
@@ -22,6 +23,7 @@ interface DockedNoteHeaderProps {
   title: string;
   side: DockSide;
   isLocked: boolean;
+  isObscured?: boolean;
   isKeepOpen: boolean;
   hasReminder: boolean;
   isReminderOpen: boolean;
@@ -30,6 +32,7 @@ interface DockedNoteHeaderProps {
   onUndock: () => void;
   onNewNote: () => void;
   onToggleLock: () => void;
+  onToggleObscured?: () => void;
   onToggleReminder: () => void;
   onToggleAppearance: () => void;
   onClose: () => void;
@@ -46,6 +49,7 @@ export function DockedNoteHeader({
   title,
   side,
   isLocked,
+  isObscured = false,
   isKeepOpen,
   hasReminder,
   isReminderOpen,
@@ -54,6 +58,7 @@ export function DockedNoteHeader({
   onUndock,
   onNewNote,
   onToggleLock,
+  onToggleObscured,
   onToggleReminder,
   onToggleAppearance,
   onClose,
@@ -137,6 +142,13 @@ export function DockedNoteHeader({
           <Bell size={13} />,
           { active: hasReminder || isReminderOpen, popoverToggle: true }
         )}
+        {onToggleObscured &&
+          iconButton(
+            isObscured ? t.unobscureNote : t.obscureNote,
+            onToggleObscured,
+            <EyeOff size={13} />,
+            { active: isObscured }
+          )}
         {iconButton(
           isLocked ? t.unlockNote : t.lockNote,
           onToggleLock,

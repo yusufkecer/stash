@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bell, Lock, X } from "lucide-react";
+import { Bell, EyeOff, Lock, X } from "lucide-react";
 
 import {
   CommandPalette,
@@ -8,6 +8,7 @@ import {
 import { NoteEditor } from "@/components/editor/NoteEditor";
 import { NoteTabsBar } from "@/components/note/NoteTabsBar";
 import { NoteTagsBar } from "@/components/note/NoteTagsBar";
+import { ObscuredCover } from "@/components/note/ObscuredCover";
 import { ResizeHandles } from "@/components/note/ResizeHandles";
 import { AppearancePopover } from "@/components/titlebar/AppearancePopover";
 import { DockedNoteHeader } from "@/components/titlebar/DockedNoteHeader";
@@ -77,6 +78,8 @@ export function NoteApp() {
   const [isAppearanceOpen, setIsAppearanceOpen] = useState(false);
   const [isReminderOpen, setIsReminderOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const isSearchOpenRef = useRef(isSearchOpen);
+  isSearchOpenRef.current = isSearchOpen;
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
   const [externalRevision, setExternalRevision] = useState(0);
   const [zoomToast, setZoomToast] = useState<number | null>(null);
@@ -96,6 +99,13 @@ export function NoteApp() {
   >(null);
   // A docked note lifting off its edge just before it is detached
   const [isLifting, setIsLifting] = useState(false);
+  // A hidden note shown for now: hidden again once the note loses focus
+  const [isRevealed, setIsRevealed] = useState(false);
+  useEffect(() => {
+    const hideAgain = () => setIsRevealed(false);
+    window.addEventListener("blur", hideAgain);
+    return () => window.removeEventListener("blur", hideAgain);
+  }, []);
   // A collapse, expand or detach is playing: further requests wait until it is over
   const motionBusyRef = useRef(false);
   const dockPhaseRef = useRef(dockPhase);
@@ -679,6 +689,8 @@ export function NoteApp() {
       } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
         if (!current.window.is_collapsed) {
+          // Searching a hidden note shows it; closing the search leaves it as it is
+          if (!isSearchOpenRef.current) setIsRevealed(true);
           setIsSearchOpen((o) => !o);
         }
       } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "n") {
@@ -775,6 +787,19 @@ export function NoteApp() {
     dock_side,
   } = note.window;
   const keep_open = note.window.keep_open ?? false;
+  const is_obscured = note.window.is_obscured ?? false;
+  const isContentHidden = is_obscured && !isRevealed;
+  const toggleObscured = () => {
+    const next = !is_obscured;
+    setIsRevealed(false);
+    setNote((p) => (p ? { ...p, window: { ...p.window, is_obscured: next } } : p));
+    stashApi
+      .setObscured(note.id, next)
+      .then(mergeServerNote)
+      .catch(() => {
+        setNote((p) => (p ? { ...p, window: { ...p.window, is_obscured: !next } } : p));
+      });
+  };
 
   // Edge-Docked Side Note Mode
   overlayOpenRef.current =
@@ -940,8 +965,16 @@ export function NoteApp() {
       hint: "Ctrl+F",
       keywords: "bul search ara find",
       run: () => {
-        if (!is_collapsed) setIsSearchOpen(true);
+        if (is_collapsed) return;
+        setIsSearchOpen(true);
+        setIsRevealed(true);
       },
+    },
+    {
+      id: "toggle-obscure",
+      label: is_obscured ? t.unobscureNote : t.obscureNote,
+      keywords: "gizle göster hide show blur privacy",
+      run: toggleObscured,
     },
     {
       id: "toggle-lock",
@@ -1035,6 +1068,8 @@ export function NoteApp() {
         isHovered={isHovered}
         isPinned={is_pinned}
         isLocked={is_locked}
+        isObscured={is_obscured}
+        onToggleObscured={toggleObscured}
         isKeepOpen={keep_open}
         dragHandlers={edgeDrag}
         isCollapsed={is_collapsed}
@@ -1161,6 +1196,18 @@ export function NoteApp() {
             }}
           />
 
+          <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            data-testid="note-content"
+            className="flex min-h-0 flex-1 flex-col transition-[filter] duration-200"
+            inert={isContentHidden}
+            aria-hidden={isContentHidden || undefined}
+            style={
+              isContentHidden
+                ? { filter: "blur(8px) saturate(0.85)", userSelect: "none", pointerEvents: "none" }
+                : undefined
+            }
+          >
           <NoteEditor
             tabId={activeTab.id}
             locale={locale}
@@ -1211,6 +1258,12 @@ export function NoteApp() {
               scheduleSave(title, html, plainText, activeTab.id);
             }}
           />
+          </div>
+
+          {isContentHidden && (
+            <ObscuredCover theme={theme} locale={locale} onReveal={() => setIsRevealed(true)} />
+          )}
+          </div>
 
           <NoteTagsBar
             theme={theme}
@@ -1224,9 +1277,20 @@ export function NoteApp() {
           />
 
           {/* Quiet status strip: active reminder, lock badge, or zoom toast */}
-          {(is_locked || hasActiveReminder || zoomToast !== null) && (
+          {(is_locked || hasActiveReminder || zoomToast !== null || (is_obscured && isRevealed)) && (
             <div className="mt-1.5 flex shrink-0 items-center justify-between gap-2 text-[11px] select-none">
               <div className="flex flex-wrap items-center gap-1.5">
+                {is_obscured && isRevealed && (
+                  <button
+                    type="button"
+                    onClick={() => setIsRevealed(false)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 font-medium"
+                    style={{ backgroundColor: theme.hoverBg, color: theme.muted }}
+                  >
+                    <EyeOff size={10} />
+                    {t.hideContentAgain}
+                  </button>
+                )}
                 {is_locked && (
                   <span
                     className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium"
@@ -1300,6 +1364,8 @@ export function NoteApp() {
       title={title}
       side={dock_side}
       isLocked={is_locked}
+      isObscured={is_obscured}
+      onToggleObscured={toggleObscured}
       isKeepOpen={keep_open}
       hasReminder={hasActiveReminder}
       isReminderOpen={isReminderOpen}

@@ -295,11 +295,13 @@ export function HubApp() {
       }
 
       if (!q) return true;
+      const byTitleOrTag =
+        foldForMatch(n.title).includes(q) ||
+        (n.tags ?? []).some((tag) => foldForMatch(tag).includes(q));
+      // A hidden note's text stays out of search, so a match cannot give it away
+      if (n.window.is_obscured) return byTitleOrTag;
       if (searchHits) return searchHits.has(n.id);
-      if (foldForMatch(n.title).includes(q)) return true;
-      if ((n.tags ?? []).some((tag) => foldForMatch(tag).includes(q))) {
-        return true;
-      }
+      if (byTitleOrTag) return true;
       return n.tabs.some(
         (tab) =>
           foldForMatch(tab.title).includes(q) ||
@@ -1143,7 +1145,27 @@ export function HubApp() {
                       className="line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed"
                       style={{ color: hubTheme.muted }}
                     >
-                      {preview}
+                      {item.window.is_obscured ? (
+                        <span
+                          data-testid="hub-obscured-preview"
+                          className="flex flex-col gap-1.5 pt-0.5"
+                        >
+                          {[92, 76, 48].map((width) => (
+                            <span
+                              key={width}
+                              aria-hidden
+                              className="block h-2 rounded-full"
+                              style={{ width: `${width}%`, backgroundColor: hubTheme.muted, opacity: 0.16 }}
+                            />
+                          ))}
+                          <span className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium">
+                            <EyeOff size={11} />
+                            {t.obscuredPreview}
+                          </span>
+                        </span>
+                      ) : (
+                        preview
+                      )}
                     </p>
 
                     {(item.tags?.length ?? 0) > 0 && (

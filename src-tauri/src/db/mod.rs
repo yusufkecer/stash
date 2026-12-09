@@ -200,6 +200,7 @@ impl Database {
                 is_collapsed INTEGER NOT NULL DEFAULT 0,
                 is_locked INTEGER NOT NULL DEFAULT 0,
                 keep_open INTEGER NOT NULL DEFAULT 0,
+                is_obscured INTEGER NOT NULL DEFAULT 0,
                 dock_side TEXT,
                 opacity REAL NOT NULL DEFAULT 0.92,
                 font_scale REAL NOT NULL DEFAULT 1.0,
@@ -227,6 +228,10 @@ impl Database {
         );
         let _ = conn.execute(
             "ALTER TABLE note_windows ADD COLUMN keep_open INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE note_windows ADD COLUMN is_obscured INTEGER NOT NULL DEFAULT 0",
             [],
         );
 
@@ -415,8 +420,8 @@ impl Database {
                 is_pinned, is_open, is_collapsed, is_locked,
                 dock_side, opacity, font_scale,
                 pre_collapse_height, pre_dock_x, pre_dock_y, pre_dock_width, pre_dock_height,
-                keep_open
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                keep_open, is_obscured
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
             ON CONFLICT(note_id) DO UPDATE SET
                 x = excluded.x,
                 y = excluded.y,
@@ -434,7 +439,8 @@ impl Database {
                 pre_dock_y = excluded.pre_dock_y,
                 pre_dock_width = excluded.pre_dock_width,
                 pre_dock_height = excluded.pre_dock_height,
-                keep_open = excluded.keep_open
+                keep_open = excluded.keep_open,
+                is_obscured = excluded.is_obscured
             ",
             params![
                 note.id,
@@ -455,6 +461,7 @@ impl Database {
                 pdw,
                 pdh,
                 w.keep_open as i32,
+                w.is_obscured as i32,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -640,7 +647,7 @@ impl Database {
                             dock_side, opacity, font_scale,
                             pre_collapse_height,
                             pre_dock_x, pre_dock_y, pre_dock_width, pre_dock_height,
-                            keep_open
+                            keep_open, is_obscured
                         FROM note_windows WHERE note_id = ?1
                         ",
                         params![incoming.id],
@@ -737,7 +744,7 @@ impl Database {
                 dock_side = ?10, opacity = ?11, font_scale = ?12,
                 pre_collapse_height = ?13,
                 pre_dock_x = ?14, pre_dock_y = ?15, pre_dock_width = ?16, pre_dock_height = ?17,
-                keep_open = ?18
+                keep_open = ?18, is_obscured = ?19
             WHERE note_id = ?1
             ",
             params![
@@ -759,6 +766,7 @@ impl Database {
                 pdw,
                 pdh,
                 w.keep_open as i32,
+                w.is_obscured as i32,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -856,7 +864,7 @@ impl Database {
                     w.dock_side, w.opacity, w.font_scale,
                     w.pre_collapse_height,
                     w.pre_dock_x, w.pre_dock_y, w.pre_dock_width, w.pre_dock_height,
-                    w.keep_open
+                    w.keep_open, w.is_obscured
                 FROM notes n
                 JOIN note_windows w ON w.note_id = n.id
                 WHERE n.id = ?1
@@ -952,7 +960,7 @@ impl Database {
                     w.dock_side, w.opacity, w.font_scale,
                     w.pre_collapse_height,
                     w.pre_dock_x, w.pre_dock_y, w.pre_dock_width, w.pre_dock_height,
-                    w.keep_open
+                    w.keep_open, w.is_obscured
                 FROM notes n
                 JOIN note_windows w ON w.note_id = n.id
                 ORDER BY n.updated_at DESC
@@ -1034,7 +1042,7 @@ impl Database {
                     w.dock_side, w.opacity, w.font_scale,
                     w.pre_collapse_height,
                     w.pre_dock_x, w.pre_dock_y, w.pre_dock_width, w.pre_dock_height,
-                    w.keep_open
+                    w.keep_open, w.is_obscured
                 FROM notes n
                 JOIN note_windows w ON w.note_id = n.id
                 ORDER BY n.updated_at DESC
@@ -1164,6 +1172,7 @@ impl Database {
             is_collapsed: r.get::<_, i32>(offset + 6).unwrap_or(0) != 0,
             is_locked: r.get::<_, i32>(offset + 7).unwrap_or(0) != 0,
             keep_open: r.get::<_, i32>(offset + 16).unwrap_or(0) != 0,
+            is_obscured: r.get::<_, i32>(offset + 17).unwrap_or(0) != 0,
             dock_side: dock_str.as_deref().and_then(DockSide::from_str),
             opacity: r.get(offset + 9).unwrap_or(0.92),
             font_scale: r.get(offset + 10).unwrap_or(1.0),
@@ -1248,6 +1257,7 @@ mod tests {
                 is_collapsed: false,
                 is_locked: false,
                 keep_open: false,
+                is_obscured: false,
                 dock_side: Some(DockSide::Right),
                 opacity: 0.88,
                 font_scale: 1.15,
@@ -1514,6 +1524,23 @@ mod tests {
         assert_eq!(summaries[0].checklist_total, 2);
         assert_eq!(summaries[0].tags, vec!["iş".to_string()]);
 
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn obscured_flag_round_trips_through_upsert_and_window_updates() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+        let mut note = sample_note("hidden", "Hidden", "2026-12-09T10:00:00.000Z");
+        note.window.is_obscured = true;
+        db.upsert_note(&note).unwrap();
+        assert!(db.get_note("hidden").unwrap().unwrap().window.is_obscured);
+        assert!(db.list_note_summaries().unwrap()[0].window.is_obscured);
+
+        let mut win = db.get_note("hidden").unwrap().unwrap().window;
+        win.is_obscured = false;
+        db.update_window_state("hidden", &win).unwrap();
+        assert!(!db.get_note("hidden").unwrap().unwrap().window.is_obscured);
         let _ = std::fs::remove_file(&path);
     }
 

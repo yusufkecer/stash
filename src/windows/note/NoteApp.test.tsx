@@ -229,6 +229,58 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     });
   });
 
+  it("hides the content behind a blur until shown, and hides it again when focus leaves", async () => {
+    render(<NoteApp />);
+    await screen.findByPlaceholderText("Başlık...");
+    fireEvent.mouseEnter(screen.getByTestId("note-shell"));
+    const content = screen.getByTestId("note-content");
+    expect(content).not.toHaveAttribute("aria-hidden");
+
+    fireEvent.click(screen.getByTitle("İçeriği gizle"));
+    await waitFor(() => expect(content).toHaveAttribute("aria-hidden", "true"));
+    expect(content.style.filter).toContain("blur");
+    // The title stays readable
+    expect(screen.getByPlaceholderText("Başlık...")).toHaveValue("Stash'e Hoş Geldin");
+    await waitFor(async () => {
+      expect((await stashApi.getNote("welcome-preview")).window.is_obscured).toBe(true);
+    });
+
+    // Shown for now; "Hide again" or leaving the window hides it
+    fireEvent.click(screen.getByRole("button", { name: "Göster" }));
+    expect(content).not.toHaveAttribute("aria-hidden");
+    fireEvent.click(screen.getByRole("button", { name: "Tekrar gizle" }));
+    expect(content).toHaveAttribute("aria-hidden", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Göster" }));
+    act(() => void window.dispatchEvent(new Event("blur")));
+    expect(content).toHaveAttribute("aria-hidden", "true");
+
+    // While hidden, the editor cannot be reached (no blind typing), and the cover
+    // shows the note on a double click too
+    expect(content).toHaveAttribute("inert");
+    fireEvent.doubleClick(screen.getByTestId("obscured-cover"));
+    expect(content).not.toHaveAttribute("inert");
+    act(() => void window.dispatchEvent(new Event("blur")));
+
+    // Searching a hidden note (Ctrl+F) shows it; closing the search does not show it again
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    await waitFor(() => expect(content).not.toHaveAttribute("aria-hidden"));
+    fireEvent.click(screen.getByRole("button", { name: "Tekrar gizle" }));
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    expect(content).toHaveAttribute("aria-hidden", "true");
+
+    // A quiet eye hint marks it in the title bar while not hovered
+    fireEvent.mouseLeave(screen.getByTestId("note-shell"));
+    expect(screen.getByTestId("titlebar-hints").querySelector("svg")).not.toBeNull();
+    fireEvent.mouseEnter(screen.getByTestId("note-shell"));
+
+    // Turned off for good
+    fireEvent.click(screen.getByTitle("Gizlemeyi kapat"));
+    await waitFor(() => expect(content).not.toHaveAttribute("aria-hidden"));
+    await waitFor(async () => {
+      expect((await stashApi.getNote("welcome-preview")).window.is_obscured).toBe(false);
+    });
+  });
+
   it("toggles Pin, Lock (read-only badge) and Collapse (roll-up) via buttons and keyboard shortcuts", async () => {
     const user = userEvent.setup();
     render(<NoteApp />);
@@ -338,7 +390,7 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     });
 
     // Add 3rd tab via "+" button in tab bar
-    await user.click(screen.getByTitle("Yeni Sekme Ekle (En fazla 3)"));
+    await user.click(screen.getByTitle("Yeni Sekme Ekle (En fazla 5)"));
     expect(await screen.findByText("Sayfa 3")).toBeInTheDocument();
 
     // Double click to rename 3rd tab
@@ -472,5 +524,22 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     listNotesSpy.mockRestore();
     listSummariesSpy.mockRestore();
     listTagsSpy.mockRestore();
+  });
+
+  it("hides the content from the Ctrl+K palette too", async () => {
+    render(<NoteApp />);
+    await screen.findByPlaceholderText("Başlık...");
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const input = await screen.findByPlaceholderText("Not, #etiket, şablon veya komut ara...");
+    fireEvent.change(input, { target: { value: "gizle" } });
+    fireEvent.click(await screen.findByText("İçeriği gizle", { selector: "*:not(button[title])" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("note-content")).toHaveAttribute("aria-hidden", "true")
+    );
+    await waitFor(async () => {
+      expect((await stashApi.getNote("welcome-preview")).window.is_obscured).toBe(true);
+    });
   });
 });

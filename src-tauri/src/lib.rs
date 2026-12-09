@@ -266,6 +266,7 @@ pub fn run() {
             commands::set_note_pinned,
             commands::set_note_locked,
             commands::set_note_keep_open,
+            commands::set_note_obscured,
             commands::set_note_dock_open,
             commands::set_note_window_glass,
             commands::set_note_collapsed,

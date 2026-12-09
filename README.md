@@ -1,183 +1,245 @@
 <div align="center">
 
-<img src="src-tauri/icons/128x128.png" width="84" height="84" alt="Stash Logo" />
+<img src="src-tauri/icons/128x128.png" width="84" height="84" alt="Stash logo" />
 
 # Stash
 
-**Modern, ultra-lightweight, 100% offline Windows desktop sticky notes.**  
-Built with **Rust + Tauri v2**, **React 19 + TypeScript + Tailwind CSS v4**, **TipTap v3**, and **SQLite (WAL)**.
+**Light, fully offline sticky notes for the Windows desktop.**
 
 <p>
-  <a href="#-english"><strong>English</strong></a>
+  <a href="https://github.com/yusufkecer/stash/releases/latest"><strong>Download</strong></a>
   &nbsp;·&nbsp;
-  <a href="#-türkçe"><strong>Türkçe</strong></a>
+  <a href="#english">English</a>
+  &nbsp;·&nbsp;
+  <a href="#türkçe">Türkçe</a>
 </p>
 
 <p>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square" />
-  <img alt="Offline" src="https://img.shields.io/badge/offline-100%25%20local-10B981?style=flat-square" />
-  <img alt="Stack" src="https://img.shields.io/badge/stack-Tauri%20v2%20%2B%20Rust%20%2B%20React-F59E0B?style=flat-square" />
+  <img alt="Offline" src="https://img.shields.io/badge/data-100%25%20local-10B981?style=flat-square" />
+  <img alt="Stack" src="https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React-F59E0B?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-64748B?style=flat-square" />
 </p>
+
+<img src="docs/screenshots/desktop.png" alt="Stash notes on the desktop: a checklist, a note with pages, a code snippet, a collapsed note and a note opened beside the right screen edge" width="100%" />
 
 </div>
 
 ---
 
-## 🇬🇧 English
+## English
 
-**Stash** is a fast, distraction-free sticky notes workspace designed for Windows desktops. It pairs native Windows Acrylic/Mica glass windows with a rich TipTap editor, multi-page note tabs, edge docking, global capture shortcuts, and zero cloud dependencies — all your notes live locally in SQLite.
+Stash puts small, frameless notes on your desktop: checklists, code, screenshots, links to files.
+Notes can sit anywhere, shrink to a title, or tuck into a slim tab on the edge of the screen.
+Everything is stored on your own computer; there is no account and no cloud.
 
-### Key Features
+### Install
 
-#### Modern Glass Interface & Window Controls
-- **Native Windows Vibrancy:** Frameless, shadow-framed glass windows powered by Windows Acrylic/Mica (`window-vibrancy`) with adjustable opacity and zero heavy CSS blur overhead.
-- **Hover-Reveal Chrome:** Titlebar and formatting controls stay out of your way until you hover.
-- **8 Curated Themes:** Amber, Sage, Sky, Lavender, Rose, Pearl, Graphite, and Midnight. New notes cycle colors automatically while the Notes Hub keeps its own independent theme.
-- **Pin, Lock & Roll-Up:** Always on Top (Pin), Read-only Lock (`Ctrl+L`), and Collapse to Titlebar (`Ctrl+M` or double-click header).
-- **Side Note (Edge Docking):** Dock any note — or all open notes at once across multi-monitor setups — as a slim vertical tab along the left or right screen edge; drag vertically to reposition or click to expand.
-- **Smooth Font Scaling:** Zoom text per note (`Ctrl + Scroll` / `Ctrl + 0`) or across all notes in bulk from the Hub.
+1. Download `Stash_<version>_x64-setup.exe` from the [latest release](https://github.com/yusufkecer/stash/releases/latest).
+2. Run it. It installs for your user only and needs no administrator rights.
+   Windows may show *"Windows protected your PC"* because the setup is not code-signed:
+   choose **More info → Run anyway**.
+3. Stash starts in the system tray. Open the Hub from the tray icon, or press `Ctrl + Shift + N` for a new note.
 
-#### Rich WYSIWYG Editor & Smart Productivity
-- **TipTap v3 Editor:** Headings (`H2`), Bold, Italic, Strikethrough, Inline Code, Text Color, Title Color, Multicolor Highlights, Bullet Lists, and Interactive Nested Checklists.
-- **Checklist Progress & Clear Completed:** Automatic completion badge (`3/5`) with a hairline progress bar on notes and Hub cards, plus an undoable **Clear Completed** action that safely protects unchecked nested subtasks.
-- **12-Language Syntax Highlighting:** Lightweight `lowlight` code blocks with instant automatic code detection on paste.
-- **Smart Paste & Drag-and-Drop:** Paste screenshots (`Ctrl+V`) stored locally in `attachments/`, drop images, or drop files/folders to create clickable **File Chips**.
-- **Multi-Page Note Tabs:** Keep up to **3 pages/tabs** inside a single sticky note with inline double-click renaming.
-- **Tags & Autocomplete:** Organize notes with `#tags`, Turkish-aware case normalization, cross-note tag suggestions, and 1-click Hub tag filtering.
-- **1-Click Copy & Corner Clear/Delete Menu:** Copy note content with visual feedback (even in read-only mode), or use the bottom-right corner menu to clear content (undoable with `Ctrl+Z`), clear completed tasks, or move to Trash.
+**Updating:** quit Stash from the tray icon, then run the new setup over the installed one.
+Your notes and settings stay, and the notes that were open come back.
+Coming from a standalone `stash.exe`? Delete the old exe after installing,
+so *Start automatically with Windows* keeps pointing at the installed app.
 
-#### Speed, Search & Automation
-- **Quick Command Palette (`Ctrl + K`):** Spotlight-style keyboard launcher in both Notes and Hub to jump to any note, filter by `#tag`, create templates, switch language, or run quick window actions.
-- **Ready-Made Templates:** Spin up *Daily Plan*, *Meeting Notes*, *Code / Snippet*, or *Quick Checklist* notes in one click.
-- **Global Clipboard Capture (`Alt + Shift + V`):** Turn clipboard text, code snippets, or screenshots into a new sticky note from anywhere in Windows without interfering with `Ctrl+Shift+V` or `AltGr+V`.
-- **In-Note Search (`Ctrl + F`):** Live cross-mark search with inline match highlighting, active match navigation (`Enter` / `Shift+Enter`), and match counter.
-- **Reminders & Native Notifications:** Quick presets (15m, 1h, 3h, Tomorrow 09:00) or custom date/time with native Windows notifications.
-- **Central Notes Hub:** Manage Active, Archive, and Trash sections, search across all titles/tabs/tags, apply bulk opacity/font/docking settings, toggle Windows Autostart, and switch UI language live (**EN / TR**).
+### Features
 
-#### Reliability, Local Storage & Security
-- **100% Local & Offline:** Stored in `%APPDATA%\Stash\` (`stash.db` in SQLite WAL mode, `attachments/`, and `backups/`).
-- **Automatic Daily Backups:** Quietly writes atomic daily JSON snapshots to `%APPDATA%\Stash\backups\` and retains the last 7 days, alongside manual Markdown/JSON export and non-destructive timestamp-aware JSON import.
-- **Single-Instance & System Tray:** Prevents duplicate background processes; closing all windows keeps Stash ready in the Windows System Tray.
-- **Defense-in-Depth Hardening:** Strips spoofed or entity-encoded `file-chip` HTML on paste, blocks UNC/mixed-slash network paths and NTFS ADS streams, validates external URL schemes (`http`/`https`/`mailto`), and enforces user confirmation in both UI and Rust for executable/shell file extensions.
+**Notes**
+- A rich editor: headings, bold, italic, strikethrough, inline code, text and highlight colors, lists and nested checklists.
+- Code blocks with syntax highlighting for 12 languages, detected automatically when you paste code.
+- Paste screenshots with `Ctrl + V`; drop files or folders in as clickable chips.
+- Up to **5 pages** (tabs) in one note.
+- `#tags` with suggestions from your other notes.
+- Checklist progress (`3/5`) and a *Clear completed* action that can be undone.
+- Reminders with Windows notifications.
+- Search inside a note with `Ctrl + F`.
+- Hide a note behind a blur with the eye button: show it when you need it, and it hides again when you click away. The Hub shows hidden notes without their text. This keeps a note off your screen; it does not encrypt it.
 
-### Keyboard Shortcuts
+**Windows**
+- 8 color themes, adjustable opacity and text size, native Windows glass.
+- Controls stay hidden until you point at the note.
+- Pin a note on top, lock it read-only, or collapse it to a slim title pill.
+- Resize a note from any border or corner.
 
-| Shortcut | Scope | Action |
+**Edge docking**
+- Dock a note to the left, right or top edge of the screen. It becomes a slim tab there.
+- Click the tab to open the note beside the edge; several notes can be open side by side on one edge.
+- Notes opened beside an edge can be resized, and keep that size.
+- Dock every open note at once from the Hub, across all your monitors.
+
+**The Hub**
+
+<img src="docs/screenshots/hub.png" alt="The Stash Hub listing notes with tags, checklist progress and page counts" width="100%" />
+
+- All notes in one place, with Active, Archive and Trash.
+- Search across every title, page and tag; filter by tag in one click.
+- Change opacity, text size or docking for all notes at once.
+- Start automatically with Windows, switch the language (English / Türkçe), back up, import and export.
+- Starting Stash from its shortcut opens the Hub; signing in to Windows brings back the notes you left open.
+
+**Speed**
+- A command palette (`Ctrl + K`) to jump to any note, filter by tag, create from a template, or run window actions.
+- Templates: daily plan, meeting notes, code snippet, quick checklist.
+- Capture the clipboard (text, code or a screenshot) as a new note from anywhere with `Alt + Shift + V`.
+
+### Keyboard shortcuts
+
+| Shortcut | Where | What it does |
 | :--- | :--- | :--- |
-| `Ctrl + Shift + N` | Global (Windows) | Create & open a new sticky note |
-| `Alt + Shift + V` | Global (Windows) | Create a sticky note from clipboard (text, code, or screenshot) |
-| `Ctrl + K` | Note & Hub | Open Quick Command Palette |
-| `Ctrl + F` | Note & Hub | Find in active note / Focus Hub search |
-| `Ctrl + N` | Note & Hub | Create a new sticky note |
-| `Ctrl + L` | Note | Toggle Read-only Lock |
-| `Ctrl + M` | Note | Collapse / Expand to titlebar |
-| `Ctrl + Scroll` / `Ctrl + 0` | Note | Adjust / Reset font size |
-| `Ctrl + B` / `I` | Note Editor | Bold / Italic |
+| `Ctrl + Shift + N` | Anywhere in Windows | New note |
+| `Alt + Shift + V` | Anywhere in Windows | New note from the clipboard |
+| `Ctrl + K` | Note, Hub | Command palette |
+| `Ctrl + F` | Note, Hub | Search in the note / search the Hub |
+| `Ctrl + N` | Note, Hub | New note |
+| `Ctrl + L` | Note | Lock / unlock (read-only) |
+| `Ctrl + M` | Note | Collapse / expand |
+| `Esc` | Note beside an edge | Tuck it back into its tab |
+| `Ctrl + Scroll` / `Ctrl + 0` | Note | Text size / reset |
+| `Ctrl + B` / `Ctrl + I` | Editor | Bold / italic |
 
-### Development & Build
+### Your data
+
+| What | Where |
+| :--- | :--- |
+| Notes database (SQLite) | `%APPDATA%\Stash\stash.db` |
+| Pasted images | `%APPDATA%\Stash\attachments\` |
+| Daily backups (last 7 days, JSON) | `%APPDATA%\Stash\backups\` |
+| App (setup install folder) | `%LOCALAPPDATA%\Stash\` |
+
+Notes never leave your computer. Export to Markdown or JSON, or import a JSON backup, from the Hub.
+Uninstalling keeps your notes unless you tick *Delete application data*.
+
+### Development
+
+Requirements: Node.js 22, Rust (stable) and the [Tauri 2 prerequisites](https://tauri.app/start/prerequisites/) for Windows.
 
 ```powershell
-# Install frontend dependencies
 npm install
-
-# Run frontend unit & integration tests (Vitest + React Testing Library)
-npm test
-
-# Type-check & build frontend bundles
-npm run build
-
-# Run Rust backend & SQLite unit tests
-cd src-tauri && cargo test
-
-# Launch desktop app in dev mode
-npm run tauri dev
-
-# Build the Windows setup (NSIS, *-setup.exe)
-npm run tauri build
+npm run tauri dev        # run the app
+npm test                 # frontend tests (Vitest)
+cd src-tauri; cargo test # backend tests (Rust + SQLite)
+npm run tauri build      # build the setup into src-tauri\target\release\bundle\nsis
 ```
 
-### CI & Releases (GitHub Actions)
+`npm run dev` alone serves the windows in a browser with sample data (`/hub.html`, `/note.html?id=…`).
 
-[`.github/workflows/ci-build.yml`](.github/workflows/ci-build.yml) runs on every push to `main`, pull request, and manual dispatch:
-1. Executes frontend tests (`npm test`), TypeScript/Vite build (`npm run build`), and Rust unit tests (`cargo test`).
-2. Builds the NSIS setup (`Stash_<version>_x64-setup.exe`) on `windows-latest` and uploads it as a workflow artifact.
-3. Publishes a GitHub Release with the setup when a `v*` tag is pushed. Bump the version in `package.json` (`tauri.conf.json` reads it from there) and in `src-tauri/Cargo.toml`; the tag must match it, e.g. version `0.3.0` → `git tag v0.3.0 && git push origin v0.3.0`.
-4. To update, quit Stash from the tray icon, then run the new setup over the installed one: notes and settings stay, and the notes that were open come back. (A running Stash is closed by the setup, which can cut off the last moment of typing.) When moving from a standalone `stash.exe` to the setup, delete the old `stash.exe` afterwards, so sign-in autostart keeps pointing at the installed app.
+**Releases.** [GitHub Actions](.github/workflows/ci-build.yml) tests and builds the setup on every push.
+To publish a release, set the same version in `package.json` and `src-tauri/Cargo.toml`,
+then push a matching tag: `git tag v0.3.0`, `git push origin v0.3.0`.
+The workflow refuses a tag that does not match the version.
+
+**Screenshots** come from [`docs/screenshots/scene.html`](docs/screenshots/scene.html), which lays the app's pages out with sample notes.
 
 ---
 
-## 🇹🇷 Türkçe
+## Türkçe
 
-<details open>
-<summary><strong>Türkçe Dokümantasyonu Göster / Gizle</strong></summary>
+Stash masaüstüne küçük, çerçevesiz notlar koyar: yapılacaklar listesi, kod, ekran görüntüsü, dosya bağlantıları.
+Notlar istediğin yerde durabilir, başlığına kadar daralabilir ya da ekran kenarında ince bir sekmeye dönüşebilir.
+Her şey kendi bilgisayarında saklanır; hesap da bulut da yok.
 
-<br />
+### Kurulum
 
-**Stash**, Windows masaüstü için geliştirilmiş hızlı, sade ve **%100 çevrimdışı (yerel)** çalışan modern yapışkan not uygulamasıdır. Yerel Windows Acrylic/Mica cam pencerelerini zengin TipTap editörü, çoklu sayfa sekmeleri, kenara sabitleme (Side Note) ve global yakalama kısayollarıyla birleştirir — hiçbir bulut servisine ihtiyaç duymaz.
+1. [Son sürümden](https://github.com/yusufkecer/stash/releases/latest) `Stash_<sürüm>_x64-setup.exe` dosyasını indir.
+2. Çalıştır. Sadece senin kullanıcın için kurulur, yönetici izni istemez.
+   Kurulum kod imzalı olmadığı için Windows *"Windows bilgisayarınızı korudu"* diyebilir:
+   **Ek bilgi → Yine de çalıştır**'ı seç.
+3. Stash sistem tepsisinde açılır. Hub'ı tepsi simgesinden aç ya da yeni not için `Ctrl + Shift + N`'ye bas.
 
-### Öne Çıkan Özellikler
+**Güncelleme:** Stash'i tepsi simgesinden kapat, sonra yeni kurulumu kurulu olanın üstüne çalıştır.
+Notların ve ayarların kalır, açık bıraktığın notlar geri gelir.
+Daha önce tek başına `stash.exe` mi kullanıyordun? Kurduktan sonra eski exe'yi sil;
+böylece *Windows ile otomatik başlat* kurulu uygulamayı göstermeye devam eder.
 
-#### Modern Cam Arayüz & Pencere Kontrolleri
-- **Yerel Windows Cam Efekti:** Ağır CSS blur yerine Windows 10/11 Acrylic/Mica (`window-vibrancy`) destekli, ayarlanabilir opaklıklı çerçevesiz pencereler.
-- **Hover ile Beliren Sessiz Arayüz:** Üst başlık çubuğu ve alt formatlama barı yalnızca fareyle üzerine gelindiğinde görünür.
-- **8 Özenli Renk Teması:** Kehribar, Adaçayı, Gökyüzü, Lavanta, Gül, İnci, Grafit ve Gece. Yeni notlar otomatik renk döngüsüyle açılırken, Not Yöneticisi (Hub) kendi bağımsız ana temasını korur.
-- **Sabitle, Kilitle & Daralt:** Her Zaman Üstte (Pin), Salt-Okunur Kilit (`Ctrl+L`) ve başlık çubuğuna Daraltma (`Ctrl+M` veya başlığa çift tık).
-- **Side Note (Kenara Sabitleme):** İstediğin notu — veya çoklu monitörde tüm açık notları kendi ekranlarında — sol/sağ kenara ince dikey sekme olarak sabitle; sürükleyerek dikey konumlandır, tıklayarak aç.
-- **Akıcı Yazı Boyutu:** `Ctrl + Scroll` / `Ctrl + 0` ile tekil notta veya Hub üzerinden tüm notlarda toplu yazı boyutu ve opaklık ayarı.
+### Özellikler
 
-#### Zengin Editör & Üretkenlik
-- **TipTap v3 Editörü:** Başlık (`H2`), Kalın, İtalik, Üstü Çizili, Satır İçi Kod, Yazı Rengi, Başlık Rengi, Çoklu Vurgu Renkleri, Madde İşareti ve İç İçe Kontrol Listeleri.
-- **Checklist İlerleme Rozeti & Tamamlananları Temizle:** Görev içeren notlarda ve Hub kartlarında `3/5` ilerleme rozeti + tamamlanmamış alt görevleri koruyarak biten maddeleri temizleyen (ve `Ctrl+Z` ile geri alınabilen) aksiyon.
-- **12 Dilde Kod Vurgulama:** Hafif `lowlight` kod blokları ve yapıştırırken otomatik kod algılama.
-- **Smart Paste & Dosya Çipleri:** `Ctrl+V` ile ekran görüntüsü yapıştırma (`attachments/` içine yerel kayıt) ve dosya/klasör sürükleyip bırakarak tıklanabilir dosya kısayol çipleri oluşturma.
-- **Çoklu Sekmeli Notlar (Note Tabs):** Tek bir yapışkan not penceresi içinde **3 sayfaya kadar** sekme ve çift tıkla sekme adı düzenleme.
-- **Etiketler (`#tags`) & Otomatik Öneri:** Türkçe karakter uyumlu (`İ`→`i`, `I`→`ı`) etiket ekleme, diğer notlardan otomatik tamamlama ve Hub'da tek tıkla etiket filtreleme.
-- **Tek Tıkla Kopyala & Köşe Temizle/Sil Menüsü:** Kilitli modda dahi içeriği panoya kopyalama; sağ alt köşeden geri alınabilir **İçeriği Temizle**, **Tamamlananları Temizle** veya **Notu Sil**.
+**Notlar**
+- Zengin editör: başlık, kalın, italik, üstü çizili, satır içi kod, yazı ve vurgu renkleri, listeler ve iç içe yapılacaklar.
+- 12 dilde renklendirilen kod blokları; kod yapıştırınca dil kendiliğinden algılanır.
+- `Ctrl + V` ile ekran görüntüsü yapıştırma; dosya ve klasörleri tıklanabilir çip olarak bırakma.
+- Bir notta **5 sayfaya** (sekme) kadar.
+- Diğer notlardan öneri getiren `#etiketler`.
+- Yapılacaklar ilerlemesi (`3/5`) ve geri alınabilen *Tamamlananları temizle*.
+- Windows bildirimiyle hatırlatıcılar.
+- `Ctrl + F` ile not içinde arama.
+- Göz düğmesiyle notu bulanıklığın arkasına gizleme: gerektiğinde gösterilir, başka yere tıklayınca yeniden gizlenir. Hub gizli notları metinleri olmadan gösterir. Bu notu ekrandan uzak tutar; şifrelemez.
 
-#### Hız, Arama & Otomasyon
-- **Hızlı Komut Paleti (`Ctrl + K`):** Not içinde veya Hub'da anında not ara/aç, `#etiket` filtrele, hazır şablon oluştur, dil değiştir veya pencere aksiyonu çalıştır.
-- **Hazır Not Şablonları:** Tek tıkla *Günlük Plan*, *Toplantı Notu*, *Kod / Snippet* veya *Hızlı Checklist* oluştur.
-- **Global Pano Yakalama (`Alt + Shift + V`):** Windows'ta neredeysen panodaki metni, kodu veya ekran görüntüsünü tek kısayolla anında yeni yapışkan nota dönüştür (`Ctrl+Shift+V` veya `AltGr+V` kısayollarını bozmaz).
-- **Not İçi Arama (`Ctrl + F`):** Stil/işaretler arası eşleşme bulma, canlı sarı/turuncu vurgulama, eşleşme sayacı (`1/4`) ve `Enter` / `Shift+Enter` ile geçiş.
-- **Hatırlatıcılar & Yerel Bildirimler:** Hazır kısayollar (15 dk, 1 sa, 3 sa, Yarın 09:00) veya özel tarih/saat ile yerel Windows bildirimleri.
-- **Merkezi Not Yöneticisi (Hub):** Aktif / Arşiv / Çöp sekmeleri, tüm sekme ve etiketlerde anlık arama, toplu görünüm/sabitleme ayarları, Windows ile otomatik başlatma ve canlı **TR / EN** dil değişimi.
+**Pencereler**
+- 8 renk teması, ayarlanabilir opaklık ve yazı boyutu, Windows'un kendi cam efekti.
+- Kontroller, fareyle nota gelene kadar gizli kalır.
+- Notu üstte sabitle, salt okunur kilitle ya da ince bir başlık hapına daralt.
+- Notu herhangi bir kenarından veya köşesinden boyutlandır.
 
-#### Güvenilirlik, Yerel Depolama & Güvenlik
-- **%100 Yerel Depolama:** Tüm veriler `%APPDATA%\Stash\` altında tutulur (`stash.db` SQLite WAL modu, `attachments/` ve `backups/`).
-- **Otomatik Günlük Yerel Yedekleme:** Her gün sessizce `%APPDATA%\Stash\backups\` içine atomik JSON yedeği alır ve son 7 günü otomatik korur; buna ek olarak manuel Markdown/JSON dışa aktarma ve tarih-duyarlı güvenli JSON içe aktarma sunar.
-- **Tekil Oturum (Single-Instance) & Sistem Tepsisi:** Çift uygulama açılmasını engeller; tüm pencereler kapatıldığında tepside sessizce hazır bekler.
-- **Katmanlı Güvenlik:** Yapıştırılan HTML'deki sahte/entity-kodlanmış `file-chip` enjeksiyonlarını temizler, UNC/karışık slaş ağ yollarını ve NTFS ADS akışlarını engeller, bağlantı protokollerini (`http`/`https`/`mailto`) doğrular ve çalıştırılabilir dosya türlerinde hem arayüzde hem Rust tarafında kullanıcı onayı zorunlu kılar.
+**Kenara yapıştırma**
+- Notu ekranın sol, sağ veya üst kenarına yapıştır; orada ince bir sekmeye dönüşür.
+- Sekmeye tıklayınca not kenarın yanında açılır; bir kenarda birkaç not yan yana açık durabilir.
+- Kenarın yanında açılan not boyutlandırılabilir ve o boyutu hatırlar.
+- Hub'dan tüm açık notları, tüm monitörlerde tek seferde kenara yapıştır.
+
+**Hub**
+- Tüm notlar tek yerde: Aktif, Arşiv ve Çöp.
+- Tüm başlık, sayfa ve etiketlerde arama; tek tıkla etikete göre süzme.
+- Tüm notların opaklığını, yazı boyutunu veya kenar durumunu tek seferde değiştirme.
+- Windows ile otomatik başlatma, dil değiştirme (English / Türkçe), yedekleme, içe ve dışa aktarma.
+- Stash'i kısayolundan başlatınca Hub açılır; Windows'a giriş yapınca açık bıraktığın notlar geri gelir.
+
+**Hız**
+- Komut paleti (`Ctrl + K`): herhangi bir nota git, etikete göre süz, şablondan not oluştur, pencere işlemleri yap.
+- Şablonlar: günlük plan, toplantı notu, kod parçası, hızlı liste.
+- Her yerden `Alt + Shift + V` ile panodaki metni, kodu veya ekran görüntüsünü yeni nota dönüştür.
 
 ### Kısayollar
 
-| Kısayol | Kapsam | İşlev |
+| Kısayol | Nerede | Ne yapar |
 | :--- | :--- | :--- |
-| `Ctrl + Shift + N` | Global (Windows) | Yeni yapışkan not oluştur ve aç |
-| `Alt + Shift + V` | Global (Windows) | Panodaki metin, kod veya ekran görüntüsünden not oluştur |
-| `Ctrl + K` | Not & Hub | Hızlı Komut Paletini aç |
-| `Ctrl + F` | Not & Hub | Not içinde ara / Hub aramasına odaklan |
-| `Ctrl + N` | Not & Hub | Yeni not oluştur |
-| `Ctrl + L` | Not | Salt-okunur kilidi aç / kapat |
-| `Ctrl + M` | Not | Başlık çubuğuna daralt / genişlet |
-| `Ctrl + Scroll` / `Ctrl + 0` | Not | Yazı boyutunu değiştir / sıfırla |
-| `Ctrl + B` / `I` | Not Editörü | Kalın / İtalik |
+| `Ctrl + Shift + N` | Windows'un her yerinde | Yeni not |
+| `Alt + Shift + V` | Windows'un her yerinde | Panodan yeni not |
+| `Ctrl + K` | Not, Hub | Komut paleti |
+| `Ctrl + F` | Not, Hub | Not içinde ara / Hub'da ara |
+| `Ctrl + N` | Not, Hub | Yeni not |
+| `Ctrl + L` | Not | Kilitle / kilidi aç (salt okunur) |
+| `Ctrl + M` | Not | Daralt / genişlet |
+| `Esc` | Kenarın yanındaki not | Sekmesine geri kapat |
+| `Ctrl + Scroll` / `Ctrl + 0` | Not | Yazı boyutu / sıfırla |
+| `Ctrl + B` / `Ctrl + I` | Editör | Kalın / italik |
 
-### Geliştirme Komutları
+### Verilerin
+
+| Ne | Nerede |
+| :--- | :--- |
+| Not veritabanı (SQLite) | `%APPDATA%\Stash\stash.db` |
+| Yapıştırılan görseller | `%APPDATA%\Stash\attachments\` |
+| Günlük yedekler (son 7 gün, JSON) | `%APPDATA%\Stash\backups\` |
+| Uygulama (kurulum klasörü) | `%LOCALAPPDATA%\Stash\` |
+
+Notların bilgisayarından hiç çıkmaz. Hub'dan Markdown veya JSON olarak dışa aktarabilir, JSON yedeği içe aktarabilirsin.
+Kaldırırken *Uygulama verilerini sil*'i işaretlemezsen notların kalır.
+
+### Geliştirme
+
+Gerekenler: Node.js 22, Rust (stable) ve Windows için [Tauri 2 ön koşulları](https://tauri.app/start/prerequisites/).
 
 ```powershell
-npm install              # Bağımlılıkları kur
-npm test                 # Frontend testlerini çalıştır (Vitest)
-npm run build            # TypeScript + Vite üretim derlemesi
-cd src-tauri; cargo test # Rust backend & SQLite testleri
-npm run tauri dev        # Geliştirme modunda başlat
-npm run tauri build      # Windows kurulumunu (NSIS) derle
+npm install
+npm run tauri dev        # uygulamayı çalıştır
+npm test                 # ön uç testleri (Vitest)
+cd src-tauri; cargo test # arka uç testleri (Rust + SQLite)
+npm run tauri build      # kurulumu src-tauri\target\release\bundle\nsis içine derle
 ```
 
-</details>
+Sadece `npm run dev`, pencereleri tarayıcıda örnek verilerle açar (`/hub.html`, `/note.html?id=…`).
+
+**Sürüm çıkarma.** [GitHub Actions](.github/workflows/ci-build.yml) her gönderimde testleri çalıştırıp kurulumu derler.
+Sürüm yayımlamak için `package.json` ve `src-tauri/Cargo.toml` içinde aynı sürümü yaz,
+sonra eşleşen etiketi gönder: `git tag v0.3.0`, `git push origin v0.3.0`.
+Etiket sürümle uyuşmazsa iş akışı durur.
 
 ---
 
 <div align="center">
-  <sub>MIT License · Built for speed, privacy, and calm focus.</sub>
+  <sub>MIT License</sub>
 </div>

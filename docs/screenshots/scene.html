@@ -1,0 +1,162 @@
+<!doctype html>
+<!--
+  README screenshot scene. Fills the browser-mode sample data and lays the app's own pages
+  out on a fake desktop. With `npm run dev` running, capture at 2x, for example:
+
+  msedge --headless=new --hide-scrollbars --force-device-scale-factor=2 --window-size=1440,860
+    --virtual-time-budget=12000 --screenshot=desktop.png
+    "http://localhost:1420/docs/screenshots/scene.html?scene=desktop"
+
+  Scenes: desktop (1440x860), hub (1040x712).
+  Note: it overwrites the browser-mode sample notes of that browser profile.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Stash screenshots</title>
+    <style>
+      /* Same as the app's pages: an iframe whose color scheme differs from its page gets an
+         opaque backdrop instead of staying transparent */
+      :root { color-scheme: light dark; }
+      html, body { margin: 0; height: 100%; overflow: hidden; }
+      body {
+        background:
+          radial-gradient(1200px 700px at 15% 10%, #3b4a6b 0%, transparent 60%),
+          radial-gradient(900px 600px at 90% 90%, #6b3b52 0%, transparent 60%),
+          linear-gradient(135deg, #1d2335 0%, #2a2238 100%);
+        font-family: "Segoe UI", sans-serif;
+      }
+      .win {
+        position: absolute;
+        border: 0;
+        background: transparent;
+      }
+      /* Window shadow drawn behind the note (a filter on the iframe loses its transparency) */
+      .shadow {
+        position: absolute;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.22);
+      }
+      .taskbar {
+        position: absolute; left: 0; right: 0; bottom: 0; height: 44px;
+        background: rgba(20, 22, 32, 0.82);
+        border-top: 1px solid rgba(255, 255, 255, 0.06);
+      }
+    </style>
+  </head>
+  <body>
+    <script type="module">
+      const now = Date.now();
+      const iso = (ms) => new Date(ms).toISOString();
+      const task = (text, done) =>
+        `<li data-type="taskItem" data-checked="${done}"><label><input type="checkbox"${done ? ' checked="checked"' : ""}><span></span></label><div><p>${text}</p></div></li>`;
+      const tasks = (items) => `<ul data-type="taskList">${items.map(([t, d]) => task(t, d)).join("")}</ul>`;
+      const strip = (html) =>
+        new DOMParser()
+          .parseFromString(html.replace(/<\/(p|li|pre)>/g, "$& "), "text/html")
+          .body.textContent.replace(/\s+/g, " ")
+          .trim();
+
+      const note = (id, title, color, tags, pages, win = {}, extra = {}) => ({
+        id, title, color, tags,
+        is_archived: false, deleted_at: null, reminder_at: null, reminder_notified: false,
+        active_tab_id: `${id}-t0`,
+        tabs: pages.map(([tabTitle, content], i) => ({
+          id: `${id}-t${i}`, note_id: id, title: tabTitle, content,
+          plain_text: strip(content), position: i, updated_at: iso(now - i * 60000),
+        })),
+        created_at: iso(now - 86400000 * 3), updated_at: iso(now - (extra.ago ?? 0)),
+        window: {
+          x: 100, y: 100, width: 340, height: 380, is_pinned: false, is_open: true,
+          is_collapsed: false, is_locked: false, dock_side: null, opacity: 0.95, font_scale: 1,
+          ...win,
+        },
+        ...extra,
+      });
+
+      const notes = [
+        note("sprint", "Sprint 14", "sage", ["work"], [
+          ["Tasks", "<p>Ship the edge docking polish before Friday.</p>" + tasks([
+            ["Side-by-side notes on one edge", true],
+            ["Resize docked notes", true],
+            ["5 pages per note", true],
+            ["Release <strong>v0.3.0</strong> setup", false],
+            ["Write the new README", false],
+          ])],
+          ["Notes", "<p>Retro on Thursday.</p>"],
+        ], {}, { reminder_at: iso(now + 3 * 3600000), ago: 120000 }),
+        note("ideas", "Product ideas", "lavender", ["ideas"], [
+          ["Ideas", "<p>Things worth trying next:</p><ul><li><p><strong>Quick capture</strong> from anywhere with <code>Alt+Shift+V</code></p></li><li><p>Templates for daily plans and meetings</p></li><li><p><mark>Drag files</mark> in as clickable chips</p></li></ul>"],
+          ["Research", "<p>Compare note apps.</p>"],
+          ["Later", "<p>Sync? Maybe never.</p>"],
+        ], {}, { ago: 3600000 }),
+        note("keys", "Wi-Fi & keys", "rose", ["home"], [
+          ["Keys", "<p>Home Wi-Fi: <code>correct-horse-battery</code></p><p>Router admin: <code>admin / 7f3k-91ab</code></p><p>Garage door code: 4417</p>"],
+        ], { is_obscured: true }, { ago: 600000 }),
+        note("snippet", "Debounce", "midnight", ["code"], [
+          ["Snippet", '<pre><code class="language-typescript">export function debounce&lt;T extends unknown[]&gt;(\n  fn: (...args: T) =&gt; void,\n  ms = 300,\n) {\n  let timer: number | undefined;\n  return (...args: T) =&gt; {\n    clearTimeout(timer);\n    timer = window.setTimeout(() =&gt; fn(...args), ms);\n  };\n}</code></pre>'],
+        ], {}, { ago: 7200000 }),
+        note("groceries", "Groceries", "amber", ["home"], [
+          ["List", tasks([["Coffee beans", false], ["Oat milk", true]])],
+        ], { is_collapsed: true }, { ago: 86400000 }),
+        note("release", "Release checklist", "sky", ["work"], [
+          ["Steps", tasks([
+            ["Bump the version in package.json", true],
+            ["Push the v0.3.0 tag", true],
+            ["Install the new setup", false],
+          ])],
+        ], { dock_side: "right", x: 1410, y: 160 }, { ago: 1800000 }),
+        note("reading", "Reading list", "rose", ["books"], [
+          ["Books", "<p>Designing Data-Intensive Applications</p>"],
+        ], { is_open: false }, { ago: 86400000 * 2 }),
+        note("meeting", "Weekly sync", "pearl", ["work", "meetings"], [
+          ["Agenda", tasks([["Roadmap", true], ["Hiring", false], ["Q&amp;A", false]])],
+        ], { is_open: false }, { ago: 86400000 * 4 }),
+      ];
+
+      localStorage.setItem("stash_phase2_mock_notes_v1", JSON.stringify(notes));
+      localStorage.setItem("stash_phase2_mock_locale", "en");
+      localStorage.setItem("stash_phase2_mock_hub_theme", "amber");
+
+      const scene = new URLSearchParams(location.search).get("scene") ?? "desktop";
+      // shadow: [top inset, border radius] of the visible window inside the frame
+      const add = (src, x, y, w, h, cls = "", shadow = [0, "12px"]) => {
+        const sh = document.createElement("div");
+        sh.className = "shadow";
+        Object.assign(sh.style, {
+          left: `${x + 1}px`, top: `${y + shadow[0] + 1}px`, width: `${w - 2}px`,
+          height: `${h - shadow[0] - 2}px`, borderRadius: shadow[1],
+        });
+        document.body.appendChild(sh);
+        const f = document.createElement("iframe");
+        f.src = src;
+        f.className = `win ${cls}`;
+        Object.assign(f.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+        // Animations would be caught half way in a headless capture
+        f.addEventListener("load", () => {
+          const still = f.contentDocument.createElement("style");
+          still.textContent = "*, *::before, *::after { animation: none !important; transition: none !important; }";
+          f.contentDocument.head.appendChild(still);
+        });
+        document.body.appendChild(f);
+      };
+      const N = (id) => `/note.html?id=${id}`;
+
+      if (scene === "desktop") {
+        add(N("sprint"), 70, 60, 350, 420);
+        add(N("ideas"), 450, 110, 340, 330);
+        add(N("snippet"), 140, 500, 440, 300);
+        add(N("groceries"), 600, 470, 204, 36);
+        add(N("keys"), 1060, 560, 340, 245);
+        add(N("release"), 1440 - 360, 150, 360, 380, "", [36, "12px 0 0 12px"]);
+        const bar = document.createElement("div");
+        bar.className = "taskbar";
+        document.body.appendChild(bar);
+      } else if (scene === "hub") {
+        add("/hub.html", 40, 36, 960, 640);
+      } else if (scene === "pill") {
+        add(N("groceries"), 36, 32, 204, 36);
+        add(N("ideas"), 36, 96, 340, 300);
+      }
+    </script>
+  </body>
+</html>

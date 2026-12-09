@@ -131,6 +131,13 @@ describe("stashApi — offline mock lifecycle", () => {
     const locked = await stashApi.setLocked(note.id, true);
     expect(locked.window.is_locked).toBe(true);
 
+    const hidden = await stashApi.setObscured(note.id, true);
+    expect(hidden.window.is_obscured).toBe(true);
+    // The Hub sees it through the light summaries too
+    const summary = (await stashApi.listNoteSummaries()).find((n) => n.id === note.id);
+    expect(summary?.window.is_obscured).toBe(true);
+    expect((await stashApi.setObscured(note.id, false)).window.is_obscured).toBe(false);
+
     const docked = await stashApi.setDocked(note.id, "right");
     expect(docked.window.dock_side).toBe("right");
     expect(docked.window.is_collapsed).toBe(false);
@@ -283,6 +290,12 @@ describe("stashApi — Tauri Rust IPC command contract", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("apply_bulk_note_style", {
       opacity: 0.8,
       fontScale: 1.1,
+    });
+
+    await stashApi.setObscured("n-1", true);
+    expect(invokeMock).toHaveBeenLastCalledWith("set_note_obscured", {
+      id: "n-1",
+      obscured: true,
     });
 
     await stashApi.dockAllNotes("right");

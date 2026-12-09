@@ -552,6 +552,15 @@ pub fn set_note_keep_open(
     windows::set_note_keep_open(&app, &id, keep_open)
 }
 
+#[tauri::command]
+pub fn set_note_obscured(
+    app: AppHandle,
+    id: String,
+    obscured: bool,
+) -> Result<NoteRecord, String> {
+    windows::set_note_obscured(&app, &id, obscured)
+}
+
 /// Closes (hides) a note window from the note itself. Notes marked "keep open" refuse;
 /// archive and trash still close them through `windows::close_note_window` directly.
 #[tauri::command]

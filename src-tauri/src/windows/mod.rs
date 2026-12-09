@@ -1004,6 +1004,26 @@ pub fn set_note_keep_open(
     Ok(record)
 }
 
+pub fn set_note_obscured(
+    app: &AppHandle,
+    note_id: &str,
+    obscured: bool,
+) -> Result<NoteRecord, String> {
+    let state = app.state::<AppState>();
+    state.flush_window_geometry(note_id);
+    let mut record = state
+        .db
+        .get_note(note_id)?
+        .ok_or_else(|| "Note not found".to_string())?;
+
+    record.window.is_obscured = obscured;
+    state.db.update_window_state(note_id, &record.window)?;
+
+    // The Hub hides or shows its preview of the note
+    emit_note_updated(app, &record);
+    Ok(record)
+}
+
 pub fn set_note_collapsed(
     app: &AppHandle,
     note_id: &str,

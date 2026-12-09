@@ -448,6 +448,12 @@
   from { clip-path: inset(0 max(0px, calc(100% - 204px)) calc(100% - 36px) 0 round 12px); }
   to { clip-path: inset(0 0 0 0 round 12px); }
 }
+/* A hidden note's cover fades in over the blurred content */
+@keyframes obscure-in {
+  from { opacity: 0; }
+}
+.obscure-cover { animation: obscure-in 180ms ease-out both; }
+
 .note-fold { animation: note-fold 190ms cubic-bezier(0.55, 0, 0.3, 1) both; }
 .note-folded { clip-path: inset(0 max(0px, calc(100% - 204px)) calc(100% - 36px) 0 round 12px); }
 .note-unfold { animation: note-unfold 300ms cubic-bezier(0.16, 1, 0.3, 1) both; }
@@ -465,6 +471,7 @@
   .dock-lift-right, .dock-lift-left, .dock-lift-top,
   .undock-in-right, .undock-in-left, .undock-in-top,
   .note-fold, .note-unfold, .note-unfold > * { animation: none; }
+  .obscure-cover { animation: none; }
   .undock-pre, .note-folded { opacity: 1; clip-path: none; }
 }
 

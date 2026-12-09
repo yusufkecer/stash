@@ -519,6 +519,17 @@ export const stashApi = {
     return invoke<NoteRecord>("set_note_locked", { id, locked });
   },
 
+  /** Hides the note's content behind a blur (screen privacy), or shows it for good. */
+  async setObscured(id: string, obscured: boolean): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(id, (n) => ({
+        ...n,
+        window: { ...n.window, is_obscured: obscured },
+      }));
+    }
+    return invoke<NoteRecord>("set_note_obscured", { id, obscured });
+  },
+
   /** Opens a docked note out beside its edge, or tucks it back into its tab. */
   async setDockOpen(id: string, open: boolean): Promise<void> {
     if (!isTauriRuntime()) return;

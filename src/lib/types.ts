@@ -46,6 +46,8 @@ export interface NoteWindowState {
   is_locked: boolean;
   /** "Keep open": the note hides its close button and cannot be closed from its window. */
   keep_open?: boolean;
+  /** "Hidden": the content is blurred until shown, and previews of it are hidden. */
+  is_obscured?: boolean;
   dock_side: DockSide | null;
   opacity: number;
   font_scale: number;

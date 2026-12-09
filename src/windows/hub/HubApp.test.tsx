@@ -216,6 +216,34 @@ describe("HubApp — notes library, search, archive, trash, autostart and backup
     exportSpy.mockRestore();
   });
 
+  it("hides the preview of a hidden note but still finds it by title", async () => {
+    const user = userEvent.setup();
+    const secret = await stashApi.createNote({
+      title: "Wi-Fi şifreleri",
+      plain_text: "router admin parolası 7f3k",
+    });
+    await stashApi.setObscured(secret.id, true);
+
+    render(<HubApp />);
+
+    expect(await screen.findByText("Wi-Fi şifreleri")).toBeInTheDocument();
+    expect(screen.queryByText(/router admin/)).not.toBeInTheDocument();
+    const preview = screen.getByTestId("hub-obscured-preview");
+    expect(preview).toHaveTextContent("Gizli not");
+    // Other notes keep their previews
+    expect(screen.getAllByTestId("hub-obscured-preview")).toHaveLength(1);
+
+    const search = screen.getByPlaceholderText(/Tüm not ve sekmelerde ara/);
+    await user.type(search, "Wi-Fi");
+    expect(await screen.findByText("Wi-Fi şifreleri")).toBeInTheDocument();
+    expect(screen.queryByText(/router admin/)).not.toBeInTheDocument();
+
+    // Its text is out of search, so a word from it cannot point at the note
+    await user.clear(search);
+    await user.type(search, "7f3k");
+    await waitFor(() => expect(screen.queryByText("Wi-Fi şifreleri")).not.toBeInTheDocument());
+  });
+
   it("filters notes by tag pills and searches by #tag", async () => {
     const user = userEvent.setup();
     const tagged = await stashApi.createNote({

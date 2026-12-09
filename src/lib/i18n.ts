@@ -94,6 +94,11 @@ export interface Messages {
   edgeDockTitle: string;
   addPageTab: string;
   maxPagesReached: string;
+  obscureNote: string;
+  unobscureNote: string;
+  revealContent: string;
+  hideContentAgain: string;
+  obscuredPreview: string;
   archive: string;
   trash: string;
 
@@ -276,6 +281,11 @@ const MESSAGES: Record<AppLocale, Messages> = {
     edgeDockTitle: "Kenara Sabitle (Side Note)",
     addPageTab: "Sayfa Sekmesi Ekle",
     maxPagesReached: "En fazla 5 sayfa",
+    obscureNote: "İçeriği gizle",
+    unobscureNote: "Gizlemeyi kapat",
+    revealContent: "Göster",
+    hideContentAgain: "Tekrar gizle",
+    obscuredPreview: "Gizli not",
     archive: "Arşivle",
     trash: "Çöp",
 
@@ -300,7 +310,7 @@ const MESSAGES: Record<AppLocale, Messages> = {
     dockHasReminder: "Hatırlatıcı kurulu",
     toastBulkDockTop: (count) => `${count} açık not üst kenara sabitlendi`,
 
-    addPageTooltip: "Yeni Sekme Ekle (En fazla 3)",
+    addPageTooltip: "Yeni Sekme Ekle (En fazla 5)",
     tabRenameHint: "Yeniden adlandırmak için çift tıkla",
     closeTabTooltip: "Sekmeyi Kapat",
     addTagTooltip: "Etiket Ekle",
@@ -458,6 +468,11 @@ const MESSAGES: Record<AppLocale, Messages> = {
     edgeDockTitle: "Edge Dock (Side Note)",
     addPageTab: "Add Page Tab",
     maxPagesReached: "Max 5 pages",
+    obscureNote: "Hide content",
+    unobscureNote: "Stop hiding",
+    revealContent: "Show",
+    hideContentAgain: "Hide again",
+    obscuredPreview: "Hidden note",
     archive: "Archive",
     trash: "Trash",
 

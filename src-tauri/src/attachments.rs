@@ -305,6 +305,7 @@ mod tests {
                 is_collapsed: false,
                 is_locked: false,
                 keep_open: false,
+                is_obscured: false,
                 dock_side: None,
                 opacity: 0.94,
                 font_scale: 1.0,

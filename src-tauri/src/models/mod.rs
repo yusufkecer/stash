@@ -127,6 +127,10 @@ pub struct NoteWindowState {
     /// and `close_note` refuses). `serde(default)` keeps older JSON backups importable.
     #[serde(default)]
     pub keep_open: bool,
+    /// "Hidden": the note's content is blurred until it is shown, and previews of it (Hub,
+    /// command palette) are hidden. Screen privacy only: the text is stored as usual.
+    #[serde(default)]
+    pub is_obscured: bool,
     pub dock_side: Option<DockSide>,
     pub opacity: f64,
     pub font_scale: f64,
@@ -384,6 +388,26 @@ pub struct SaveImageInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_state_from_an_older_backup_is_not_hidden() {
+        // Backups written before "keep open" and "hidden" existed still import
+        let json = r#"{
+            "x": 10.0, "y": 20.0, "width": 340.0, "height": 370.0,
+            "is_pinned": false, "is_open": true, "is_collapsed": false, "is_locked": false,
+            "dock_side": null, "opacity": 0.9, "font_scale": 1.0
+        }"#;
+        let window: NoteWindowState = serde_json::from_str(json).unwrap();
+        assert!(!window.is_obscured);
+        assert!(!window.keep_open);
+
+        // And the flag survives a round trip through JSON (export, then import)
+        let mut hidden = window.clone();
+        hidden.is_obscured = true;
+        let back: NoteWindowState =
+            serde_json::from_str(&serde_json::to_string(&hidden).unwrap()).unwrap();
+        assert!(back.is_obscured);
+    }
 
     #[test]
     fn utc_now_iso_uses_canonical_z_format() {

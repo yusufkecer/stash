@@ -2,6 +2,7 @@ import {
   Bell,
   ChevronDown,
   ChevronUp,
+  EyeOff,
   LayoutGrid,
   Lock,
   Palette,
@@ -30,6 +31,7 @@ interface NoteTitlebarProps {
   isHovered: boolean;
   isPinned: boolean;
   isLocked: boolean;
+  isObscured?: boolean;
   isKeepOpen: boolean;
   isCollapsed: boolean;
   hasReminder: boolean;
@@ -39,6 +41,7 @@ interface NoteTitlebarProps {
   onOpenHub: () => void;
   onTogglePin: () => void;
   onToggleLock: () => void;
+  onToggleObscured?: () => void;
   onToggleKeepOpen: () => void;
   onToggleCollapse: () => void;
   onToggleReminder: () => void;
@@ -55,6 +58,7 @@ export function NoteTitlebar({
   isHovered,
   isPinned,
   isLocked,
+  isObscured = false,
   isKeepOpen,
   isCollapsed,
   hasReminder,
@@ -64,6 +68,7 @@ export function NoteTitlebar({
   onOpenHub,
   onTogglePin,
   onToggleLock,
+  onToggleObscured,
   onToggleKeepOpen,
   onToggleCollapse,
   onToggleReminder,
@@ -134,10 +139,11 @@ export function NoteTitlebar({
         </button>
 
         {/* Quiet status hints when unhovered & expanded */}
-        {!showControls && (isPinned || isLocked || hasReminder) && (
-          <div className="flex items-center gap-1 opacity-60">
+        {!showControls && (isPinned || isLocked || isObscured || hasReminder) && (
+          <div data-testid="titlebar-hints" className="flex items-center gap-1 opacity-60">
             {isPinned && <Pin size={11} style={{ color: theme.accent }} />}
             {isLocked && <Lock size={11} style={{ color: theme.muted }} />}
+            {isObscured && <EyeOff size={11} style={{ color: theme.muted }} />}
             {hasReminder && <Bell size={11} style={{ color: theme.accent }} />}
           </div>
         )}
@@ -236,6 +242,31 @@ export function NoteTitlebar({
             }
           />
         </button>
+        )}
+
+        {!isCollapsed && onToggleObscured && (
+          <button
+            type="button"
+            onClick={onToggleObscured}
+            title={isObscured ? t.unobscureNote : t.obscureNote}
+            aria-pressed={isObscured}
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+            style={btnStyle(isObscured)}
+            onMouseEnter={(e) => {
+              if (!isObscured) {
+                e.currentTarget.style.backgroundColor = theme.hoverBg;
+                e.currentTarget.style.color = theme.text;
+              }
+            }}
+            onMouseLeave={(e) => {
+              if (!isObscured) {
+                e.currentTarget.style.backgroundColor = "transparent";
+                e.currentTarget.style.color = theme.muted;
+              }
+            }}
+          >
+            <EyeOff size={13} />
+          </button>
         )}
 
         {!isCollapsed && (
