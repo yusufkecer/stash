@@ -625,6 +625,9 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
     if let Ok(window) = built {
         // Physical placement is exact on mixed-DPI setups; clicks pass through until hovered
         place_rail(&window, entry);
+        // Windows' own show animation zoomed the whole edge-long strip from the screen's
+        // middle, so a first tab grew and slid sideways; tabs slide out of the edge instead
+        super::set_window_transitions(&window, false);
         let _ = window.set_ignore_cursor_events(true);
         schedule_reveal_fallback(app, label.to_string(), false);
     }

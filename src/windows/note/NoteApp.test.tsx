@@ -191,14 +191,16 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     }
   });
 
-  it("detaching lifts the note off its edge, then drops it into place as a free note", async () => {
+  it("detaching lifts the note off its edge, then shows it as a free note with no motion of its own", async () => {
     await stashApi.setDocked("welcome-preview", "left");
     render(<NoteApp />);
     expect(await screen.findByPlaceholderText("Başlık...")).toBeInTheDocument();
     const frame = screen.getByTestId("dock-frame");
     await waitFor(() => expect(frame.className).toContain("dock-in-left"));
 
-    // A double click detaches it once
+    // A double click detaches it once. Fake time from here (still advancing on its own, for
+    // waitFor): every timer the detach starts can then be run out at once below
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const setDocked = vi.spyOn(stashApi, "setDocked");
     const detach = within(screen.getByTestId("docked-header")).getByTitle("Kenardan ayır");
     fireEvent.click(detach);
@@ -207,10 +209,46 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     await waitFor(async () => {
       expect((await stashApi.getNote("welcome-preview")).window.dock_side).toBeNull();
     });
+    // The free note is shown as it is (Windows fades its window in, glass and shadow
+    // together): no motion of its own inside the window, no glass switched on afterwards
+    const reveal = vi.spyOn(stashApi, "revealCurrentWindow");
+    const setGlass = vi.spyOn(stashApi, "setWindowGlass");
+    await waitFor(() => expect(screen.queryByTestId("dock-frame")).not.toBeInTheDocument());
     const shell = screen.getByTestId("note-shell");
-    await waitFor(() => expect(shell.className).toContain("undock-in-left"));
-    await waitFor(() => expect(shell.className).not.toMatch(/undock-(in|pre)/));
+    await waitFor(() => expect(reveal).toHaveBeenCalled());
+    expect(shell.className).not.toMatch(/undock|dock-away|note-fold|note-unfold/);
+    // Nothing left to play later either
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(shell.className).not.toMatch(/undock|dock-away|note-fold|note-unfold/);
+    expect(setGlass).not.toHaveBeenCalled();
     expect(setDocked).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+    setDocked.mockRestore();
+    reveal.mockRestore();
+    setGlass.mockRestore();
+  });
+
+  it("docking a free note hides its window as it is: no glass switched off, no motion inside", async () => {
+    const setGlass = vi.spyOn(stashApi, "setWindowGlass");
+    const setDocked = vi.spyOn(stashApi, "setDocked");
+    render(<NoteApp />);
+    expect(await screen.findByPlaceholderText("Başlık...")).toBeInTheDocument();
+    const shell = screen.getByTestId("note-shell");
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    fireEvent.click(await screen.findByText("Sağ Kenara Sabitle (Side Note)"));
+    // Straight to the backend, which hides the window; Windows fades it out whole
+    await waitFor(() => expect(setDocked).toHaveBeenCalledWith("welcome-preview", "right"));
+    expect(shell.className).not.toMatch(/dock-away/);
+    expect(setGlass).not.toHaveBeenCalled();
+    // Still drawn as the free note while it fades (the page is docked already), then as a
+    // docked note
+    expect(screen.queryByTestId("dock-frame")).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Başlık...")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("dock-frame")).toBeInTheDocument());
+    setGlass.mockRestore();
     setDocked.mockRestore();
   });
 

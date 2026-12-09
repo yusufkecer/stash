@@ -18,7 +18,7 @@ import { countChecklistProgress } from "@/lib/checklist";
 import { useAppLocale, type AppLocale } from "@/lib/i18n";
 import { hydrateLocalAssets, stashApi } from "@/lib/tauri";
 import { getTheme } from "@/lib/themes";
-import type { DockSide, NoteRecord, ThemeId } from "@/lib/types";
+import type { DockSide, NoteRecord, NoteWindowState, ThemeId } from "@/lib/types";
 import { useEdgeDockDrag } from "./useEdgeDockDrag";
 
 function getNoteIdFromUrl(): string {
@@ -59,7 +59,8 @@ interface PendingSave {
 const FOLD_MS = 190;
 const UNFOLD_MS = 300;
 const LIFT_MS = 150;
-const SETTLE_MS = 340;
+/** How long a docking note stays drawn as the free note Windows is fading out. */
+const DOCK_FADE_MS = 300;
 
 /**
  * Resolves once the window has taken its new size after a collapse (the pill) or an expand,
@@ -67,11 +68,21 @@ const SETTLE_MS = 340;
  */
 function waitForWindowSize(pill: boolean, timeoutMs = 300): Promise<void> {
   return new Promise((resolve) => {
-    const started = performance.now();
+    let done = false;
+    let frame = 0;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    // A window in the background may get its animation frames late or not at all: the
+    // timer ends the wait on time regardless
+    const timer = window.setTimeout(finish, timeoutMs);
     const check = () => {
-      const there = pill ? window.innerHeight <= 60 : window.innerHeight > 60;
-      if (there || performance.now() - started > timeoutMs) resolve();
-      else requestAnimationFrame(check);
+      if (pill ? window.innerHeight <= 60 : window.innerHeight > 60) finish();
+      else frame = requestAnimationFrame(check);
     };
     check();
   });
@@ -104,17 +115,16 @@ export function NoteApp() {
   // A docked note's opening: "hidden" (tucked, drawn invisible so a re-shown window never
   // flashes a stale frame), "in" (sliding out of its tab), "open", "closing" (sliding back)
   const [dockPhase, setDockPhase] = useState<"hidden" | "in" | "open" | "closing">("open");
-  // A free note shrinking away towards the edge it is being docked to
-  const [dockingAway, setDockingAway] = useState<DockSide | null>(null);
-  // The note folding into its title pill (collapse) or unfolding out of it (expand), and a
-  // note just detached from an edge settling into place ("settle-pre" until it is shown)
-  const [shellMotion, setShellMotion] = useState<
-    | { kind: "fold" | "folded" | "unfold" }
-    | { kind: "settle-pre" | "settle"; from: DockSide }
-    | null
-  >(null);
+  // The note folding into its title pill (collapse) or unfolding out of it (expand)
+  const [shellMotion, setShellMotion] = useState<{ kind: "fold" | "folded" | "unfold" } | null>(
+    null
+  );
   // A docked note lifting off its edge just before it is detached
   const [isLifting, setIsLifting] = useState(false);
+  // A free note just docked: still drawn as it was while Windows fades its window out, in
+  // case the fade shows the window's live picture (redrawn as a tucked note, which is drawn
+  // invisible, only the glass and shadow would be left fading)
+  const [fadingAs, setFadingAs] = useState<NoteWindowState | null>(null);
   // A hidden note shown for now: hidden again once the note loses focus
   const [isRevealed, setIsRevealed] = useState(false);
   useEffect(() => {
@@ -422,52 +432,32 @@ export function NoteApp() {
 
   const dockSide = note?.window.dock_side ?? null;
   const prevDockSideRef = useRef(dockSide);
-  // Just detached from an edge: the backend hid the window while it changed shape. It is
-  // shown once this new shape has painted (no white frame), then drops into place; its glass
-  // comes back only after that (behind a moving note the glass shows as a grey box).
+  // Just detached from an edge: the backend hid the window while it changed shape and gave
+  // it its glass and shadow. It is shown, as it is, once this new shape has painted (no
+  // white frame); Windows fades it in, glass, shadow and note together. (Any CSS motion of
+  // the note inside its window would leave the shadow behind as an empty outline.)
   useEffect(() => {
     setDockPhase(dockSide ? "hidden" : "open");
-    setDockingAway(null);
     setIsLifting(false);
     const from = prevDockSideRef.current;
     prevDockSideRef.current = dockSide;
     if (from === null || dockSide !== null) return;
-    const animate = !prefersReducedMotion();
-    if (animate) setShellMotion({ kind: "settle-pre", from });
-    const timers: number[] = [];
-    let cancelled = false;
-    const settled = () => {
-      if (cancelled) return;
-      setShellMotion(null);
-      void stashApi.setWindowGlass(true).catch(() => {});
-    };
     // A hidden window may get no animation frames at all: a short timer stands in, and
     // whichever comes first shows the window
     let revealed = false;
     const reveal = () => {
-      if (revealed || cancelled) return;
+      if (revealed) return;
       revealed = true;
-      void stashApi.revealCurrentWindow().then(() => {
-        if (cancelled) return;
-        if (!animate) return settled();
-        // The drop starts once the window is on screen, so none of it is played unseen
-        const start = () => {
-          if (cancelled) return;
-          setShellMotion((m) => (m?.kind === "settle-pre" ? { kind: "settle", from } : m));
-        };
-        requestAnimationFrame(start);
-        timers.push(window.setTimeout(start, 50));
-        timers.push(window.setTimeout(settled, SETTLE_MS + 80));
-      });
+      void stashApi.revealCurrentWindow();
     };
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(reveal);
     });
-    timers.push(window.setTimeout(reveal, 60));
+    const timer = window.setTimeout(reveal, 60);
     return () => {
-      cancelled = true;
+      revealed = true;
       cancelAnimationFrame(frame);
-      timers.forEach((t) => window.clearTimeout(t));
+      window.clearTimeout(timer);
     };
   }, [dockSide]);
 
@@ -812,7 +802,7 @@ export function NoteApp() {
     is_locked,
     is_collapsed,
     dock_side,
-  } = note.window;
+  } = fadingAs ?? note.window;
   const keep_open = note.window.keep_open ?? false;
   const is_obscured = note.window.is_obscured ?? false;
   const isContentHidden = is_obscured && !isRevealed;
@@ -834,15 +824,7 @@ export function NoteApp() {
 
   // Free notes animate the note itself; a docked note animates its whole frame (header
   // chips and note together)
-  const shellAnimationClass = dockingAway
-    ? `dock-away-${dockingAway}`
-    : dock_side || !shellMotion
-      ? ""
-      : shellMotion.kind === "settle-pre"
-        ? "undock-pre"
-        : shellMotion.kind === "settle"
-          ? `undock-in-${shellMotion.from}`
-          : `note-${shellMotion.kind}`;
+  const shellAnimationClass = dock_side || !shellMotion ? "" : `note-${shellMotion.kind}`;
   const frameAnimationClass = !dock_side
     ? ""
     : isLifting
@@ -896,21 +878,19 @@ export function NoteApp() {
     }
     setIsPaletteOpen(false);
     setIsSearchOpen(false);
-    // A free note shrinks away towards its edge first; an opened-out note just moves on
-    if (!note.window.dock_side && !prefersReducedMotion()) {
-      // The fading note must not leave its window's glass behind as a grey box
-      await stashApi.setWindowGlass(false).catch(() => {});
-      setDockingAway(side);
-      await new Promise((resolve) => window.setTimeout(resolve, 150));
-    }
     await flushPendingSave();
-    // The note becomes a tab on the edge rail; the backend frees this window
+    // The note becomes a tab on the edge rail; the backend hides this window as it is and
+    // Windows fades it out, glass, shadow and rounded corners together. (Turning the glass
+    // or shadow off first, or moving the note inside its window, left a grey box or pale
+    // corner dots behind while it faded.)
+    const wasFree = !note.window.dock_side;
+    if (wasFree) setFadingAs(note.window);
     try {
-      const updated = await stashApi.setDocked(note.id, side);
-      setNote(updated);
+      setNote(await stashApi.setDocked(note.id, side));
+      if (wasFree) window.setTimeout(() => setFadingAs(null), DOCK_FADE_MS);
     } catch {
-      setDockingAway(null);
-      void stashApi.setWindowGlass(true).catch(() => {});
+      // Stays a free note
+      setFadingAs(null);
     }
   };
 

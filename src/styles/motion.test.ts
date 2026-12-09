@@ -23,10 +23,17 @@ describe("note window animations", () => {
     expect(overshooting.map((m) => m[0])).toEqual([]);
   });
 
-  it("drops a detached note into place without overshoot", () => {
+  it("leaves docking and detaching a free note to Windows: no motion inside its window", () => {
+    // Moving or fading the note inside its window left the window's shadow, glass or
+    // corners behind (an empty shadow outline, a grey box, pale corner dots)
+    expect(css).not.toMatch(/\.undock-|\.dock-away-|@keyframes (undock|dock-away)/);
+  });
+
+  it("slides an edge tab out of its edge, without overshoot", () => {
     for (const side of ["right", "left", "top"]) {
-      expect(ruleFor(`.undock-in-${side}`)).toContain("cubic-bezier(0.16, 1, 0.3, 1)");
+      expect(ruleFor(`.rail-tab-in-${side}`)).toContain("cubic-bezier(0.16, 1, 0.3, 1)");
     }
+    expect(css).toContain(".rail-tab-in-right, .rail-tab-in-left, .rail-tab-in-top,");
   });
 
   it("cross-fades the note's title bar with the pill copy while folding and unfolding", () => {

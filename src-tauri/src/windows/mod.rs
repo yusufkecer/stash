@@ -53,6 +53,37 @@ pub fn set_window_glass(window: &WebviewWindow, enabled: bool) {
     set_window_backdrop(window, enabled, enabled);
 }
 
+/// Whether Windows plays its own animation (a short fade and zoom) when the window is shown
+/// or hidden. On for a free note: it fades the glass, shadow, rounded corners and note
+/// together, where any motion of the note inside its window left them behind (an empty
+/// shadow outline, a grey box, pale corner dots). Off where the page plays its own motion
+/// in a window without glass or shadow (a note beside its edge sliding out of its tab, the
+/// edge rails): both at once zoomed and shifted the sliding note or tab.
+pub fn set_window_transitions(window: &WebviewWindow, enabled: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+        };
+        if let Ok(hwnd) = window.hwnd() {
+            let disabled: i32 = (!enabled).into();
+            // SAFETY: a live window handle, and a BOOL the size we pass
+            let _ = unsafe {
+                DwmSetWindowAttribute(
+                    hwnd.0 as _,
+                    DWMWA_TRANSITIONS_FORCEDISABLED as _,
+                    (&disabled as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                )
+            };
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, enabled);
+    }
+}
+
 /// The glass (acrylic) and the system shadow behind a window, each on or off.
 pub fn set_window_backdrop(window: &WebviewWindow, glass: bool, shadow: bool) {
     let _ = window.set_shadow(shadow);
@@ -502,8 +533,8 @@ fn schedule_reveal_fallback(app: &AppHandle, label: String, should_focus: bool) 
                 if should_focus {
                     let _ = win.set_focus();
                 }
-                // A free note's page turns its glass back on once it has settled in; this
-                // page never got that far
+                // A free note shown this late (its page never revealed it) gets its glass
+                // and shadow here
                 let free_note = label
                     .strip_prefix("note-")
                     .and_then(|id| handle.try_state::<AppState>()?.db.get_note(id).ok().flatten())
@@ -657,8 +688,10 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             let _ = existing.set_size(Size::Logical(LogicalSize::new(w, h)));
             let _ = existing.set_position(Position::Logical(LogicalPosition::new(x, y)));
             let _ = existing.set_always_on_top(true);
-            // No glass or shadow beside the edge (they showed as a grey box)
+            // No glass or shadow beside the edge (they showed as a grey box), and only its
+            // own slide out of the tab
             set_window_glass(&existing, false);
+            set_window_transitions(&existing, false);
         }
         let _ = existing.unminimize();
         let _ = existing.show();
@@ -745,6 +778,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
     if window_wants_glass(&note.window) {
         apply_window_vibrancy(&window);
     }
+    set_window_transitions(&window, !is_docked);
     state.window_starting(&label);
     schedule_reveal_fallback(app, label.clone(), true);
 
@@ -1241,10 +1275,11 @@ pub fn set_note_docked(
                     let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
-                    // A free note gets its shadow now, while the window is hidden: turning it
-                    // on after the drop shifted the window for a moment. Only the glass waits
-                    // until the note has settled in (set_note_window_glass).
-                    set_window_backdrop(&win, false, true);
+                    // A free note gets its glass and shadow now, while the window is hidden:
+                    // it is shown ready and Windows fades it in whole (turning either on once
+                    // it shows jolted it or left an empty shadow outline).
+                    set_window_backdrop(&win, window_wants_glass(&record.window), true);
+                    set_window_transitions(&win, true);
                     schedule_reveal_fallback(app, label.clone(), true);
                 }
                 // Detached straight from its tab: it gets a window again
@@ -1577,10 +1612,11 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
                     )));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
-                    // A free note gets its shadow now, while the window is hidden: turning it
-                    // on after the drop shifted the window for a moment. Only the glass waits
-                    // until the note has settled in (set_note_window_glass).
-                    set_window_backdrop(&win, false, true);
+                    // A free note gets its glass and shadow now, while the window is hidden:
+                    // it is shown ready and Windows fades it in whole (turning either on once
+                    // it shows jolted it or left an empty shadow outline).
+                    set_window_backdrop(&win, window_wants_glass(&record.window), true);
+                    set_window_transitions(&win, true);
                     schedule_reveal_fallback(app, label.clone(), true);
                 }
                 // A tucked tab turns back into a free note with a window of its own
