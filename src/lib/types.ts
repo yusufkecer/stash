@@ -1,5 +1,20 @@
 export type DockSide = "left" | "right";
 
+/** A tucked edge tab drawn by a shared edge rail window. */
+export interface RailTab {
+  id: string;
+  title: string;
+  color: string;
+  opacity: number;
+  /** Top of the tab, logical px from the top of the rail (= top of the monitor). */
+  y: number;
+}
+
+export interface RailSnapshot {
+  side: DockSide;
+  tabs: RailTab[];
+}
+
 export type ThemeId =
   | "amber"
   | "sage"
@@ -26,6 +41,8 @@ export interface NoteWindowState {
   is_open: boolean;
   is_collapsed: boolean;
   is_locked: boolean;
+  /** "Keep open": the note hides its close button and cannot be closed from its window. */
+  keep_open?: boolean;
   dock_side: DockSide | null;
   opacity: number;
   font_scale: number;

@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::models::utc_now_iso;
@@ -52,6 +52,13 @@ pub fn start_reminder_loop(app: AppHandle) {
                 let _ = windows::open_note_window(&app, &note);
                 windows::emit_note_updated(&app, &note);
             }
+            // Ask the note to expand (or open out of its edge tab), come to the front and
+            // flash. A window created just now may miss this; it checks on load instead.
+            let _ = app.emit_to(
+                windows::note_window_label(&note_id),
+                "note:reminder-due",
+                (),
+            );
         }
     });
 }

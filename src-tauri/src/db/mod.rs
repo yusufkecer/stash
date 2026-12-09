@@ -6,12 +6,142 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::{
     canonicalize_tags, count_checklist_progress, fold_for_match, normalize_iso,
-    normalize_tags_for_locale, DockSide, NoteRecord, NoteSummary, NoteTab,
+    normalize_tags_for_locale, DockSide, DockedTab, NoteRecord, NoteSummary, NoteTab,
     NoteTabSummary, NoteWindowState, WindowBounds,
 };
 
 pub struct Database {
     conn: Mutex<Connection>,
+    /// `false` when this SQLite build has no FTS5: search then falls back to a LIKE scan.
+    fts_available: bool,
+}
+
+/// Lower-cases text in SQL the way `fold_for_match` does for Turkish and English: I/İ/ı all
+/// become "i" and the other Turkish capitals are lowered by hand, because SQLite's `lower()`
+/// and `LIKE` only fold ASCII. `{x}` is replaced with the expression to fold.
+const SQL_FOLD: &str = "lower(replace(replace(replace(replace(replace(replace(replace(replace({x}, 'İ', 'i'), 'I', 'i'), 'ı', 'i'), 'Ç', 'ç'), 'Ğ', 'ğ'), 'Ö', 'ö'), 'Ş', 'ş'), 'Ü', 'ü'))";
+
+/// Bumped whenever the index text or its triggers change: the index is then rebuilt.
+const FTS_VERSION: &str = "2";
+const FTS_TRIGGERS: [&str; 6] = [
+    "notes_fts_ai",
+    "notes_fts_au",
+    "notes_fts_ad",
+    "note_tabs_fts_ai",
+    "note_tabs_fts_au",
+    "note_tabs_fts_ad",
+];
+
+/// Everything searchable about one note, as one string: title, tags and every tab.
+const SQL_SEARCH_TEXT: &str = "n.title || ' ' || n.tags || ' ' || COALESCE((SELECT group_concat(t.title || ' ' || t.plain_text, ' ') FROM note_tabs t WHERE t.note_id = n.id), '')";
+
+/// Max characters of each tab's plain text sent with note summaries: enough for previews,
+/// while full-text search now runs in the backend instead of over the whole text in the UI.
+const SUMMARY_PREVIEW_CHARS: usize = 400;
+
+fn fts_row_sql(note_filter: &str) -> String {
+    format!(
+        "INSERT INTO notes_fts(rowid, content) SELECT n.rowid, {} FROM notes n WHERE {note_filter};",
+        SQL_FOLD.replace("{x}", SQL_SEARCH_TEXT)
+    )
+}
+
+/// Creates the FTS5 index (trigram tokenizer: substring matching like the old UI search)
+/// and the triggers that keep it in step with notes and tabs. Returns `false` if FTS5 is
+/// unavailable, in which case search uses the LIKE fallback.
+fn setup_full_text_search(conn: &Connection) -> bool {
+    let created = conn
+        .execute_batch(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(content, tokenize = 'trigram');",
+        )
+        .is_ok();
+    if !created {
+        return false;
+    }
+
+    // An index built by an older version: replace its triggers and rebuild it below
+    let version: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'fts_version'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    let outdated = version.as_deref() != Some(FTS_VERSION);
+    if outdated {
+        for trigger in FTS_TRIGGERS {
+            let _ = conn.execute_batch(&format!("DROP TRIGGER IF EXISTS {trigger};"));
+        }
+    }
+
+    let refresh_new = format!(
+        "DELETE FROM notes_fts WHERE rowid = new.rowid; {}",
+        fts_row_sql("n.rowid = new.rowid")
+    );
+    let refresh_tab = |which: &str| {
+        format!(
+            "DELETE FROM notes_fts WHERE rowid = (SELECT rowid FROM notes WHERE id = {which}.note_id); {}",
+            fts_row_sql(&format!("n.id = {which}.note_id"))
+        )
+    };
+    let triggers = format!(
+        "
+        CREATE TRIGGER IF NOT EXISTS notes_fts_ai AFTER INSERT ON notes BEGIN {refresh_new} END;
+        CREATE TRIGGER IF NOT EXISTS notes_fts_au AFTER UPDATE OF title, tags ON notes BEGIN {refresh_new} END;
+        CREATE TRIGGER IF NOT EXISTS notes_fts_ad AFTER DELETE ON notes BEGIN
+            DELETE FROM notes_fts WHERE rowid = old.rowid;
+        END;
+        CREATE TRIGGER IF NOT EXISTS note_tabs_fts_ai AFTER INSERT ON note_tabs BEGIN {tab_new} END;
+        CREATE TRIGGER IF NOT EXISTS note_tabs_fts_au AFTER UPDATE OF title, plain_text, note_id ON note_tabs BEGIN {tab_old} {tab_new} END;
+        CREATE TRIGGER IF NOT EXISTS note_tabs_fts_ad AFTER DELETE ON note_tabs BEGIN {tab_old} END;
+        ",
+        tab_new = refresh_tab("new"),
+        tab_old = refresh_tab("old"),
+    );
+    if conn.execute_batch(&triggers).is_err() {
+        return false;
+    }
+
+    // First run (or an index out of step after a crash): rebuild it from the tables
+    let counts: rusqlite::Result<(i64, i64)> = conn.query_row(
+        "SELECT (SELECT count(*) FROM notes), (SELECT count(*) FROM notes_fts)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    );
+    let needs_rebuild = outdated || counts.map_or(true, |(notes, indexed)| notes != indexed);
+    if needs_rebuild {
+        let rebuild = format!("DELETE FROM notes_fts; {}", fts_row_sql("1"));
+        if conn.execute_batch(&rebuild).is_err() {
+            return false;
+        }
+    }
+    if outdated {
+        let _ = conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('fts_version', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![FTS_VERSION],
+        );
+    }
+    true
+}
+
+fn truncate_chars(text: String, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((byte_idx, _)) => text[..byte_idx].to_string(),
+        None => text,
+    }
+}
+
+/// Escapes LIKE wildcards with `!` (used as `ESCAPE '!'` in the queries).
+fn escape_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 2);
+    for ch in input.chars() {
+        if matches!(ch, '%' | '_' | '!') {
+            out.push('!');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 impl Database {
@@ -69,6 +199,7 @@ impl Database {
                 is_open INTEGER NOT NULL DEFAULT 1,
                 is_collapsed INTEGER NOT NULL DEFAULT 0,
                 is_locked INTEGER NOT NULL DEFAULT 0,
+                keep_open INTEGER NOT NULL DEFAULT 0,
                 dock_side TEXT,
                 opacity REAL NOT NULL DEFAULT 0.92,
                 font_scale REAL NOT NULL DEFAULT 1.0,
@@ -94,10 +225,60 @@ impl Database {
             "ALTER TABLE notes ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE note_windows ADD COLUMN keep_open INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+
+        let fts_available = setup_full_text_search(&conn);
 
         Ok(Self {
             conn: Mutex::new(conn),
+            fts_available,
         })
+    }
+
+    /// Ids of notes whose title, tags or any tab contains `query` (case-insensitive,
+    /// I/İ/ı/i-insensitive, substring match). Archived and trashed notes are included;
+    /// the caller filters by section.
+    pub fn search_note_ids(&self, query: &str) -> Result<Vec<String>, String> {
+        let folded = fold_for_match(query.trim().trim_start_matches('#').trim());
+        if folded.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap();
+        let like = format!("%{}%", escape_like(&folded));
+
+        let (sql, param) = if self.fts_available && folded.chars().count() >= 3 {
+            (
+                "SELECT n.id FROM notes_fts JOIN notes n ON n.rowid = notes_fts.rowid WHERE notes_fts MATCH ?1"
+                    .to_string(),
+                format!("\"{}\"", folded.replace('"', "\"\"")),
+            )
+        } else if self.fts_available {
+            // Trigram MATCH needs 3+ characters; shorter queries scan the index text instead
+            (
+                "SELECT n.id FROM notes_fts JOIN notes n ON n.rowid = notes_fts.rowid WHERE notes_fts.content LIKE ?1 ESCAPE '!'"
+                    .to_string(),
+                like,
+            )
+        } else {
+            (
+                format!(
+                    "SELECT n.id FROM notes n WHERE {} LIKE ?1 ESCAPE '!'",
+                    SQL_FOLD.replace("{x}", SQL_SEARCH_TEXT)
+                ),
+                like,
+            )
+        };
+
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let ids = stmt
+            .query_map(params![param], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(ids)
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
@@ -233,8 +414,9 @@ impl Database {
                 note_id, x, y, width, height,
                 is_pinned, is_open, is_collapsed, is_locked,
                 dock_side, opacity, font_scale,
-                pre_collapse_height, pre_dock_x, pre_dock_y, pre_dock_width, pre_dock_height
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                pre_collapse_height, pre_dock_x, pre_dock_y, pre_dock_width, pre_dock_height,
+                keep_open
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
             ON CONFLICT(note_id) DO UPDATE SET
                 x = excluded.x,
                 y = excluded.y,
@@ -251,7 +433,8 @@ impl Database {
                 pre_dock_x = excluded.pre_dock_x,
                 pre_dock_y = excluded.pre_dock_y,
                 pre_dock_width = excluded.pre_dock_width,
-                pre_dock_height = excluded.pre_dock_height
+                pre_dock_height = excluded.pre_dock_height,
+                keep_open = excluded.keep_open
             ",
             params![
                 note.id,
@@ -271,6 +454,7 @@ impl Database {
                 pdy,
                 pdw,
                 pdh,
+                w.keep_open as i32,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -455,7 +639,8 @@ impl Database {
                             is_pinned, is_open, is_collapsed, is_locked,
                             dock_side, opacity, font_scale,
                             pre_collapse_height,
-                            pre_dock_x, pre_dock_y, pre_dock_width, pre_dock_height
+                            pre_dock_x, pre_dock_y, pre_dock_width, pre_dock_height,
+                            keep_open
                         FROM note_windows WHERE note_id = ?1
                         ",
                         params![incoming.id],
@@ -490,6 +675,50 @@ impl Database {
         Ok(applied_notes)
     }
 
+    /// Docked notes that show an edge tab: open, not archived, not in the trash.
+    /// A light query (no tab contents): the rails re-read it after every note change.
+    pub fn list_docked_tabs(&self) -> Result<Vec<DockedTab>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT n.id, n.title, n.color, w.dock_side, w.x, w.y, w.opacity
+                 FROM notes n JOIN note_windows w ON w.note_id = n.id
+                 WHERE w.dock_side IS NOT NULL AND w.is_open = 1
+                   AND n.is_archived = 0 AND n.deleted_at IS NULL
+                 ORDER BY w.y, n.id",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, f64>(4)?,
+                    r.get::<_, f64>(5)?,
+                    r.get::<_, f64>(6)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut tabs = Vec::new();
+        for row in rows {
+            let (id, title, color, side, x, y, opacity) = row.map_err(|e| e.to_string())?;
+            if let Some(side) = DockSide::from_str(&side) {
+                tabs.push(DockedTab {
+                    id,
+                    title,
+                    color,
+                    side,
+                    x,
+                    y,
+                    opacity,
+                });
+            }
+        }
+        Ok(tabs)
+    }
+
     pub fn update_window_state(&self, note_id: &str, w: &NoteWindowState) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         let (pdx, pdy, pdw, pdh) = match w.pre_dock_bounds {
@@ -503,7 +732,8 @@ impl Database {
                 is_pinned = ?6, is_open = ?7, is_collapsed = ?8, is_locked = ?9,
                 dock_side = ?10, opacity = ?11, font_scale = ?12,
                 pre_collapse_height = ?13,
-                pre_dock_x = ?14, pre_dock_y = ?15, pre_dock_width = ?16, pre_dock_height = ?17
+                pre_dock_x = ?14, pre_dock_y = ?15, pre_dock_width = ?16, pre_dock_height = ?17,
+                keep_open = ?18
             WHERE note_id = ?1
             ",
             params![
@@ -524,6 +754,7 @@ impl Database {
                 pdy,
                 pdw,
                 pdh,
+                w.keep_open as i32,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -533,8 +764,8 @@ impl Database {
     /// Lightweight geometry flush that avoids reading note bodies/tabs.
     /// Position is persisted when provided; size checks only `dock_side` and `is_collapsed`:
     /// - undocked & expanded: writes width + height
-    /// - undocked & collapsed: writes width only
-    /// - docked: ignores size writes
+    /// - collapsed or docked: ignores size writes (the compact pill / edge tab size must not
+    ///   overwrite the note's expanded width and height)
     pub fn flush_window_geometry(
         &self,
         note_id: &str,
@@ -567,12 +798,6 @@ impl Database {
                         params![note_id, width, height],
                     )
                     .map_err(|e| e.to_string())?;
-                } else if is_collapsed != 0 && dock_side.is_none() {
-                    conn.execute(
-                        "UPDATE note_windows SET width = ?2 WHERE note_id = ?1",
-                        params![note_id, width],
-                    )
-                    .map_err(|e| e.to_string())?;
                 }
             }
         }
@@ -603,7 +828,8 @@ impl Database {
                     w.is_pinned, w.is_open, w.is_collapsed, w.is_locked,
                     w.dock_side, w.opacity, w.font_scale,
                     w.pre_collapse_height,
-                    w.pre_dock_x, w.pre_dock_y, w.pre_dock_width, w.pre_dock_height
+                    w.pre_dock_x, w.pre_dock_y, w.pre_dock_width, w.pre_dock_height,
+                    w.keep_open
                 FROM notes n
                 JOIN note_windows w ON w.note_id = n.id
                 WHERE n.id = ?1
@@ -698,7 +924,8 @@ impl Database {
                     w.is_pinned, w.is_open, w.is_collapsed, w.is_locked,
                     w.dock_side, w.opacity, w.font_scale,
                     w.pre_collapse_height,
-                    w.pre_dock_x, w.pre_dock_y, w.pre_dock_width, w.pre_dock_height
+                    w.pre_dock_x, w.pre_dock_y, w.pre_dock_width, w.pre_dock_height,
+                    w.keep_open
                 FROM notes n
                 JOIN note_windows w ON w.note_id = n.id
                 ORDER BY n.updated_at DESC
@@ -763,7 +990,7 @@ impl Database {
                     .push(NoteTabSummary {
                         id,
                         title,
-                        plain_text,
+                        plain_text: truncate_chars(plain_text, SUMMARY_PREVIEW_CHARS),
                     });
             }
         }
@@ -779,7 +1006,8 @@ impl Database {
                     w.is_pinned, w.is_open, w.is_collapsed, w.is_locked,
                     w.dock_side, w.opacity, w.font_scale,
                     w.pre_collapse_height,
-                    w.pre_dock_x, w.pre_dock_y, w.pre_dock_width, w.pre_dock_height
+                    w.pre_dock_x, w.pre_dock_y, w.pre_dock_width, w.pre_dock_height,
+                    w.keep_open
                 FROM notes n
                 JOIN note_windows w ON w.note_id = n.id
                 ORDER BY n.updated_at DESC
@@ -908,6 +1136,7 @@ impl Database {
             is_open: r.get::<_, i32>(offset + 5).unwrap_or(1) != 0,
             is_collapsed: r.get::<_, i32>(offset + 6).unwrap_or(0) != 0,
             is_locked: r.get::<_, i32>(offset + 7).unwrap_or(0) != 0,
+            keep_open: r.get::<_, i32>(offset + 16).unwrap_or(0) != 0,
             dock_side: dock_str.as_deref().and_then(DockSide::from_str),
             opacity: r.get(offset + 9).unwrap_or(0.92),
             font_scale: r.get(offset + 10).unwrap_or(1.0),
@@ -991,6 +1220,7 @@ mod tests {
                 is_open: true,
                 is_collapsed: false,
                 is_locked: false,
+                keep_open: false,
                 dock_side: Some(DockSide::Right),
                 opacity: 0.88,
                 font_scale: 1.15,
@@ -1247,6 +1477,95 @@ mod tests {
         assert_eq!(summaries[0].checklist_done, 1);
         assert_eq!(summaries[0].checklist_total, 2);
         assert_eq!(summaries[0].tags, vec!["iş".to_string()]);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn keep_open_flag_round_trips_through_upsert_and_window_updates() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+
+        let mut note = sample_note("keep", "Hep Açık", "2026-12-09T10:00:00.000Z");
+        note.window.keep_open = true;
+        db.upsert_note(&note).expect("upsert");
+        assert!(db.get_note("keep").unwrap().unwrap().window.keep_open);
+        assert!(db.list_notes().unwrap()[0].window.keep_open);
+
+        let mut win = db.get_note("keep").unwrap().unwrap().window;
+        win.keep_open = false;
+        db.update_window_state("keep", &win).unwrap();
+        assert!(!db.get_note("keep").unwrap().unwrap().window.keep_open);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn full_text_search_finds_titles_tags_and_tab_text_and_stays_in_sync() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+        assert!(db.fts_available, "bundled SQLite should ship FTS5");
+
+        let mut note = sample_note("fts1", "Alışveriş Listesi", "2026-12-09T10:00:00.000Z");
+        note.tags = vec!["market".to_string()];
+        note.tabs[0].plain_text = "Süt, ekmek ve IŞIK ampulü".to_string();
+        db.upsert_note(&note).unwrap();
+        db.upsert_note(&sample_note("fts2", "Toplantı", "2026-12-09T10:00:00.000Z"))
+            .unwrap();
+
+        // Title, tag and tab text, case- and I/ı-insensitive, substring (mid-word) matches
+        assert_eq!(db.search_note_ids("alışveriş").unwrap(), vec!["fts1".to_string()]);
+        assert_eq!(db.search_note_ids("#MARK").unwrap(), vec!["fts1".to_string()]);
+        assert_eq!(db.search_note_ids("ışık").unwrap(), vec!["fts1".to_string()]);
+        assert_eq!(db.search_note_ids("mpul").unwrap(), vec!["fts1".to_string()]);
+        // Short queries (< 3 chars) use the LIKE path, Turkish capitals included
+        assert!(db.search_note_ids("sü").unwrap().contains(&"fts1".to_string()));
+        assert!(db.search_note_ids("ış").unwrap().contains(&"fts1".to_string()));
+        assert!(db.search_note_ids("ŞI").unwrap().contains(&"fts1".to_string()));
+        assert!(db.search_note_ids("").unwrap().is_empty());
+        // LIKE wildcards are literal
+        assert!(db.search_note_ids("%").unwrap().is_empty());
+
+        // Edits re-index, deletes drop out
+        note.tabs[0].plain_text = "Sadece yumurta".to_string();
+        db.upsert_note(&note).unwrap();
+        assert!(db.search_note_ids("ampul").unwrap().is_empty());
+        assert_eq!(db.search_note_ids("yumurta").unwrap(), vec!["fts1".to_string()]);
+        db.delete_note_permanently("fts1").unwrap();
+        assert!(db.search_note_ids("yumurta").unwrap().is_empty());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn docked_tabs_list_only_open_active_docked_notes() {
+        let path = temp_db_path();
+        let db = Database::init(&path).expect("init db");
+        let now = "2026-12-09T10:00:00.000Z";
+
+        let mut docked = sample_note("dock1", "Kenar", now);
+        docked.window.dock_side = Some(DockSide::Right);
+        docked.window.y = 300.0;
+        db.upsert_note(&docked).unwrap();
+
+        let mut closed = sample_note("dock2", "Kapalı", now);
+        closed.window.dock_side = Some(DockSide::Left);
+        closed.window.is_open = false;
+        db.upsert_note(&closed).unwrap();
+
+        let mut archived = sample_note("dock3", "Arşiv", now);
+        archived.window.dock_side = Some(DockSide::Left);
+        archived.is_archived = true;
+        db.upsert_note(&archived).unwrap();
+
+        db.upsert_note(&sample_note("free", "Serbest", now)).unwrap();
+
+        let tabs = db.list_docked_tabs().unwrap();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].id, "dock1");
+        assert_eq!(tabs[0].side, DockSide::Right);
+        assert_eq!(tabs[0].y, 300.0);
+        assert_eq!(tabs[0].title, "Kenar");
 
         let _ = std::fs::remove_file(&path);
     }

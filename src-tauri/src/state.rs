@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Condvar, Mutex};
@@ -36,6 +36,10 @@ pub struct AppState {
     pub is_exiting: AtomicBool,
     pub hide_generation: AtomicU64,
     pub window_open_generation: Mutex<HashMap<String, u64>>,
+    /// Docked notes currently opened out beside their edge (runtime only: after a restart every
+    /// docked note comes back tucked). Their Move/Resize events are not persisted, so the saved
+    /// tab position and the pre-dock bounds stay intact while the note is open.
+    dock_open: Mutex<HashSet<String>>,
     pub pending_geometry: Arc<(Mutex<HashMap<String, PendingGeometry>>, Condvar)>,
     cascade_index: Mutex<u32>,
 }
@@ -49,8 +53,25 @@ impl AppState {
             is_exiting: AtomicBool::new(false),
             hide_generation: AtomicU64::new(0),
             window_open_generation: Mutex::new(HashMap::new()),
+            dock_open: Mutex::new(HashSet::new()),
             pending_geometry: Arc::new((Mutex::new(HashMap::new()), Condvar::new())),
             cascade_index: Mutex::new(0),
+        }
+    }
+
+    pub fn is_dock_open(&self, note_id: &str) -> bool {
+        self.dock_open
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(note_id)
+    }
+
+    pub fn set_dock_open(&self, note_id: &str, open: bool) {
+        let mut set = self.dock_open.lock().unwrap_or_else(|p| p.into_inner());
+        if open {
+            set.insert(note_id.to_string());
+        } else {
+            set.remove(note_id);
         }
     }
 
@@ -213,6 +234,7 @@ impl AppState {
                 is_open: true,
                 is_collapsed: false,
                 is_locked: false,
+                keep_open: false,
                 dock_side: None,
                 opacity: 0.94,
                 font_scale: 1.0,
@@ -277,6 +299,7 @@ impl AppState {
                 is_open: true,
                 is_collapsed: false,
                 is_locked: false,
+                keep_open: false,
                 dock_side: None,
                 opacity: 0.93,
                 font_scale: 1.0,
@@ -353,14 +376,14 @@ mod tests {
         assert_eq!(after_flush.window.width, 460.0);
         assert_eq!(after_flush.window.height, 520.0);
 
-        // Collapsed & undocked -> resize updates width ONLY, preserves height
+        // Collapsed -> the compact pill size is never persisted; expanded width/height stay
         note = after_flush;
         note.window.is_collapsed = true;
         state.db.update_window_state(&note.id, &note.window).unwrap();
-        state.schedule_window_size(&note.id, 500.0, 44.0);
+        state.schedule_window_size(&note.id, 230.0, 36.0);
         state.flush_all_window_geometry();
         let after_collapse = state.db.get_note(&note.id).unwrap().unwrap();
-        assert_eq!(after_collapse.window.width, 500.0);
+        assert_eq!(after_collapse.window.width, 460.0);
         assert_eq!(after_collapse.window.height, 520.0);
 
         // Docked -> resize skips both width and height
@@ -371,7 +394,7 @@ mod tests {
         state.schedule_window_size(&docked.id, 42.0, 196.0);
         state.flush_window_geometry(&docked.id);
         let after_dock = state.db.get_note(&docked.id).unwrap().unwrap();
-        assert_eq!(after_dock.window.width, 500.0);
+        assert_eq!(after_dock.window.width, 460.0);
         assert_eq!(after_dock.window.height, 520.0);
 
         let _ = std::fs::remove_file(&db_path);

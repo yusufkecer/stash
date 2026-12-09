@@ -1,6 +1,8 @@
 import {
   Bell,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   LayoutGrid,
   Lock,
@@ -8,12 +10,22 @@ import {
   Pin,
   Plus,
   Unlock,
+  Unplug,
   X,
 } from "lucide-react";
 
 import { getMessages, type AppLocale } from "@/lib/i18n";
 import { stashApi } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
+import type { DockSide } from "@/lib/types";
+import type { PointerEvent as ReactPointerEvent } from "react";
+
+export interface TitlebarDragHandlers {
+  onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
+  onPointerUp: (e: ReactPointerEvent<HTMLElement>) => void;
+  onPointerCancel: (e: ReactPointerEvent<HTMLElement>) => void;
+  onLostPointerCapture: (e: ReactPointerEvent<HTMLElement>) => void;
+}
 
 interface NoteTitlebarProps {
   theme: NoteTheme;
@@ -22,6 +34,7 @@ interface NoteTitlebarProps {
   isHovered: boolean;
   isPinned: boolean;
   isLocked: boolean;
+  isKeepOpen: boolean;
   isCollapsed: boolean;
   hasReminder: boolean;
   isReminderOpen: boolean;
@@ -30,10 +43,17 @@ interface NoteTitlebarProps {
   onOpenHub: () => void;
   onTogglePin: () => void;
   onToggleLock: () => void;
+  onToggleKeepOpen: () => void;
   onToggleCollapse: () => void;
   onToggleReminder: () => void;
   onToggleAppearance: () => void;
   onClose: () => void;
+  /** Set while a docked note is opened out beside its edge. */
+  dockOpenSide?: DockSide | null;
+  onTuck?: () => void;
+  onUndockFromEdge?: () => void;
+  /** Custom header drag (drag-to-edge docking); falls back to the native window drag. */
+  dragHandlers?: TitlebarDragHandlers;
 }
 
 export function NoteTitlebar({
@@ -43,6 +63,7 @@ export function NoteTitlebar({
   isHovered,
   isPinned,
   isLocked,
+  isKeepOpen,
   isCollapsed,
   hasReminder,
   isReminderOpen,
@@ -51,10 +72,15 @@ export function NoteTitlebar({
   onOpenHub,
   onTogglePin,
   onToggleLock,
+  onToggleKeepOpen,
   onToggleCollapse,
   onToggleReminder,
   onToggleAppearance,
   onClose,
+  dockOpenSide = null,
+  onTuck,
+  onUndockFromEdge,
+  dragHandlers,
 }: NoteTitlebarProps) {
   const t = getMessages(locale);
   const showControls =
@@ -67,17 +93,32 @@ export function NoteTitlebar({
 
   return (
     <header
-      onMouseDown={(e) => {
-        if (e.button !== 0 || e.detail !== 1) return;
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
         if ((e.target as HTMLElement).closest("button")) return;
-        void stashApi.startWindowDragging();
+        // A note opened out of its edge tab stays glued to the edge
+        if (dockOpenSide) return;
+        if (dragHandlers) {
+          dragHandlers.onPointerDown(e);
+        } else {
+          void stashApi.startWindowDragging();
+        }
       }}
+      onPointerUp={dragHandlers?.onPointerUp}
+      onPointerCancel={dragHandlers?.onPointerCancel}
+      onLostPointerCapture={dragHandlers?.onLostPointerCapture}
       onDoubleClick={(e) => {
         if ((e.target as HTMLElement).closest("button")) return;
         e.preventDefault();
+        if (dockOpenSide) {
+          onTuck?.();
+          return;
+        }
         onToggleCollapse();
       }}
-      className="relative flex h-10 shrink-0 items-center justify-between px-2.5 select-none transition-colors duration-150"
+      className={`relative flex shrink-0 items-center justify-between select-none transition-colors duration-150 ${
+        isCollapsed ? "h-[34px] px-2" : "h-10 px-2.5"
+      }`}
       style={{
         backgroundColor: showControls
           ? `rgba(${theme.headerRgb}, 0.55)`
@@ -90,10 +131,24 @@ export function NoteTitlebar({
     >
       {/* Left section: accent dot + quick actions */}
       <div className="flex min-w-0 flex-1 items-center gap-1">
-        <span
-          className="mx-1 h-2 w-2 shrink-0 rounded-full"
-          style={{ backgroundColor: theme.accent }}
-        />
+        {/* Accent dot doubles as the "keep open" toggle: a ring marks a note that cannot be closed */}
+        <button
+          type="button"
+          onClick={onToggleKeepOpen}
+          title={isKeepOpen ? t.keepOpenOn : t.keepOpenOff}
+          aria-pressed={isKeepOpen}
+          className="flex h-6 w-4 shrink-0 cursor-pointer items-center justify-center"
+        >
+          <span
+            className="block h-2 w-2 rounded-full transition-shadow duration-150"
+            style={{
+              backgroundColor: theme.accent,
+              boxShadow: isKeepOpen
+                ? `0 0 0 1.5px rgb(${theme.headerRgb}), 0 0 0 3px ${theme.accent}`
+                : "none",
+            }}
+          />
+        </button>
 
         {/* Quiet status hints when unhovered & expanded */}
         {!showControls && (isPinned || isLocked || hasReminder) && (
@@ -246,6 +301,42 @@ export function NoteTitlebar({
           </button>
         )}
 
+        {dockOpenSide && (
+          <>
+            <button
+              type="button"
+              onClick={onUndockFromEdge}
+              title={t.dockDetach}
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+              style={btnStyle(false)}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = theme.hoverBg;
+                e.currentTarget.style.color = theme.text;
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = "transparent";
+                e.currentTarget.style.color = theme.muted;
+              }}
+            >
+              <Unplug size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={onTuck}
+              title={t.dockTuck}
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
+              style={btnStyle(true)}
+            >
+              {dockOpenSide === "right" ? (
+                <ChevronRight size={14} />
+              ) : (
+                <ChevronLeft size={14} />
+              )}
+            </button>
+          </>
+        )}
+
+        {!dockOpenSide && (
         <button
           type="button"
           onClick={onToggleCollapse}
@@ -267,6 +358,7 @@ export function NoteTitlebar({
         >
           {isCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
         </button>
+        )}
 
         {!isCollapsed && (
           <button
@@ -292,6 +384,7 @@ export function NoteTitlebar({
           </button>
         )}
 
+        {!isKeepOpen && (
         <button
           type="button"
           onClick={onClose}
@@ -309,6 +402,7 @@ export function NoteTitlebar({
         >
           <X size={14} />
         </button>
+        )}
       </div>
     </header>
   );

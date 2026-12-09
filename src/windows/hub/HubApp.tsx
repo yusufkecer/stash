@@ -29,7 +29,9 @@ import {
   X,
 } from "lucide-react";
 
+import stashLogo from "../../../src-tauri/icons/128x128.png";
 import { CommandPalette } from "@/components/command/CommandPalette";
+import { useNoteSearch } from "@/lib/useNoteSearch";
 import {
   foldForMatch,
   getThemeLabel,
@@ -84,7 +86,7 @@ export function HubApp() {
   const [query, setQuery] = useState("");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [section, setSection] = useState<HubSection>("active");
-  const [hubColor, setHubColor] = useState<string>("midnight");
+  const [hubColor, setHubColor] = useState<string>("amber");
   const [isThemePickerOpen, setIsThemePickerOpen] = useState(false);
   const [isTemplateMenuOpen, setIsTemplateMenuOpen] = useState(false);
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
@@ -269,6 +271,10 @@ export function HubApp() {
     }
   }, [selectedTag, allTags]);
 
+  // Backend full-text search (SQLite FTS5); the local check below only covers the moment
+  // before its first answer arrives
+  const searchHits = useNoteSearch(query, notes);
+
   const filtered = useMemo(() => {
     const q = foldForMatch(query.trim().replace(/^#+/, ""));
     const selectedTagFold = selectedTag ? foldForMatch(selectedTag) : null;
@@ -288,6 +294,7 @@ export function HubApp() {
       }
 
       if (!q) return true;
+      if (searchHits) return searchHits.has(n.id);
       if (foldForMatch(n.title).includes(q)) return true;
       if ((n.tags ?? []).some((tag) => foldForMatch(tag).includes(q))) {
         return true;
@@ -298,7 +305,7 @@ export function HubApp() {
           foldForMatch(tab.plain_text).includes(q)
       );
     });
-  }, [notes, query, section, selectedTag]);
+  }, [notes, query, section, selectedTag, searchHits]);
 
   const templates = useMemo(() => getNoteTemplates(locale), [locale]);
 
@@ -448,7 +455,15 @@ export function HubApp() {
       <header
         onMouseDown={(e) => {
           if (e.button !== 0 || e.detail !== 1) return;
-          if ((e.target as HTMLElement).closest("button")) return;
+          // Only the bare header drags the window: never start a drag from controls
+          // (e.g. the opacity / font-size sliders) or from inside an open popover.
+          if (
+            (e.target as HTMLElement).closest(
+              "button, input, select, textarea, label, a, [data-no-drag]"
+            )
+          ) {
+            return;
+          }
           void stashApi.startWindowDragging();
         }}
         className="relative flex h-12 shrink-0 items-center justify-between border-b px-4 select-none"
@@ -458,15 +473,14 @@ export function HubApp() {
         }}
       >
         <div className="flex items-center gap-2.5">
-          <div
-            className="flex h-6 w-6 items-center justify-center rounded-md"
-            style={{
-              backgroundColor: hubTheme.activeBg,
-              color: hubTheme.accent,
-            }}
-          >
-            <StickyNote size={14} />
-          </div>
+          <img
+            src={stashLogo}
+            alt="Stash"
+            width={24}
+            height={24}
+            draggable={false}
+            className="h-6 w-6 shrink-0 select-none"
+          />
           <span className="text-sm font-semibold tracking-tight">Stash</span>
           <span
             className="rounded-md px-1.5 py-0.5 text-[11px] font-medium"
@@ -530,6 +544,7 @@ export function HubApp() {
 
             {isThemePickerOpen && (
               <div
+                data-no-drag
                 className="absolute right-0 top-9 z-50 w-60 rounded-xl p-3 shadow-xl select-none"
                 style={{
                   backgroundColor: hubTheme.popoverBg,

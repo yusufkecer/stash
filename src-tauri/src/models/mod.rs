@@ -88,6 +88,18 @@ impl DockSide {
     }
 }
 
+/// A docked note whose edge tab may be drawn on a rail (see `windows::rail`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DockedTab {
+    pub id: String,
+    pub title: String,
+    pub color: String,
+    pub side: DockSide,
+    pub x: f64,
+    pub y: f64,
+    pub opacity: f64,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct WindowBounds {
     pub x: f64,
@@ -106,6 +118,10 @@ pub struct NoteWindowState {
     pub is_open: bool,
     pub is_collapsed: bool,
     pub is_locked: bool,
+    /// "Keep open": the note cannot be closed/hidden from its own window (the X button is hidden
+    /// and `close_note` refuses). `serde(default)` keeps older JSON backups importable.
+    #[serde(default)]
+    pub keep_open: bool,
     pub dock_side: Option<DockSide>,
     pub opacity: f64,
     pub font_scale: f64,

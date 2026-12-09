@@ -81,6 +81,8 @@ export interface Messages {
   expandNote: string;
   appearanceMenu: string;
   closeNote: string;
+  keepOpenOn: string;
+  keepOpenOff: string;
 
   // Appearance Popover
   colorTheme: string;
@@ -108,13 +110,16 @@ export interface Messages {
 
   // Side Note
   sideNoteDragTitle: string;
+  dockOpenNote: string;
+  dockDetach: string;
+  dockTuck: string;
+  dockDropHint: (side: "left" | "right") => string;
 
   // Tabs & Tags
   addPageTooltip: string;
   tabRenameHint: string;
   closeTabTooltip: string;
   addTagTooltip: string;
-  tagButtonLabel: string;
   tagInputPlaceholder: string;
   removeTagTooltip: (tag: string) => string;
 
@@ -259,6 +264,8 @@ const MESSAGES: Record<AppLocale, Messages> = {
     expandNote: "Genişlet (Ctrl+M)",
     appearanceMenu: "Görünüm, Sekme, Kenara Sabitle & Arşiv",
     closeNote: "Notu Gizle (Hub'dan geri açılabilir)",
+    keepOpenOn: "Hep açık: kapatılamaz (kapatılabilir yapmak için tıkla)",
+    keepOpenOff: "Kapatılamaz yap (gizleme butonunu kaldırır)",
 
     colorTheme: "Renk Teması",
     opacity: "Opaklık",
@@ -282,13 +289,17 @@ const MESSAGES: Record<AppLocale, Messages> = {
     clearReminder: "Hatırlatıcıyı Kaldır",
     removeReminderTooltip: "Hatırlatıcıyı Kaldır",
 
-    sideNoteDragTitle: "Taşımak için tut ve sürükle",
+    sideNoteDragTitle: "Kenar boyunca kaydırmak için tut ve sürükle",
+    dockOpenNote: "Notu aç",
+    dockDetach: "Kenardan ayır",
+    dockTuck: "Kenara geri kapat (Esc)",
+    dockDropHint: (side) =>
+      side === "left" ? "Bırak: sol kenara sabitle" : "Bırak: sağ kenara sabitle",
 
     addPageTooltip: "Yeni Sekme Ekle (En fazla 3)",
     tabRenameHint: "Yeniden adlandırmak için çift tıkla",
     closeTabTooltip: "Sekmeyi Kapat",
     addTagTooltip: "Etiket Ekle",
-    tagButtonLabel: "etiket",
     tagInputPlaceholder: "etiket...",
     removeTagTooltip: (tag) => `#${tag} etiketini kaldır`,
 
@@ -361,7 +372,7 @@ const MESSAGES: Record<AppLocale, Messages> = {
     sectionTrash: (n) => `Çöp (${n})`,
     emptyTrash: "Çöpü Boşalt",
     confirmEmptyTrash: "Emin misin? Onayla",
-    showAllNotes: "Tüm Notları Göster",
+    showAllNotes: "Gizlenen Notları Göster",
     hideAllNotes: "Tüm Notları Gizle",
     newNoteBtn: "Yeni Not",
     templateMenuTooltip: "Şablondan veya panodan yeni not oluştur",
@@ -431,6 +442,8 @@ const MESSAGES: Record<AppLocale, Messages> = {
     expandNote: "Expand Note (Ctrl+M)",
     appearanceMenu: "Appearance, Tabs, Edge Dock & Archive",
     closeNote: "Close Note (Keep in Tray)",
+    keepOpenOn: "Always open: can't be closed (click to allow closing)",
+    keepOpenOff: "Keep open (removes the close button)",
 
     colorTheme: "Color Theme",
     opacity: "Opacity",
@@ -454,13 +467,17 @@ const MESSAGES: Record<AppLocale, Messages> = {
     clearReminder: "Clear Reminder",
     removeReminderTooltip: "Remove Reminder",
 
-    sideNoteDragTitle: "Hold and drag to move",
+    sideNoteDragTitle: "Hold and drag to slide along the edge",
+    dockOpenNote: "Open note",
+    dockDetach: "Detach from edge",
+    dockTuck: "Tuck back into edge (Esc)",
+    dockDropHint: (side) =>
+      side === "left" ? "Release to dock left" : "Release to dock right",
 
     addPageTooltip: "Add new page",
     tabRenameHint: "Double-click to rename",
     closeTabTooltip: "Close tab",
     addTagTooltip: "Add tag",
-    tagButtonLabel: "tag",
     tagInputPlaceholder: "tag...",
     removeTagTooltip: (tag) => `Remove #${tag}`,
 
@@ -532,7 +549,7 @@ const MESSAGES: Record<AppLocale, Messages> = {
     sectionTrash: (n) => `Trash (${n})`,
     emptyTrash: "Empty Trash",
     confirmEmptyTrash: "Sure? Confirm",
-    showAllNotes: "Show All Notes",
+    showAllNotes: "Show Hidden Notes",
     hideAllNotes: "Hide All Notes",
     newNoteBtn: "New Note",
     templateMenuTooltip: "Create from template or clipboard",

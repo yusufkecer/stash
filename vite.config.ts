@@ -34,6 +34,7 @@ export default defineConfig({
       input: {
         note: resolve(__dirname, "note.html"),
         hub: resolve(__dirname, "hub.html"),
+        rail: resolve(__dirname, "rail.html"),
       },
     },
   },

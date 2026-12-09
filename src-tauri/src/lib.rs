@@ -4,6 +4,7 @@ mod clipboard;
 mod commands;
 mod db;
 mod models;
+mod notify_identity;
 mod reminders;
 mod shortcuts;
 mod state;
@@ -201,19 +202,10 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let handle = app.clone();
+            // Starting Stash again only brings up the Hub (like a tray click): notes are
+            // opened from there one by one, never all at once by accident
             std::thread::spawn(move || {
-                let mut focused_any = false;
-                for (label, win) in handle.webview_windows() {
-                    if label.starts_with("note-") || label == "hub" {
-                        let _ = win.unminimize();
-                        let _ = win.show();
-                        let _ = win.set_focus();
-                        focused_any = true;
-                    }
-                }
-                if !focused_any {
-                    let _ = windows::show_all_notes(&handle);
-                }
+                let _ = windows::open_hub_window(&handle);
             });
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -227,6 +219,10 @@ pub fn run() {
             commands::get_note,
             commands::list_notes,
             commands::list_note_summaries,
+            commands::search_notes,
+            commands::get_rail_tabs,
+            commands::set_rail_interacting,
+            commands::move_rail_tab,
             commands::list_tags,
             commands::create_note,
             commands::open_note,
@@ -245,6 +241,8 @@ pub fn run() {
             commands::dock_all_notes,
             commands::set_note_pinned,
             commands::set_note_locked,
+            commands::set_note_keep_open,
+            commands::set_note_dock_open,
             commands::set_note_collapsed,
             commands::set_note_docked,
             commands::close_note,
@@ -272,14 +270,29 @@ pub fn run() {
         .setup(|app| {
             let app_dir = resolve_and_migrate_data_dir(app)?;
 
+            // Make reminder toasts visible even for a portable, non-installed stash.exe
+            {
+                let identifier = app.config().identifier.clone();
+                let icon_dir = app_dir.clone();
+                std::thread::spawn(move || {
+                    notify_identity::register_notification_identity(
+                        &identifier,
+                        "Stash",
+                        &icon_dir,
+                    );
+                });
+            }
+
             let database = Database::init(&app_dir.join("stash.db"))?;
             let attachments_dir = app_dir.join("attachments");
             let backups_dir = app_dir.join("backups");
             app.manage(AppState::new(database, attachments_dir, backups_dir));
+            app.manage(windows::rail::RailState::default());
 
             tray::setup_tray(app)?;
             shortcuts::setup_shortcuts(app);
             windows::start_geometry_flush_loop(app.handle().clone());
+            windows::rail::start_rail_loop(app.handle().clone());
             reminders::start_reminder_loop(app.handle().clone());
             backups::start_backup_loop(app.handle().clone());
 

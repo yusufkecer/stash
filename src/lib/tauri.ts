@@ -1,14 +1,21 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  availableMonitors,
+  cursorPosition,
+  getCurrentWindow,
+  PhysicalPosition,
+} from "@tauri-apps/api/window";
 
 import { countNoteChecklistProgress } from "./checklist";
+import type { ScreenRect } from "./edgeDock";
 import type {
   CreateNoteInput,
   DockSide,
   DroppedFileItem,
   NoteRecord,
   NoteSummary,
+  RailSnapshot,
 } from "./types";
 
 declare global {
@@ -497,6 +504,22 @@ export const stashApi = {
     return invoke<NoteRecord>("set_note_locked", { id, locked });
   },
 
+  /** Opens a docked note out beside its edge, or tucks it back into its tab. */
+  async setDockOpen(id: string, open: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("set_note_dock_open", { id, open });
+  },
+
+  async setKeepOpen(id: string, keepOpen: boolean): Promise<NoteRecord> {
+    if (!isTauriRuntime()) {
+      return updateMockNote(id, (n) => ({
+        ...n,
+        window: { ...n.window, keep_open: keepOpen },
+      }));
+    }
+    return invoke<NoteRecord>("set_note_keep_open", { id, keepOpen });
+  },
+
   async setCollapsed(id: string, collapsed: boolean): Promise<NoteRecord> {
     if (!isTauriRuntime()) {
       return updateMockNote(id, (n) => ({
@@ -519,6 +542,7 @@ export const stashApi = {
 
   async closeNote(id: string): Promise<void> {
     if (!isTauriRuntime()) {
+      if (loadMockNotes().find((n) => n.id === id)?.window.keep_open) return;
       updateMockNote(id, (n) => ({
         ...n,
         window: { ...n.window, is_open: false },
@@ -606,7 +630,7 @@ export const stashApi = {
 
   async getHubTheme(): Promise<string> {
     if (!isTauriRuntime()) {
-      return localStorage.getItem(MOCK_HUB_THEME_KEY) || "midnight";
+      return localStorage.getItem(MOCK_HUB_THEME_KEY) || "amber";
     }
     return invoke<string>("get_hub_theme");
   },
@@ -868,6 +892,37 @@ export const stashApi = {
     await getCurrentWindow().startDragging();
   },
 
+  /** Cursor position in physical pixels (global desktop space). */
+  async getCursorPosition(): Promise<{ x: number; y: number } | null> {
+    if (!isTauriRuntime()) return null;
+    const p = await cursorPosition();
+    return { x: p.x, y: p.y };
+  },
+
+  /** This window's outer top-left corner in physical pixels. */
+  async getWindowPhysicalPosition(): Promise<{ x: number; y: number } | null> {
+    if (!isTauriRuntime()) return null;
+    const p = await getCurrentWindow().outerPosition();
+    return { x: p.x, y: p.y };
+  },
+
+  async setWindowPhysicalPosition(x: number, y: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await getCurrentWindow().setPosition(new PhysicalPosition(Math.round(x), Math.round(y)));
+  },
+
+  /** Every monitor's bounds in physical pixels. */
+  async getMonitorRects(): Promise<ScreenRect[]> {
+    if (!isTauriRuntime()) return [];
+    const monitors = await availableMonitors();
+    return monitors.map((m) => ({
+      x: m.position.x,
+      y: m.position.y,
+      width: m.size.width,
+      height: m.size.height,
+    }));
+  },
+
   async closeCurrentWindow(): Promise<void> {
     if (!isTauriRuntime()) return;
     await getCurrentWindow().close();
@@ -885,6 +940,68 @@ export const stashApi = {
     return getCurrentWindow().listen<NoteRecord>("note:updated", (event) =>
       handler(event.payload)
     );
+  },
+
+  /** Fired by the backend reminder loop at the moment this note's reminder comes due. */
+  /**
+   * Ids of notes whose title, tags or tab text contain `query` (backend SQLite FTS5).
+   * The browser mock filters its local notes the same way.
+   */
+  async searchNotes(query: string): Promise<string[]> {
+    const fold = (s: string) => s.replace(/[İIı]/g, "i").toLowerCase();
+    const q = fold(query.trim().replace(/^#+/, "").trim());
+    if (!q) return [];
+    if (!isTauriRuntime()) {
+      return loadMockNotes()
+        .filter((n) =>
+          [n.title, ...(n.tags ?? []), ...n.tabs.flatMap((t) => [t.title, t.plain_text])]
+            .some((field) => fold(field).includes(q))
+        )
+        .map((n) => n.id);
+    }
+    return invoke<string[]>("search_notes", { query });
+  },
+
+  /** Edge rail window: the tabs it shows right now (null before the backend has them). */
+  async getRailTabs(): Promise<RailSnapshot | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<RailSnapshot | null>("get_rail_tabs");
+  },
+
+  async onRailUpdated(handler: (snapshot: RailSnapshot) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return getCurrentWindow().listen<RailSnapshot>("rail:updated", (e) => handler(e.payload));
+  },
+
+  /** While a tab is dragged, its rail keeps the mouse even outside the tab. */
+  async setRailInteracting(active: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("set_rail_interacting", { active });
+  },
+
+  /** Saves a tab's place along its edge (`y` relative to the rail top, logical px). */
+  async moveRailTab(id: string, y: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("move_rail_tab", { id, y });
+  },
+
+  /** The backend is about to free this note window: save now. */
+  async onFlushRequest(handler: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return getCurrentWindow().listen("note:flush-now", () => handler());
+  },
+
+  async onReminderDue(handler: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return getCurrentWindow().listen("note:reminder-due", () => handler());
+  },
+
+  /** Shows this window and brings it to the front once, without changing its stacking. */
+  async raiseCurrentWindowForAttention(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    const win = getCurrentWindow();
+    await win.show();
+    await win.setFocus();
   },
 
   async onNotesChanged(handler: () => void): Promise<UnlistenFn> {

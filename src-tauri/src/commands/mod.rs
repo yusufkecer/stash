@@ -159,6 +159,12 @@ pub fn list_notes(state: State<'_, AppState>) -> Result<Vec<NoteRecord>, String>
     state.db.list_notes()
 }
 
+/// Full-text search over titles, tags and every tab (SQLite FTS5); returns matching note ids.
+#[tauri::command]
+pub fn search_notes(state: State<'_, AppState>, query: String) -> Result<Vec<String>, String> {
+    state.db.search_note_ids(&query)
+}
+
 #[tauri::command]
 pub fn list_note_summaries(state: State<'_, AppState>) -> Result<Vec<NoteSummary>, String> {
     state.db.list_note_summaries()
@@ -441,7 +447,7 @@ pub fn get_hub_theme(state: State<'_, AppState>) -> Result<String, String> {
         .db
         .get_setting(HUB_THEME_SETTING_KEY)?
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "midnight".to_string()))
+        .unwrap_or_else(|| "amber".to_string()))
 }
 
 #[tauri::command]
@@ -493,7 +499,7 @@ pub fn apply_bulk_note_style(
 }
 
 #[tauri::command]
-pub fn dock_all_notes(app: AppHandle, side: Option<DockSide>) -> Result<usize, String> {
+pub async fn dock_all_notes(app: AppHandle, side: Option<DockSide>) -> Result<usize, String> {
     windows::dock_all_open_notes(&app, side)
 }
 
@@ -508,7 +514,7 @@ pub fn set_note_locked(app: AppHandle, id: String, locked: bool) -> Result<NoteR
 }
 
 #[tauri::command]
-pub fn set_note_collapsed(
+pub async fn set_note_collapsed(
     app: AppHandle,
     id: String,
     collapsed: bool,
@@ -517,7 +523,7 @@ pub fn set_note_collapsed(
 }
 
 #[tauri::command]
-pub fn set_note_docked(
+pub async fn set_note_docked(
     app: AppHandle,
     id: String,
     side: Option<DockSide>,
@@ -526,7 +532,32 @@ pub fn set_note_docked(
 }
 
 #[tauri::command]
-pub fn close_note(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn set_note_dock_open(app: AppHandle, id: String, open: bool) -> Result<NoteRecord, String> {
+    windows::set_note_dock_open(&app, &id, open)
+}
+
+#[tauri::command]
+pub fn set_note_keep_open(
+    app: AppHandle,
+    id: String,
+    keep_open: bool,
+) -> Result<NoteRecord, String> {
+    windows::set_note_keep_open(&app, &id, keep_open)
+}
+
+/// Closes (hides) a note window from the note itself. Notes marked "keep open" refuse;
+/// archive and trash still close them through `windows::close_note_window` directly.
+#[tauri::command]
+pub fn close_note(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    if let Some(note) = state.db.get_note(&id)? {
+        if note.window.keep_open {
+            return Err("Note is kept open; turn off keep-open first".to_string());
+        }
+    }
     windows::close_note_window(&app, &id)
 }
 
@@ -794,6 +825,30 @@ pub fn hide_all_notes(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn open_hub(app: AppHandle) -> Result<(), String> {
     windows::open_hub_window(&app)
+}
+
+/// The tabs an edge rail window shows.
+#[tauri::command]
+pub fn get_rail_tabs(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Option<windows::rail::RailSnapshot> {
+    windows::rail::rail_snapshot(&app, window.label())
+}
+
+#[tauri::command]
+pub fn set_rail_interacting(app: AppHandle, window: tauri::WebviewWindow, active: bool) {
+    windows::rail::set_rail_interacting(&app, window.label(), active);
+}
+
+#[tauri::command]
+pub fn move_rail_tab(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+    y: f64,
+) -> Result<(), String> {
+    windows::rail::move_rail_tab(&app, window.label(), &id, y)
 }
 
 #[tauri::command]

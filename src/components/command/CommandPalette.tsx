@@ -14,6 +14,7 @@ import {
 
 import { foldForMatch, getMessages, type AppLocale } from "@/lib/i18n";
 import { stashApi } from "@/lib/tauri";
+import { useNoteSearch } from "@/lib/useNoteSearch";
 import { getNoteTemplates, type NoteTemplate } from "@/lib/templates";
 import { getTheme, type NoteTheme } from "@/lib/themes";
 import type { NoteSummary } from "@/lib/types";
@@ -69,6 +70,8 @@ export function CommandPalette({
   const t = getMessages(locale);
   const [query, setQuery] = useState("");
   const [notes, setNotes] = useState<NoteSummary[]>([]);
+  // Notes are matched by the backend full-text search; templates/actions stay local
+  const searchHits = useNoteSearch(query, notes);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -239,7 +242,10 @@ export function CommandPalette({
       if (note.id === currentNoteId) continue;
       const titleText = note.title.trim() || t.untitledNote;
       const snippet = note.tabs.map((tab) => tab.plain_text).join(" ");
-      if (matches(titleText, snippet, ...(note.tags ?? []))) {
+      const isMatch = searchHits
+        ? searchHits.has(note.id)
+        : matches(titleText, snippet, ...(note.tags ?? []));
+      if (isMatch) {
         items.push({
           id: `note-${note.id}`,
           group: t.groupNotes,
@@ -257,6 +263,7 @@ export function CommandPalette({
   }, [
     query,
     notes,
+    searchHits,
     currentNoteId,
     extraActions,
     onNoteCreated,

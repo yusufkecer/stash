@@ -35,6 +35,90 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     });
   });
 
+  it("a docked note's window opens beside the edge; Esc/arrow tuck it, detach undocks", async () => {
+    await stashApi.setDocked("welcome-preview", "right");
+    const setDockOpen = vi.spyOn(stashApi, "setDockOpen");
+    render(<NoteApp />);
+
+    // The tucked tab lives on the edge rail: this window is the note opened beside the edge
+    const titleInput = await screen.findByPlaceholderText("Başlık...");
+    expect(titleInput).toBeInTheDocument();
+    expect(screen.getByTestId("note-shell").className).toContain("dock-in-right");
+
+    // Esc tucks it back (the backend then hides and frees the window)
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
+
+    // The header arrow tucks it too
+    setDockOpen.mockClear();
+    fireEvent.mouseEnter(screen.getByTestId("note-shell"));
+    fireEvent.click(await screen.findByTitle("Kenara geri kapat (Esc)"));
+    await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
+
+    // Detach from the header turns it back into a normal floating note
+    fireEvent.mouseEnter(screen.getByTestId("note-shell"));
+    fireEvent.click(screen.getByTitle("Kenardan ayır"));
+    await waitFor(async () => {
+      expect((await stashApi.getNote("welcome-preview")).window.dock_side).toBeNull();
+    });
+    expect(screen.getByTestId("note-shell").className).not.toContain("dock-in");
+    setDockOpen.mockRestore();
+  });
+
+  it("a reminder that just came due expands the note and flashes it until clicked", async () => {
+    // Seed: collapsed note whose reminder fired 10 seconds ago
+    await stashApi.getNote("welcome-preview");
+    const key = "stash_phase2_mock_notes_v1";
+    const notes = JSON.parse(localStorage.getItem(key) ?? "[]");
+    for (const n of notes) {
+      if (n.id === "welcome-preview") {
+        n.reminder_at = new Date(Date.now() - 10_000).toISOString();
+        n.reminder_notified = true;
+        n.window.is_collapsed = true;
+      }
+    }
+    localStorage.setItem(key, JSON.stringify(notes));
+
+    render(<NoteApp />);
+    await waitFor(() => {
+      expect(screen.getByTestId("note-shell").className).toContain("reminder-flash");
+    });
+    await waitFor(async () => {
+      expect((await stashApi.getNote("welcome-preview")).window.is_collapsed).toBe(false);
+    });
+
+    fireEvent.pointerDown(screen.getByTestId("note-shell"));
+    await waitFor(() => {
+      expect(screen.getByTestId("note-shell").className).not.toContain("reminder-flash");
+    });
+  });
+
+  it("accent dot toggles keep-open: hides the close button and is saved", async () => {
+    render(<NoteApp />);
+    await screen.findByPlaceholderText("Başlık...");
+    fireEvent.mouseEnter(screen.getByTestId("note-shell"));
+
+    const closeTitle = "Notu Gizle (Hub'dan geri açılabilir)";
+    expect(screen.getByTitle(closeTitle)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTitle("Kapatılamaz yap (gizleme butonunu kaldırır)"));
+    await waitFor(() => {
+      expect(screen.queryByTitle(closeTitle)).toBeNull();
+    });
+    await waitFor(async () => {
+      const saved = await stashApi.getNote("welcome-preview");
+      expect(saved.window.keep_open).toBe(true);
+    });
+
+    // Clicking the dot again makes the note closable
+    fireEvent.click(
+      screen.getByTitle("Hep açık: kapatılamaz (kapatılabilir yapmak için tıkla)")
+    );
+    await waitFor(() => {
+      expect(screen.getByTitle(closeTitle)).toBeInTheDocument();
+    });
+  });
+
   it("toggles Pin, Lock (read-only badge) and Collapse (roll-up) via buttons and keyboard shortcuts", async () => {
     const user = userEvent.setup();
     render(<NoteApp />);
@@ -74,8 +158,9 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     expect(await screen.findByPlaceholderText("Başlık...")).toBeInTheDocument();
   });
 
-  it("switches to Side Note (Edge Dock) mode and expands back on click", async () => {
+  it("docks to an edge from the Appearance menu after saving pending edits", async () => {
     const user = userEvent.setup();
+    const setDocked = vi.spyOn(stashApi, "setDocked");
     render(<NoteApp />);
 
     await screen.findByPlaceholderText("Başlık...");
@@ -87,14 +172,10 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     );
     await user.click(screen.getByRole("button", { name: "Sağ" }));
 
-    // SideNoteTab renders vertical title & expand button
-    const expandButtons = await screen.findAllByTitle("Notu genişlet");
-    expect(expandButtons.length).toBeGreaterThan(0);
-    expect(screen.queryByPlaceholderText("Başlık...")).not.toBeInTheDocument();
-
-    // Click to undock back to full note
-    await user.click(expandButtons[0]);
-    expect(await screen.findByPlaceholderText("Başlık...")).toBeInTheDocument();
+    // The note becomes a tab on the shared edge rail (the backend frees this window)
+    await waitFor(() => expect(setDocked).toHaveBeenCalledWith("welcome-preview", "right"));
+    expect((await stashApi.getNote("welcome-preview")).window.dock_side).toBe("right");
+    setDocked.mockRestore();
   });
 
   it("supports Appearance controls: color theme, opacity slider, font zoom and Ctrl+Scroll", async () => {
@@ -217,7 +298,8 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     expect(screen.getByText("rehber")).toBeInTheDocument();
 
     // Click "+ etiket" button and add a new tag
-    await user.click(screen.getByTitle("Etiket ekle"));
+    // The # toolbar button reacts on mousedown and the toolbar is pointer-events:none until hovered
+    fireEvent.mouseDown(screen.getByTitle("Etiket Ekle"));
     const tagInput = screen.getByPlaceholderText("etiket...");
     await user.type(tagInput, "#Proje{Enter}");
 
@@ -235,24 +317,24 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     });
   });
 
-  it("renders checklist progress badge, opens Ctrl+F search and Ctrl+K palette, and uses lightweight listTags", async () => {
+  it("shows no checklist counter, opens Ctrl+F search and Ctrl+K palette, and uses lightweight listTags", async () => {
     const listNotesSpy = vi.spyOn(stashApi, "listNotes");
     const listSummariesSpy = vi.spyOn(stashApi, "listNoteSummaries");
     const listTagsSpy = vi.spyOn(stashApi, "listTags");
-    const user = userEvent.setup();
 
     render(<NoteApp />);
     await screen.findByPlaceholderText("Başlık...");
 
-    // Welcome note has 1 checked and 2 unchecked tasks -> 1/3 progress badge
-    expect(screen.getByTestId("checklist-progress")).toHaveTextContent("1/3");
+    // The welcome note has a checklist, but the note no longer shows a progress counter
+    expect(screen.queryByTestId("checklist-progress")).toBeNull();
 
     // NoteApp should NEVER eagerly call listNotes() or listNoteSummaries() on mount
     expect(listNotesSpy).not.toHaveBeenCalled();
     expect(listSummariesSpy).not.toHaveBeenCalled();
 
     // Opening tag input triggers lightweight listTags() instead of listNotes()
-    await user.click(screen.getByTitle("Etiket ekle"));
+    // The # toolbar button reacts on mousedown and the toolbar is pointer-events:none until hovered
+    fireEvent.mouseDown(screen.getByTitle("Etiket Ekle"));
     await waitFor(() => {
       expect(listTagsSpy).toHaveBeenCalledTimes(1);
     });

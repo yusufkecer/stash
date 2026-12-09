@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bell, CheckSquare, Lock, X } from "lucide-react";
+import { Bell, Lock, X } from "lucide-react";
 
 import {
   CommandPalette,
@@ -16,7 +16,7 @@ import { useAppLocale, type AppLocale } from "@/lib/i18n";
 import { hydrateLocalAssets, stashApi } from "@/lib/tauri";
 import { getTheme } from "@/lib/themes";
 import type { DockSide, NoteRecord, ThemeId } from "@/lib/types";
-import { SideNoteTab } from "./SideNoteTab";
+import { useEdgeDockDrag } from "./useEdgeDockDrag";
 
 function getNoteIdFromUrl(): string {
   const params = new URLSearchParams(window.location.search);
@@ -68,6 +68,18 @@ export function NoteApp() {
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
   const [externalRevision, setExternalRevision] = useState(0);
   const [zoomToast, setZoomToast] = useState<number | null>(null);
+  // A docked note's window only exists while it is opened out beside its edge (its tucked
+  // tab is drawn by the shared edge rail). "closing" plays the slide-out before tucking.
+  const [dockPhase, setDockPhase] = useState<"open" | "closing">("open");
+  const dockPhaseRef = useRef(dockPhase);
+  dockPhaseRef.current = dockPhase;
+  const overlayOpenRef = useRef(false);
+  // A reminder came due: the note is brought to the front once and flashes until touched
+  const [isReminderFlash, setIsReminderFlash] = useState(false);
+  const attentionKeyRef = useRef<string | null>(null);
+  // Dragging the header against an outer screen edge docks the note there on release
+  const dockFromDragRef = useRef<(side: DockSide) => void>(() => {});
+  const edgeDrag = useEdgeDockDrag((side) => dockFromDragRef.current(side));
 
   const revealedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
@@ -229,9 +241,19 @@ export function NoteApp() {
     };
     window.addEventListener("beforeunload", handleBeforeUnload);
 
+    // Hidden windows are freed shortly after "hide all" / tucking: save first
+    let unlistenFlush: (() => void) | undefined;
+    void stashApi
+      .onFlushRequest(() => void flushPendingSave())
+      .then((fn) => {
+        if (!active) fn();
+        else unlistenFlush = fn;
+      });
+
     return () => {
       active = false;
       unlisten?.();
+      unlistenFlush?.();
       window.removeEventListener("beforeunload", handleBeforeUnload);
       void flushPendingSave();
       if (opacityTimerRef.current) window.clearTimeout(opacityTimerRef.current);
@@ -337,18 +359,117 @@ export function NoteApp() {
   const noteRef = useRef<NoteRecord | null>(null);
   noteRef.current = note;
 
+  const dockSide = note?.window.dock_side ?? null;
+  useEffect(() => {
+    setDockPhase("open");
+  }, [dockSide]);
+
+  const tuckToEdge = useCallback(() => {
+    const current = noteRef.current;
+    if (!current?.window.dock_side || dockPhaseRef.current !== "open") return;
+    setIsPaletteOpen(false);
+    setIsSearchOpen(false);
+    setIsAppearanceOpen(false);
+    setIsReminderOpen(false);
+    setIsAddingTag(false);
+    const reduceMotion =
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    setDockPhase("closing");
+    window.setTimeout(
+      () => {
+        // The backend hides this window and frees it shortly after; if the note is opened
+        // again before that, the same window comes back already open
+        void flushPendingSave()
+          .then(() => stashApi.setDockOpen(current.id, false))
+          .catch(() => {})
+          .finally(() => setDockPhase("open"));
+      },
+      reduceMotion ? 0 : 130
+    );
+  }, [flushPendingSave]);
+
+  const bringReminderToAttention = useCallback(async () => {
+    const current = noteRef.current;
+    if (!current) return;
+    // One alert per reminder time, even if both the event and the on-load check fire
+    const key = current.reminder_at ?? "due";
+    if (attentionKeyRef.current === key) return;
+    attentionKeyRef.current = key;
+
+    try {
+      // A docked note is already open beside its edge: the backend opened it for the reminder
+      if (!current.window.dock_side && current.window.is_collapsed) {
+        await flushPendingSave();
+        mergeServerNote(await stashApi.setCollapsed(current.id, false));
+      }
+      await stashApi.raiseCurrentWindowForAttention();
+    } catch {
+      // still flash below even if the window could not be raised
+    }
+    setIsReminderFlash(true);
+  }, [flushPendingSave, mergeServerNote]);
+
+  const bringReminderRef = useRef(bringReminderToAttention);
+  bringReminderRef.current = bringReminderToAttention;
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let active = true;
+    void stashApi
+      .onReminderDue(() => void bringReminderRef.current())
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  // A window opened by the reminder itself can miss the event: check once after loading
+  const loadedNoteId = note?.id ?? null;
+  useEffect(() => {
+    const current = noteRef.current;
+    if (!loadedNoteId || !current?.reminder_at || !current.reminder_notified) return;
+    const sinceDue = Date.now() - Date.parse(current.reminder_at);
+    if (sinceDue >= 0 && sinceDue < 2 * 60 * 1000) {
+      void bringReminderRef.current();
+    }
+  }, [loadedNoteId]);
+
+  // The first click or key press in the note ends the flash
+  useEffect(() => {
+    if (!isReminderFlash) return;
+    const release = () => setIsReminderFlash(false);
+    window.addEventListener("pointerdown", release, { once: true });
+    window.addEventListener("keydown", release, { once: true });
+    return () => {
+      window.removeEventListener("pointerdown", release);
+      window.removeEventListener("keydown", release);
+    };
+  }, [isReminderFlash]);
+
+  const undockFromEdge = useCallback(async () => {
+    const current = noteRef.current;
+    if (!current) return;
+    await flushPendingSave();
+    const updated = await stashApi.setDocked(current.id, null);
+    mergeServerNote(updated);
+  }, [flushPendingSave, mergeServerNote]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const current = noteRef.current;
       if (!current) return;
       if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (!current.window.is_collapsed && !current.window.dock_side) {
+        if (!current.window.is_collapsed) {
           setIsPaletteOpen((o) => !o);
         }
       } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
-        if (!current.window.is_collapsed && !current.window.dock_side) {
+        if (!current.window.is_collapsed) {
           setIsSearchOpen((o) => !o);
         }
       } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "n") {
@@ -361,7 +482,10 @@ export function NoteApp() {
           .then(mergeServerNote);
       } else if (e.ctrlKey && e.key.toLowerCase() === "m") {
         e.preventDefault();
-        if (current.window.dock_side) return;
+        if (current.window.dock_side) {
+          tuckToEdge();
+          return;
+        }
         setIsPaletteOpen(false);
         setIsSearchOpen(false);
         void flushPendingSave().then(() =>
@@ -372,11 +496,20 @@ export function NoteApp() {
       } else if (e.ctrlKey && e.key === "0") {
         e.preventDefault();
         handleFontScaleChange(1.0);
+      } else if (
+        e.key === "Escape" &&
+        current.window.dock_side &&
+        dockPhaseRef.current === "open" &&
+        !overlayOpenRef.current
+      ) {
+        // Esc first closes whatever overlay is open; with none open it tucks the note away
+        e.preventDefault();
+        tuckToEdge();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [flushPendingSave, handleFontScaleChange, mergeServerNote]);
+  }, [flushPendingSave, handleFontScaleChange, mergeServerNote, tuckToEdge]);
 
   if (loadError) {
     return (
@@ -438,22 +571,15 @@ export function NoteApp() {
     is_collapsed,
     dock_side,
   } = note.window;
+  const keep_open = note.window.keep_open ?? false;
 
   // Edge-Docked Side Note Mode
-  if (dock_side) {
-    return (
-      <SideNoteTab
-        theme={theme}
-        locale={locale}
-        title={title}
-        opacity={opacity}
-        side={dock_side}
-        onUndock={() => {
-          void stashApi.setDocked(note.id, null).then(mergeServerNote);
-        }}
-      />
-    );
-  }
+  overlayOpenRef.current =
+    isSearchOpen || isPaletteOpen || isAppearanceOpen || isReminderOpen || isAddingTag;
+
+  const dockAnimationClass = dock_side
+    ? `${dockPhase === "closing" ? "dock-out" : "dock-in"}-${dock_side}`
+    : "";
 
   const handleSelectColor = (color: ThemeId) => {
     setNote((prev) => (prev ? { ...prev, color } : prev));
@@ -490,9 +616,12 @@ export function NoteApp() {
     setIsPaletteOpen(false);
     setIsSearchOpen(false);
     await flushPendingSave();
+    // The note becomes a tab on the edge rail; the backend frees this window
     const updated = await stashApi.setDocked(note.id, side);
     setNote(updated);
   };
+
+  dockFromDragRef.current = (side) => void handleDock(side);
 
   const handleCloseNote = async () => {
     await flushPendingSave();
@@ -613,16 +742,42 @@ export function NoteApp() {
       data-testid="note-shell"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      className="relative flex h-full w-full flex-col overflow-hidden rounded-xl transition-colors duration-150"
+      className={`relative flex h-full w-full flex-col overflow-hidden rounded-xl transition-colors duration-150 ${dockAnimationClass} ${isReminderFlash ? "reminder-flash" : ""}`}
       style={{
         backgroundColor: `rgba(${theme.surfaceRgb}, ${opacity})`,
         color: theme.text,
         border: `1px solid ${theme.border}`,
+        ["--flash-color" as string]: theme.accent,
         boxShadow: theme.isDark
           ? "inset 0 1px 0 rgba(255, 255, 255, 0.08)"
           : "inset 0 1px 0 rgba(255, 255, 255, 0.72)",
       }}
     >
+      {/* Drag-to-edge preview: an accent bar on the edge the note will dock to on release */}
+      {edgeDrag.edgeHint && (
+        <div
+          data-testid="edge-dock-hint"
+          className="pointer-events-none absolute inset-0 z-50 flex items-center"
+          style={{
+            justifyContent: edgeDrag.edgeHint === "left" ? "flex-start" : "flex-end",
+            backgroundColor: `rgba(${theme.surfaceRgb}, 0.35)`,
+          }}
+        >
+          <div
+            className="h-full w-1.5"
+            style={{
+              backgroundColor: theme.accent,
+              boxShadow: `0 0 14px 2px ${theme.accent}`,
+            }}
+          />
+          <span
+            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-md px-2 py-1 text-[11px] font-semibold"
+            style={{ backgroundColor: theme.popoverBg, color: theme.text }}
+          >
+            {t.dockDropHint(edgeDrag.edgeHint)}
+          </span>
+        </div>
+      )}
       <NoteTitlebar
         theme={theme}
         locale={locale}
@@ -630,6 +785,11 @@ export function NoteApp() {
         isHovered={isHovered}
         isPinned={is_pinned}
         isLocked={is_locked}
+        isKeepOpen={keep_open}
+        dockOpenSide={dock_side}
+        onTuck={tuckToEdge}
+        onUndockFromEdge={() => void undockFromEdge()}
+        dragHandlers={edgeDrag}
         isCollapsed={is_collapsed}
         hasReminder={hasActiveReminder}
         isReminderOpen={isReminderOpen}
@@ -642,6 +802,13 @@ export function NoteApp() {
             p ? { ...p, window: { ...p.window, is_pinned: next } } : p
           );
           void stashApi.setPinned(note.id, next).then(mergeServerNote);
+        }}
+        onToggleKeepOpen={() => {
+          const next = !keep_open;
+          setNote((p) =>
+            p ? { ...p, window: { ...p.window, keep_open: next } } : p
+          );
+          void stashApi.setKeepOpen(note.id, next).then(mergeServerNote);
         }}
         onToggleLock={() => {
           const next = !is_locked;
@@ -812,54 +979,14 @@ export function NoteApp() {
             suggestions={allKnownTags}
             isLocked={is_locked}
             isAdding={isAddingTag}
-            onStartAdding={() => setIsAddingTag(true)}
             onStopAdding={() => setIsAddingTag(false)}
             onUpdateTags={handleUpdateTags}
           />
 
-          {/* Quiet status strip: checklist progress, active reminder, lock badge, or zoom toast */}
-          {(is_locked ||
-            hasActiveReminder ||
-            zoomToast !== null ||
-            checklistProgress.total > 0) && (
+          {/* Quiet status strip: active reminder, lock badge, or zoom toast */}
+          {(is_locked || hasActiveReminder || zoomToast !== null) && (
             <div className="mt-1.5 flex shrink-0 items-center justify-between gap-2 text-[11px] select-none">
               <div className="flex flex-wrap items-center gap-1.5">
-                {checklistProgress.total > 0 && (
-                  <span
-                    data-testid="checklist-progress"
-                    className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 tabular-nums font-medium"
-                    style={{
-                      backgroundColor:
-                        checklistProgress.done === checklistProgress.total
-                          ? "rgba(16, 185, 129, 0.14)"
-                          : theme.hoverBg,
-                      color:
-                        checklistProgress.done === checklistProgress.total
-                          ? "#10B981"
-                          : theme.muted,
-                    }}
-                  >
-                    <CheckSquare size={10} />
-                    <span>
-                      {checklistProgress.done}/{checklistProgress.total}
-                    </span>
-                    <span
-                      className="h-1 w-8 overflow-hidden rounded-full"
-                      style={{ backgroundColor: theme.border }}
-                    >
-                      <span
-                        className="block h-full rounded-full transition-all duration-200"
-                        style={{
-                          width: `${Math.round((checklistProgress.done / checklistProgress.total) * 100)}%`,
-                          backgroundColor:
-                            checklistProgress.done === checklistProgress.total
-                              ? "#10B981"
-                              : theme.accent,
-                        }}
-                      />
-                    </span>
-                  </span>
-                )}
                 {is_locked && (
                   <span
                     className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium"

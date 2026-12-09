@@ -1,3 +1,5 @@
+pub mod rail;
+
 use std::sync::atomic::Ordering;
 
 use serde::Serialize;
@@ -11,7 +13,9 @@ use crate::state::AppState;
 
 pub const MIN_NOTE_WIDTH: f64 = 256.0;
 pub const MIN_NOTE_HEIGHT: f64 = 190.0;
-pub const COLLAPSED_HEIGHT: f64 = 44.0;
+/// Collapsed notes shrink to a compact title pill; their expanded width is kept in the DB.
+pub const COLLAPSED_HEIGHT: f64 = 36.0;
+pub const COLLAPSED_WIDTH: f64 = 230.0;
 pub const DOCK_WIDTH: f64 = 42.0;
 pub const DOCK_HEIGHT: f64 = 196.0;
 
@@ -40,17 +44,106 @@ pub fn apply_window_vibrancy(window: &WebviewWindow) {
     }
 }
 
+// Every note change also refreshes the edge rails (titles, colors, which tabs exist)
 pub fn emit_note_updated(app: &AppHandle, note: &NoteRecord) {
     let _ = app.emit_to(note_window_label(&note.id), "note:updated", note);
     let _ = app.emit("notes:changed", ());
+    rail::request_sync(app);
 }
 
 pub fn emit_note_updated_only(app: &AppHandle, note: &NoteRecord) {
     let _ = app.emit_to(note_window_label(&note.id), "note:updated", note);
+    rail::request_sync(app);
 }
 
 pub fn emit_notes_changed(app: &AppHandle) {
     let _ = app.emit("notes:changed", ());
+    rail::request_sync(app);
+}
+
+/// How long a hidden note window lingers before it is closed, so the note can save
+/// whatever was typed in its last moments (its save debounce is 240 ms).
+const PARK_DELAY_MS: u64 = 600;
+
+/// Closes a note's window without closing the note: it stays `is_open` and comes back with
+/// "show all", as an edge tab, or at the next start.
+pub fn park_note_window(app: &AppHandle, note_id: &str) {
+    let Some(win) = app.get_webview_window(&note_window_label(note_id)) else {
+        return;
+    };
+    app.state::<AppState>().flush_window_geometry(note_id);
+    if let Some(rails) = app.try_state::<rail::RailState>() {
+        rails.park(note_id);
+    }
+    if win.close().is_err() {
+        if let Some(rails) = app.try_state::<rail::RailState>() {
+            rails.take_parked(note_id);
+        }
+    }
+}
+
+/// Hides a note window at once and frees it shortly after, once the note has saved.
+/// Anything that shows the window again in the meantime (opening the note) keeps it.
+pub fn park_note_window_soon(app: &AppHandle, note_id: &str) {
+    let label = note_window_label(note_id);
+    let Some(win) = app.get_webview_window(&label) else {
+        return;
+    };
+    let _ = win.hide();
+    let _ = app.emit_to(label.clone(), "note:flush-now", ());
+    let handle = app.clone();
+    let id = note_id.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(PARK_DELAY_MS));
+        if let Some(win) = handle.get_webview_window(&label) {
+            if !win.is_visible().unwrap_or(true) {
+                park_note_window(&handle, &id);
+            }
+        }
+    });
+}
+
+/// The monitor a docked note's edge tab sits on, in logical px.
+fn dock_monitor_rect(app: &AppHandle, note: &NoteRecord) -> (f64, f64, f64, f64) {
+    let cx = note.window.x + DOCK_WIDTH * 0.5;
+    let cy = note.window.y + DOCK_HEIGHT * 0.5;
+    if let Ok(monitors) = app.available_monitors() {
+        if let Some(m) = monitors.iter().find(|m| {
+            let (mx, my, mw, mh) = monitor_logical_rect(m);
+            cx >= mx && cx < mx + mw && cy >= my && cy < my + mh
+        }) {
+            return monitor_logical_rect(m);
+        }
+    }
+    app.primary_monitor()
+        .ok()
+        .flatten()
+        .as_ref()
+        .map(monitor_logical_rect)
+        .unwrap_or((0.0, 0.0, 1920.0, 1080.0))
+}
+
+/// Where a docked note opens out beside its edge: its pre-dock size, level with its tab.
+fn edge_open_bounds(app: &AppHandle, note: &NoteRecord, side: DockSide) -> (f64, f64, f64, f64) {
+    let (mx, my, mw, mh) = dock_monitor_rect(app, note);
+    let bounds = note.window.pre_dock_bounds;
+    let width = bounds
+        .map(|b| b.width)
+        .unwrap_or(note.window.width)
+        .max(MIN_NOTE_WIDTH)
+        .min(mw);
+    let height = bounds
+        .map(|b| b.height)
+        .unwrap_or(note.window.height)
+        .max(MIN_NOTE_HEIGHT)
+        .min(mh);
+    let x = match side {
+        DockSide::Left => mx,
+        DockSide::Right => (mx + mw - width).max(mx),
+    };
+    // Open level with the tab, nudged up only as far as needed to stay on screen
+    let y = note.window.y.clamp(my, (my + mh - height).max(my));
+    (x, y, width, height)
 }
 
 /// Starts a single lightweight background thread that flushes debounced Move/Resize
@@ -207,23 +300,54 @@ fn clamp_bounds_to_monitor(app: &AppHandle, x: f64, y: f64, width: f64, height: 
 pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String> {
     let label = note_window_label(&note.id);
 
+    let state = app.state::<AppState>();
+
+    if let Some(rails) = app.try_state::<rail::RailState>() {
+        rails.unhide(&note.id);
+    }
+
     if let Some(existing) = app.get_webview_window(&label) {
+        if let Some(side) = note.window.dock_side {
+            // A window still waiting to be freed (just docked or tucked) may sit at its old
+            // free-note place: put it beside its edge before showing it. Marked open first
+            // so these moves are not saved over the tab position.
+            state.set_dock_open(&note.id, true);
+            let (x, y, w, h) = edge_open_bounds(app, note, side);
+            let _ = existing.set_resizable(false);
+            let _ = existing.set_min_size(Some(Size::Logical(LogicalSize::new(
+                MIN_NOTE_WIDTH,
+                MIN_NOTE_HEIGHT,
+            ))));
+            let _ = existing.set_size(Size::Logical(LogicalSize::new(w, h)));
+            let _ = existing.set_position(Position::Logical(LogicalPosition::new(x, y)));
+            let _ = existing.set_always_on_top(true);
+            rail::request_sync(app);
+        }
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
         return Ok(());
     }
+    if let Some(rails) = app.try_state::<rail::RailState>() {
+        rails.take_parked(&note.id);
+    }
 
-    let is_docked = note.window.dock_side.is_some();
+    // A docked note only gets a window while it is opened out beside its edge;
+    // when tucked, its tab is drawn by the shared edge rail instead.
+    let dock_open_bounds = note
+        .window
+        .dock_side
+        .map(|side| edge_open_bounds(app, note, side));
+    let is_docked = dock_open_bounds.is_some();
     let is_collapsed = note.window.is_collapsed && !is_docked;
 
-    let (width, height, min_w, min_h) = if is_docked {
-        (DOCK_WIDTH, DOCK_HEIGHT, DOCK_WIDTH, 120.0)
+    let (width, height, min_w, min_h) = if let Some((_, _, w, h)) = dock_open_bounds {
+        (w, h, MIN_NOTE_WIDTH, MIN_NOTE_HEIGHT)
     } else if is_collapsed {
         (
-            note.window.width.max(MIN_NOTE_WIDTH),
+            COLLAPSED_WIDTH,
             COLLAPSED_HEIGHT,
-            MIN_NOTE_WIDTH,
+            COLLAPSED_WIDTH,
             COLLAPSED_HEIGHT,
         )
     } else {
@@ -235,7 +359,14 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         )
     };
 
-    let (x, y) = clamp_bounds_to_monitor(app, note.window.x, note.window.y, width, height);
+    let (x, y) = match dock_open_bounds {
+        Some((dx, dy, _, _)) => (dx, dy),
+        None => clamp_bounds_to_monitor(app, note.window.x, note.window.y, width, height),
+    };
+    if is_docked {
+        // Before the window exists, so its first Move/Resize events are not persisted
+        state.set_dock_open(&note.id, true);
+    }
 
     let title = if note.title.trim().is_empty() {
         "Stash Note".to_string()
@@ -258,7 +389,13 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         .always_on_top(note.window.is_pinned || is_docked)
         .resizable(!is_docked && !is_collapsed)
         .build()
-        .map_err(|e| format!("Failed to create note window: {e}"))?;
+        .map_err(|e| {
+            state.set_dock_open(&note.id, false);
+            format!("Failed to create note window: {e}")
+        })?;
+    if is_docked {
+        rail::request_sync(app);
+    }
 
     apply_window_vibrancy(&window);
     schedule_reveal_fallback(app, label.clone(), true);
@@ -282,6 +419,9 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
                 let ly = pos.y as f64 / scale;
 
                 let state = app_handle.state::<AppState>();
+                if state.is_dock_open(&tracked_id) {
+                    return;
+                }
                 state.schedule_window_position(&tracked_id, lx, ly);
             }
         }
@@ -298,6 +438,9 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
                 let lh = size.height as f64 / scale;
 
                 let state = app_handle.state::<AppState>();
+                if state.is_dock_open(&tracked_id) {
+                    return;
+                }
                 state.schedule_window_size(&tracked_id, lw, lh);
             }
         }
@@ -320,10 +463,36 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
                 let _ = win.emit("note:files-dropped", items);
             }
         }
+        WindowEvent::CloseRequested { api, .. } => {
+            // A "keep open" note ignores OS-level close requests such as Alt+F4.
+            // App-driven closes (archive, trash, delete, the X button after keep-open is off)
+            // first mark the note closed, archived or trashed, so they are let through.
+            let state = app_handle.state::<AppState>();
+            if state.is_exiting.load(Ordering::SeqCst) {
+                return;
+            }
+            let parked = app_handle
+                .try_state::<rail::RailState>()
+                .map_or(false, |rails| rails.is_parked(&tracked_id));
+            if parked {
+                // Closed by the app (hide all, tuck, dock): the note itself stays open
+                return;
+            }
+            if let Ok(Some(note)) = state.db.get_note(&tracked_id) {
+                let keep = note.window.keep_open
+                    && note.window.is_open
+                    && !note.is_archived
+                    && note.deleted_at.is_none();
+                if keep {
+                    api.prevent_close();
+                }
+            }
+        }
         WindowEvent::Destroyed => {
             // Flush any pending Move/Resize before closing or exiting so last geometry is never lost.
             let state = app_handle.state::<AppState>();
             state.flush_window_geometry(&tracked_id);
+            state.set_dock_open(&tracked_id, false);
             state
                 .window_open_generation
                 .lock()
@@ -331,6 +500,14 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
                 .remove(&tracked_label);
             // Preserve `is_open = true` during app exit / OS reboot so notes reopen automatically.
             if state.is_exiting.load(Ordering::SeqCst) {
+                return;
+            }
+            // Freed by the app, not closed by the user: the note stays open
+            let parked = app_handle
+                .try_state::<rail::RailState>()
+                .map_or(false, |rails| rails.take_parked(&tracked_id));
+            if parked {
+                rail::request_sync(&app_handle);
                 return;
             }
             let _ = state.db.set_window_open(&tracked_id, false);
@@ -358,11 +535,72 @@ pub fn restore_open_windows(app: &AppHandle) -> Result<(), String> {
         .filter(|n| n.window.is_open && !n.is_archived && n.deleted_at.is_none())
         .collect();
 
-    for note in open_notes {
-        let _ = open_note_window(app, &note);
-    }
+    // At startup every note left open comes back (no window limit here)
+    reopen_open_notes(app, open_notes, usize::MAX);
+    rail::request_sync(app);
 
     Ok(())
+}
+
+/// At most this many note windows are brought back by "show hidden notes".
+/// Each window is a WebView of its own (~40 MB), so hundreds would cost gigabytes.
+pub const MAX_REOPENED_WINDOWS: usize = 10;
+
+/// Which free notes get their window back: the ones already on screen, then the most
+/// recently edited, up to `limit` windows in all. Returns (reopen, close) note indexes.
+fn pick_notes_to_reopen(notes: &[(bool, &str)], limit: usize) -> (Vec<usize>, Vec<usize>) {
+    let mut order: Vec<usize> = (0..notes.len()).collect();
+    // On-screen first, then newest `updated_at` (ISO-8601 strings sort by time)
+    order.sort_by(|&a, &b| {
+        notes[b]
+            .0
+            .cmp(&notes[a].0)
+            .then_with(|| notes[b].1.cmp(notes[a].1))
+    });
+    let mut reopen = Vec::new();
+    let mut close = Vec::new();
+    for idx in order {
+        // A window that is still on screen is never taken away, even past the limit
+        if notes[idx].0 || reopen.len() < limit {
+            reopen.push(idx);
+        } else {
+            close.push(idx);
+        }
+    }
+    (reopen, close)
+}
+
+/// Brings back notes marked open. Docked notes return as tabs on their edge rail (one shared
+/// window per edge). Free notes get windows, at most `limit`; the rest are marked closed,
+/// so the Hub shows them as closed and the next start does not open them.
+fn reopen_open_notes(app: &AppHandle, notes: Vec<NoteRecord>, limit: usize) {
+    let state = app.state::<AppState>();
+    let free: Vec<NoteRecord> = notes
+        .into_iter()
+        .filter(|n| n.window.dock_side.is_none())
+        .collect();
+    let keys: Vec<(bool, &str)> = free
+        .iter()
+        .map(|n| {
+            let on_screen = app
+                .get_webview_window(&note_window_label(&n.id))
+                .map_or(false, |w| w.is_visible().unwrap_or(false));
+            (on_screen, n.updated_at.as_str())
+        })
+        .collect();
+    let (reopen, close) = pick_notes_to_reopen(&keys, limit);
+
+    for idx in reopen {
+        let _ = open_note_window(app, &free[idx]);
+    }
+    for idx in close {
+        let id = &free[idx].id;
+        let _ = state.db.set_window_open(id, false);
+        // A hidden window still waiting to be freed goes away with it
+        if let Some(win) = app.get_webview_window(&note_window_label(id)) {
+            let _ = win.close();
+        }
+    }
 }
 
 pub fn create_and_open_note(app: &AppHandle) -> Result<NoteRecord, String> {
@@ -408,6 +646,25 @@ pub fn set_note_locked(app: &AppHandle, note_id: &str, locked: bool) -> Result<N
     Ok(record)
 }
 
+pub fn set_note_keep_open(
+    app: &AppHandle,
+    note_id: &str,
+    keep_open: bool,
+) -> Result<NoteRecord, String> {
+    let state = app.state::<AppState>();
+    state.flush_window_geometry(note_id);
+    let mut record = state
+        .db
+        .get_note(note_id)?
+        .ok_or_else(|| "Note not found".to_string())?;
+
+    record.window.keep_open = keep_open;
+    state.db.update_window_state(note_id, &record.window)?;
+
+    emit_note_updated(app, &record);
+    Ok(record)
+}
+
 pub fn set_note_collapsed(
     app: &AppHandle,
     note_id: &str,
@@ -428,13 +685,14 @@ pub fn set_note_collapsed(
 
     if record.window.dock_side.is_some() {
         was_docked = true;
+        state.set_dock_open(note_id, false);
         record.window.dock_side = None;
         if let Some(bounds) = record.window.pre_dock_bounds.take() {
             let (cx, cy) = clamp_bounds_to_monitor(
                 app,
                 bounds.x,
                 bounds.y,
-                bounds.width,
+                if collapsed { COLLAPSED_WIDTH } else { bounds.width },
                 if collapsed { COLLAPSED_HEIGHT } else { bounds.height },
             );
             record.window.x = cx;
@@ -448,7 +706,7 @@ pub fn set_note_collapsed(
     let (target_width, target_height) = if collapsed && !record.window.is_collapsed {
         record.window.pre_collapse_height = Some(record.window.height.max(MIN_NOTE_HEIGHT));
         record.window.is_collapsed = true;
-        (record.window.width.max(MIN_NOTE_WIDTH), COLLAPSED_HEIGHT)
+        (COLLAPSED_WIDTH, COLLAPSED_HEIGHT)
     } else if !collapsed && record.window.is_collapsed {
         record.window.is_collapsed = false;
         let restored_h = record
@@ -460,20 +718,32 @@ pub fn set_note_collapsed(
         record.window.height = restored_h;
         (record.window.width.max(MIN_NOTE_WIDTH), restored_h)
     } else {
-        let h = if record.window.is_collapsed {
-            COLLAPSED_HEIGHT
+        if record.window.is_collapsed {
+            (COLLAPSED_WIDTH, COLLAPSED_HEIGHT)
         } else {
-            record.window.height.max(MIN_NOTE_HEIGHT)
-        };
-        (record.window.width.max(MIN_NOTE_WIDTH), h)
+            (
+                record.window.width.max(MIN_NOTE_WIDTH),
+                record.window.height.max(MIN_NOTE_HEIGHT),
+            )
+        }
     };
 
     state.db.update_window_state(note_id, &record.window)?;
 
+    if was_docked && win.is_none() {
+        // Collapsing a tucked tab turns it back into an ordinary (collapsed) note window
+        record.window.is_open = true;
+        state.db.set_window_open(note_id, true)?;
+        open_note_window(app, &record)?;
+    }
+
     if let Some(win) = win {
+        if was_docked {
+            let _ = win.show();
+        }
         if collapsed {
             let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
-                MIN_NOTE_WIDTH,
+                COLLAPSED_WIDTH,
                 COLLAPSED_HEIGHT,
             ))));
             let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
@@ -513,16 +783,6 @@ pub fn set_note_docked(
     let label = note_window_label(note_id);
     let win = app.get_webview_window(&label);
 
-    let monitor = win
-        .as_ref()
-        .and_then(|w| w.current_monitor().ok().flatten())
-        .or_else(|| app.primary_monitor().ok().flatten());
-
-    let (mx, my, mw, mh) = monitor
-        .as_ref()
-        .map(monitor_logical_rect)
-        .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
-
     let state = app.state::<AppState>();
     state.flush_window_geometry(note_id);
     let mut record = state
@@ -530,7 +790,26 @@ pub fn set_note_docked(
         .get_note(note_id)?
         .ok_or_else(|| "Note not found".to_string())?;
 
-    let (target_x, target_y, target_w, target_h) = match side {
+    // The screen the note is on: its window's, or for a tucked tab the tab's
+    let (mx, my, mw, mh) = match win.as_ref().and_then(|w| w.current_monitor().ok().flatten()) {
+        Some(m) => monitor_logical_rect(&m),
+        None if record.window.dock_side.is_some() => dock_monitor_rect(app, &record),
+        None => app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .as_ref()
+            .map(monitor_logical_rect)
+            .unwrap_or((0.0, 0.0, 1920.0, 1080.0)),
+    };
+
+    // Docking, undocking or switching edges never leaves the note opened beside an edge
+    state.set_dock_open(note_id, false);
+    if let Some(rails) = app.try_state::<rail::RailState>() {
+        rails.unhide(note_id);
+    }
+
+    match side {
         Some(dock_side) => {
             if record.window.dock_side.is_none() {
                 let restored_h = if record.window.is_collapsed {
@@ -550,24 +829,24 @@ pub fn set_note_docked(
                 });
             }
 
-            let dock_x = match dock_side {
+            record.window.dock_side = Some(dock_side);
+            record.window.is_collapsed = false;
+            record.window.x = match dock_side {
                 DockSide::Left => mx,
                 DockSide::Right => (mx + mw - DOCK_WIDTH).max(mx),
             };
-            let dock_y = record
-                .window
-                .y
-                .clamp(my + 48.0, (my + mh - DOCK_HEIGHT - 48.0).max(my + 48.0));
+            record.window.y = record.window.y.clamp(
+                my + rail::DOCK_EDGE_MARGIN,
+                (my + mh - DOCK_HEIGHT - rail::DOCK_EDGE_MARGIN).max(my + rail::DOCK_EDGE_MARGIN),
+            );
+            state.db.update_window_state(note_id, &record.window)?;
 
-            record.window.dock_side = Some(dock_side);
-            record.window.is_collapsed = false;
-            record.window.x = dock_x;
-            record.window.y = dock_y;
-
-            (dock_x, dock_y, DOCK_WIDTH, DOCK_HEIGHT)
+            // The note becomes a tab on the shared edge rail: its own window is freed
+            park_note_window_soon(app, note_id);
         }
         None => {
             record.window.dock_side = None;
+            record.window.is_open = true;
             let bounds = record.window.pre_dock_bounds.take().unwrap_or(WindowBounds {
                 x: mx + 120.0,
                 y: my + 120.0,
@@ -580,33 +859,68 @@ pub fn set_note_docked(
             record.window.y = cy;
             record.window.width = bounds.width;
             record.window.height = bounds.height;
-            (cx, cy, bounds.width, bounds.height)
-        }
-    };
+            state.db.update_window_state(note_id, &record.window)?;
+            state.db.set_window_open(note_id, true)?;
 
-    state.db.update_window_state(note_id, &record.window)?;
-
-    if let Some(win) = win {
-        if side.is_some() {
-            let _ = win.set_resizable(false);
-            let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(DOCK_WIDTH, 120.0))));
-            let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
-            let _ = win.set_position(Position::Logical(LogicalPosition::new(target_x, target_y)));
-            let _ = win.set_always_on_top(true);
-        } else {
-            let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
-                MIN_NOTE_WIDTH,
-                MIN_NOTE_HEIGHT,
-            ))));
-            let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
-            let _ = win.set_position(Position::Logical(LogicalPosition::new(target_x, target_y)));
-            let _ = win.set_resizable(true);
-            let _ = win.set_always_on_top(record.window.is_pinned);
-            let _ = win.set_focus();
+            match win {
+                // Opened beside its edge: the same window becomes a free note
+                Some(win) => {
+                    let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
+                        MIN_NOTE_WIDTH,
+                        MIN_NOTE_HEIGHT,
+                    ))));
+                    let _ = win.set_size(Size::Logical(LogicalSize::new(bounds.width, bounds.height)));
+                    let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
+                    let _ = win.set_resizable(true);
+                    let _ = win.set_always_on_top(record.window.is_pinned);
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+                // Detached straight from its tab: it gets a window again
+                None => open_note_window(app, &record)?,
+            }
         }
     }
 
     emit_note_updated(app, &record);
+    Ok(record)
+}
+
+/// Opens a docked note out beside its edge (`open = true`) or tucks it back into its tab.
+/// The note stays docked throughout. While open it has a window of its own; tucked, the
+/// window is freed and the edge rail draws its tab.
+pub fn set_note_dock_open(
+    app: &AppHandle,
+    note_id: &str,
+    open: bool,
+) -> Result<NoteRecord, String> {
+    let state = app.state::<AppState>();
+    state.flush_window_geometry(note_id);
+    let mut record = state
+        .db
+        .get_note(note_id)?
+        .ok_or_else(|| "Note not found".to_string())?;
+
+    if record.window.dock_side.is_none() {
+        state.set_dock_open(note_id, false);
+        return Ok(record);
+    }
+
+    if open {
+        if !record.window.is_open {
+            record.window.is_open = true;
+            state.db.set_window_open(note_id, true)?;
+        }
+        open_note_window(app, &record)?;
+    } else {
+        state.set_dock_open(note_id, false);
+        if let Some(rails) = app.try_state::<rail::RailState>() {
+            rails.unhide(note_id);
+        }
+        park_note_window_soon(app, note_id);
+    }
+    rail::request_sync(app);
+
     Ok(record)
 }
 
@@ -623,46 +937,96 @@ pub fn close_note_window(app: &AppHandle, note_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Brings back the notes hidden by "hide all": the ones still marked open, at most
+/// `MAX_REOPENED_WINDOWS` windows (newest first). Notes the user closed stay closed.
+/// With no open note at all it opens the Hub instead.
 pub fn show_all_notes(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let active_notes: Vec<NoteRecord> = state
+    // Cancels any window still waiting to be freed by a recent "hide all"
+    state.hide_generation.fetch_add(1, Ordering::SeqCst);
+    if let Some(rails) = app.try_state::<rail::RailState>() {
+        rails.unhide_all();
+    }
+    let open_notes: Vec<NoteRecord> = state
         .db
         .list_notes()?
         .into_iter()
-        .filter(|n| !n.is_archived && n.deleted_at.is_none())
+        .filter(|n| n.window.is_open && !n.is_archived && n.deleted_at.is_none())
         .collect();
 
-    if active_notes.is_empty() {
-        let _ = create_and_open_note(app)?;
-        return Ok(());
+    if open_notes.is_empty() {
+        return open_hub_window(app);
     }
 
-    for mut note in active_notes {
-        note.window.is_open = true;
-        let _ = state.db.set_window_open(&note.id, true);
-        let _ = open_note_window(app, &note);
+    // Docked notes are tabs on their edge rail. Only a note that is opened beside its edge
+    // gets its window back; a tucked note's hidden window is about to be freed.
+    for note in open_notes.iter().filter(|n| n.window.dock_side.is_some()) {
+        if state.is_dock_open(&note.id) {
+            if let Some(win) = app.get_webview_window(&note_window_label(&note.id)) {
+                let _ = win.show();
+            }
+        }
     }
+    reopen_open_notes(app, open_notes, MAX_REOPENED_WINDOWS);
 
     emit_notes_changed(app);
     Ok(())
 }
 
+/// Hides every note and edge tab. The windows are then freed (memory goes back to the
+/// system); the notes stay open and return with "show all" or at the next start.
 pub fn hide_all_notes(app: &AppHandle) -> Result<(), String> {
-    if let Some(state) = app.try_state::<AppState>() {
-        state.hide_generation.fetch_add(1, Ordering::SeqCst);
+    let Some(state) = app.try_state::<AppState>() else {
+        return Ok(());
+    };
+    let generation = state.hide_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Some(rails) = app.try_state::<rail::RailState>() {
+        // Hide today's tabs only: a note docked or tucked later still shows its tab
+        let docked: Vec<String> = state
+            .db
+            .list_docked_tabs()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|tab| tab.id)
+            .collect();
+        rails.hide_tabs(docked);
     }
-    let labels: Vec<String> = app
+    let note_ids: Vec<String> = app
         .webview_windows()
         .keys()
-        .filter(|k| k.starts_with("note-"))
-        .cloned()
+        .filter_map(|k| k.strip_prefix("note-").map(str::to_string))
         .collect();
 
-    for label in labels {
-        if let Some(win) = app.get_webview_window(&label) {
+    for note_id in &note_ids {
+        if let Some(win) = app.get_webview_window(&note_window_label(note_id)) {
             let _ = win.hide();
+            // Let the note save what was just typed before its window goes away
+            let _ = app.emit_to(note_window_label(note_id), "note:flush-now", ());
         }
     }
+    rail::request_sync(app);
+
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(PARK_DELAY_MS));
+        let Some(state) = handle.try_state::<AppState>() else {
+            return;
+        };
+        // "Show all" (or another "hide all") came in between: leave the windows to it
+        if state.hide_generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        for note_id in note_ids {
+            let Some(win) = handle.get_webview_window(&note_window_label(&note_id)) else {
+                continue;
+            };
+            if win.is_visible().unwrap_or(true) {
+                continue;
+            }
+            state.set_dock_open(&note_id, false);
+            park_note_window(&handle, &note_id);
+        }
+    });
     Ok(())
 }
 
@@ -700,6 +1064,9 @@ pub fn apply_bulk_note_style(
 fn find_monitor_rect_for_note(app: &AppHandle, note: &NoteRecord, win: Option<&WebviewWindow>) -> (f64, f64, f64, f64) {
     if let Some(m) = win.and_then(|w| w.current_monitor().ok().flatten()) {
         return monitor_logical_rect(&m);
+    }
+    if note.window.dock_side.is_some() {
+        return dock_monitor_rect(app, note);
     }
 
     let cx = note.window.x + note.window.width.max(MIN_NOTE_WIDTH) * 0.5;
@@ -814,17 +1181,12 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
             };
 
             state.db.update_window_state(&record.id, &record.window)?;
+            state.set_dock_open(&record.id, false);
 
-            if let Some(win) = win {
-                if side.is_some() {
-                    let _ = win.set_resizable(false);
-                    let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(DOCK_WIDTH, 120.0))));
-                    let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
-                    let _ = win.set_position(Position::Logical(LogicalPosition::new(
-                        target_x, target_y,
-                    )));
-                    let _ = win.set_always_on_top(true);
-                } else {
+            match (side, win) {
+                // Tabs live on the shared edge rail: the note's own window is freed
+                (Some(_), _) => park_note_window_soon(app, &record.id),
+                (None, Some(win)) => {
                     let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
                         MIN_NOTE_WIDTH,
                         MIN_NOTE_HEIGHT,
@@ -835,6 +1197,11 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
                     )));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
+                    let _ = win.show();
+                }
+                // A tucked tab turns back into a free note with a window of its own
+                (None, None) => {
+                    let _ = open_note_window(app, &record);
                 }
             }
 
@@ -925,4 +1292,29 @@ pub fn trash_note(app: &AppHandle, note_id: &str) -> Result<NoteRecord, String> 
 
     emit_note_updated(app, &record);
     Ok(record)
+}
+
+#[cfg(test)]
+mod reopen_tests {
+    use super::pick_notes_to_reopen;
+
+    #[test]
+    fn reopens_newest_notes_up_to_the_limit_and_keeps_on_screen_ones() {
+        let notes = [
+            (false, "2026-12-01T10:00:00.000Z"),
+            (false, "2026-12-09T10:00:00.000Z"),
+            (true, "2026-01-01T10:00:00.000Z"),
+            (false, "2026-12-05T10:00:00.000Z"),
+        ];
+        let (reopen, close) = pick_notes_to_reopen(&notes, 2);
+        // On-screen window first, then the newest hidden one
+        assert_eq!(reopen, vec![2, 1]);
+        assert_eq!(close, vec![3, 0]);
+
+        // A window still on screen is never closed, even past the limit
+        let crowded = [(true, "a"), (true, "b"), (false, "c")];
+        let (reopen, close) = pick_notes_to_reopen(&crowded, 1);
+        assert_eq!(reopen.len(), 2);
+        assert_eq!(close, vec![2]);
+    }
 }

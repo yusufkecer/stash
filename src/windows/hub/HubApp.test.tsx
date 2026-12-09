@@ -35,6 +35,28 @@ describe("HubApp — notes library, search, archive, trash, autostart and backup
     ).toBeInTheDocument();
   });
 
+  it("uses the backend full-text search results to filter the list", async () => {
+    const user = userEvent.setup();
+    const backend = await stashApi.createNote({ title: "Backend Planı" });
+    // Backend says only this note matches, even though the local preview text would not
+    const search = vi.spyOn(stashApi, "searchNotes").mockResolvedValue([backend.id]);
+
+    render(<HubApp />);
+    expect(await screen.findByText("Stash'e Hoş Geldin")).toBeInTheDocument();
+
+    await user.type(
+      screen.getByPlaceholderText("Tüm not ve sekmelerde ara... (Ctrl+F)"),
+      "uzun metnin sonundaki kelime"
+    );
+
+    await waitFor(() => {
+      expect(search).toHaveBeenCalledWith("uzun metnin sonundaki kelime");
+      expect(screen.getByText("Backend Planı")).toBeInTheDocument();
+      expect(screen.queryByText("Stash'e Hoş Geldin")).not.toBeInTheDocument();
+    });
+    search.mockRestore();
+  });
+
   it("creates a new note and moves notes across Active -> Archive -> Trash -> Restore -> Empty Trash", async () => {
     const user = userEvent.setup();
     render(<HubApp />);

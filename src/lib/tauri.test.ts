@@ -20,6 +20,21 @@ vi.mock("@tauri-apps/api/window", () => ({
     minimize: vi.fn().mockResolvedValue(undefined),
     listen: vi.fn().mockResolvedValue(() => {}),
   }),
+  currentMonitor: vi.fn().mockResolvedValue(null),
+  availableMonitors: vi.fn().mockResolvedValue([]),
+  cursorPosition: vi.fn().mockResolvedValue({ x: 0, y: 0 }),
+  PhysicalPosition: class {
+    constructor(
+      public x: number,
+      public y: number
+    ) {}
+  },
+  LogicalPosition: class {
+    constructor(
+      public x: number,
+      public y: number
+    ) {}
+  },
 }));
 
 import { stashApi, toDisplayAssetUrl } from "./tauri";
@@ -207,7 +222,7 @@ describe("stashApi — offline mock lifecycle", () => {
     expect(loaded.title).toBe("Yedekten Gelen");
     expect(loaded.window.is_open).toBe(false);
 
-    expect(await stashApi.getHubTheme()).toBe("midnight");
+    expect(await stashApi.getHubTheme()).toBe("amber");
     expect(await stashApi.setHubTheme("sage")).toBe("sage");
     expect(await stashApi.getHubTheme()).toBe("sage");
 

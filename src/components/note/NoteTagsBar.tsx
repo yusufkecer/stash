@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Hash, Plus, X } from "lucide-react";
+import { Hash, X } from "lucide-react";
 
 import { foldForMatch, getMessages, type AppLocale } from "@/lib/i18n";
 import { normalizeTagClient } from "@/lib/tauri";
@@ -12,7 +12,6 @@ interface NoteTagsBarProps {
   suggestions: string[];
   isLocked: boolean;
   isAdding: boolean;
-  onStartAdding: () => void;
   onStopAdding: () => void;
   onUpdateTags: (nextTags: string[]) => void;
 }
@@ -24,7 +23,6 @@ export function NoteTagsBar({
   suggestions,
   isLocked,
   isAdding,
-  onStartAdding,
   onStopAdding,
   onUpdateTags,
 }: NoteTagsBarProps) {
@@ -73,6 +71,11 @@ export function NoteTagsBar({
     onUpdateTags(tags.filter((t) => t !== target));
   };
 
+  // Tags are added from the "#" button in the editor toolbar, so an empty bar takes no space
+  if (tags.length === 0 && !(isAdding && !isLocked)) {
+    return null;
+  }
+
   return (
     <div className="mt-1.5 flex shrink-0 flex-wrap items-center gap-1 select-none">
       {tags.map((tag) => (
@@ -99,19 +102,6 @@ export function NoteTagsBar({
           )}
         </span>
       ))}
-
-      {!isLocked && !isAdding && tags.length < 10 && (
-        <button
-          type="button"
-          onClick={onStartAdding}
-          title={locale === "en" ? "Add new tag" : "Etiket ekle"}
-          className="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-[10.5px] opacity-60 transition-opacity hover:opacity-100"
-          style={{ color: theme.muted }}
-        >
-          <Plus size={10} />
-          {t.tagButtonLabel}
-        </button>
-      )}
 
       {!isLocked && isAdding && (
         <div className="relative inline-flex items-center">

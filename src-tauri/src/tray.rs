@@ -19,7 +19,7 @@ fn tray_labels(locale: &str) -> (&'static str, &'static str, &'static str, &'sta
             "New Note (Ctrl+Shift+N)",
             "Note from Clipboard (Alt+Shift+V)",
             "Notes Manager (Hub)",
-            "Show All Notes",
+            "Show Hidden Notes",
             "Hide All Notes",
             "Quit",
         )
@@ -29,7 +29,7 @@ fn tray_labels(locale: &str) -> (&'static str, &'static str, &'static str, &'sta
             "Yeni Not (Ctrl+Shift+N)",
             "Panodan Not Oluştur (Alt+Shift+V)",
             "Not Yöneticisi (Hub)",
-            "Tüm Notları Göster",
+            "Gizlenen Notları Göster",
             "Tüm Notları Gizle",
             "Çıkış",
         )
@@ -125,22 +125,11 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
                 ..
             } = event
             {
-                let app = tray.app_handle();
-                let mut focused_any = false;
-                for (label, win) in app.webview_windows() {
-                    if label.starts_with("note-") {
-                        let _ = win.unminimize();
-                        let _ = win.show();
-                        let _ = win.set_focus();
-                        focused_any = true;
-                    }
-                }
-                if !focused_any {
-                    let handle = app.clone();
-                    std::thread::spawn(move || {
-                        let _ = windows::show_all_notes(&handle);
-                    });
-                }
+                // Left click opens only the Hub; notes are shown via "Show Hidden Notes" in the menu.
+                let handle = tray.app_handle().clone();
+                std::thread::spawn(move || {
+                    let _ = windows::open_hub_window(&handle);
+                });
             }
         });
 

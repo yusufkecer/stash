@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="src-tauri/icons/128x128.png" width="84" height="84" alt="Stash Logo" />
+
 # Stash
 
 **Modern, ultra-lightweight, 100% offline Windows desktop sticky notes.**  
