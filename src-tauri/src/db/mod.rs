@@ -1550,7 +1550,17 @@ mod tests {
         let mut docked = sample_note("dock1", "Kenar", now);
         docked.window.dock_side = Some(DockSide::Right);
         docked.window.y = 300.0;
+        docked.reminder_at = Some("2026-12-10T09:00:00.000Z".to_string());
+        docked.reminder_notified = false;
         db.upsert_note(&docked).unwrap();
+
+        // A reminder that already went off no longer rings the tab's bell
+        let mut rung = sample_note("dock4", "Çaldı", now);
+        rung.window.dock_side = Some(DockSide::Top);
+        rung.window.x = 500.0;
+        rung.reminder_at = Some("2026-12-09T09:00:00.000Z".to_string());
+        rung.reminder_notified = true;
+        db.upsert_note(&rung).unwrap();
 
         let mut closed = sample_note("dock2", "Kapalı", now);
         closed.window.dock_side = Some(DockSide::Left);
@@ -1566,12 +1576,17 @@ mod tests {
         free.window.dock_side = None;
         db.upsert_note(&free).unwrap();
 
-        let tabs = db.list_docked_tabs().unwrap();
-        assert_eq!(tabs.len(), 1);
+        let mut tabs = db.list_docked_tabs().unwrap();
+        tabs.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(tabs.len(), 2);
         assert_eq!(tabs[0].id, "dock1");
         assert_eq!(tabs[0].side, DockSide::Right);
         assert_eq!(tabs[0].y, 300.0);
         assert_eq!(tabs[0].title, "Kenar");
+        assert!(tabs[0].has_reminder);
+        assert_eq!(tabs[1].id, "dock4");
+        assert_eq!(tabs[1].side, DockSide::Top);
+        assert!(!tabs[1].has_reminder);
 
         let _ = std::fs::remove_file(&path);
     }

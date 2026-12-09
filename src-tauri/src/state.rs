@@ -42,6 +42,9 @@ pub struct AppState {
     dock_open: Mutex<HashSet<String>>,
     /// Note windows created but not yet shown by their page (still loading and painting).
     starting_windows: Mutex<HashSet<String>>,
+    /// Bumped whenever a note window is set to be freed or kept: a delayed free only goes
+    /// ahead if nothing (opening the note, detaching it) came in between.
+    park_generation: Mutex<HashMap<String, u64>>,
     pub pending_geometry: Arc<(Mutex<HashMap<String, PendingGeometry>>, Condvar)>,
     cascade_index: Mutex<u32>,
 }
@@ -57,6 +60,7 @@ impl AppState {
             window_open_generation: Mutex::new(HashMap::new()),
             dock_open: Mutex::new(HashSet::new()),
             starting_windows: Mutex::new(HashSet::new()),
+            park_generation: Mutex::new(HashMap::new()),
             pending_geometry: Arc::new((Mutex::new(HashMap::new()), Condvar::new())),
             cascade_index: Mutex::new(0),
         }
@@ -100,6 +104,24 @@ impl AppState {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .contains(label)
+    }
+
+    /// Starts a new park attempt for this note (or cancels a pending one): returns the
+    /// generation the attempt must still see when it goes ahead.
+    pub fn bump_park_generation(&self, note_id: &str) -> u64 {
+        let mut map = self.park_generation.lock().unwrap_or_else(|p| p.into_inner());
+        let gen = map.entry(note_id.to_string()).or_insert(0);
+        *gen += 1;
+        *gen
+    }
+
+    pub fn park_generation(&self, note_id: &str) -> u64 {
+        self.park_generation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(note_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn set_dock_open(&self, note_id: &str, open: bool) {

@@ -275,10 +275,13 @@ export function NoteApp() {
     revealedRef.current = true;
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        // A docked note opened beside its edge slides out once its window is showing
+        // A docked note opened beside its edge slides out once its window is showing (one
+        // tucked away meanwhile stays hidden, drawn tucked, until it is opened again)
         void stashApi
           .revealCurrentWindow()
-          .then(() => playDockInRef.current())
+          .then((shown) => {
+            if (shown !== false) playDockInRef.current();
+          })
           .catch(() => {});
       });
     });
@@ -722,6 +725,11 @@ export function NoteApp() {
   };
 
   const handleDock = async (side: DockSide) => {
+    // Already on that edge: just tuck it back into its tab
+    if (note.window.dock_side === side) {
+      tuckToEdge();
+      return;
+    }
     setIsPaletteOpen(false);
     setIsSearchOpen(false);
     const reduceMotion =
@@ -1179,9 +1187,7 @@ export function NoteApp() {
     </div>
   );
 
-  if (!dock_side) return shell;
-
-  const dockedHeader = (
+  const dockedHeader = dock_side && (
     <DockedNoteHeader
       theme={theme}
       locale={locale}
@@ -1211,16 +1217,18 @@ export function NoteApp() {
       onClose={() => void handleCloseNote()}
     />
   );
-  // Opened out of its edge tab: header chips over the note, which sits flush with the edge
+  // Opened out of its edge tab: header chips over the note, which sits flush with the edge.
+  // A free note uses the same frame without the chips, so docking or detaching keeps the
+  // note (and its editor's undo history and caret) mounted.
   return (
     <div
-      data-testid="dock-frame"
+      data-testid={dock_side ? "dock-frame" : undefined}
       onAnimationEnd={(e) => {
         if (e.target !== e.currentTarget) return;
         setDockPhase((phase) => (phase === "in" ? "open" : phase));
       }}
       className={`flex h-full w-full flex-col ${frameAnimationClass}`}
-      style={{ color: theme.text }}
+      style={dock_side ? { color: theme.text } : undefined}
     >
       {dockedHeader}
       <div className="min-h-0 flex-1">{shell}</div>

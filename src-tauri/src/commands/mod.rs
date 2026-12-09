@@ -859,8 +859,8 @@ pub fn move_rail_tab(
 }
 
 #[tauri::command]
-pub fn reveal_window(app: AppHandle, window: tauri::WebviewWindow) {
-    windows::reveal_window(&app, &window);
+pub fn reveal_window(app: AppHandle, window: tauri::WebviewWindow) -> bool {
+    windows::reveal_window(&app, &window)
 }
 
 #[tauri::command]

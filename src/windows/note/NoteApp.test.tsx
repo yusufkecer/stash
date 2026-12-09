@@ -75,22 +75,51 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
     await waitFor(() => expect(frame.className).toContain("dock-pre"));
 
+    // Picking the edge it is already on just tucks it (sliding back) as well
+    reopen();
+    await waitFor(() => expect(frame.className).toContain("dock-in-right"));
+    setDockOpen.mockClear();
+    const setDocked = vi.spyOn(stashApi, "setDocked");
+    await user.click(within(header).getByTitle("Görünüm, Sekme, Kenara Sabitle & Arşiv"));
+    await user.click(screen.getByRole("button", { name: "Sağ" }));
+    await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
+    expect(setDocked).not.toHaveBeenCalled();
+    await waitFor(() => expect(frame.className).toContain("dock-pre"));
+    setDocked.mockRestore();
+
     // And so does the arrow chip
     reopen();
     setDockOpen.mockClear();
     fireEvent.click(within(header).getByTitle("Kenara geri kapat (Esc)"));
     await waitFor(() => expect(setDockOpen).toHaveBeenCalledWith("welcome-preview", false));
 
-    // Detach turns it back into a normal floating note
+    // Detach turns it back into a normal floating note, keeping the same note mounted (its
+    // editor's undo history and caret survive)
     reopen();
+    const shellBefore = screen.getByTestId("note-shell");
     fireEvent.click(within(header).getByTitle("Kenardan ayır"));
     await waitFor(async () => {
       expect((await stashApi.getNote("welcome-preview")).window.dock_side).toBeNull();
     });
     await waitFor(() => expect(screen.queryByTestId("dock-frame")).not.toBeInTheDocument());
     expect(screen.getByTestId("note-shell").className).not.toMatch(/(^|\s)dock-(in|out|pre)/);
+    expect(screen.getByTestId("note-shell")).toBe(shellBefore);
     setDockOpen.mockRestore();
     setCollapsed.mockRestore();
+  });
+
+  it("a docked note tucked away while its page was starting stays drawn tucked", async () => {
+    await stashApi.setDocked("welcome-preview", "right");
+    // The backend kept the window hidden (another note opened on its edge meanwhile)
+    const reveal = vi.spyOn(stashApi, "revealCurrentWindow").mockResolvedValue(false);
+    render(<NoteApp />);
+
+    expect(await screen.findByPlaceholderText("Başlık...")).toBeInTheDocument();
+    await waitFor(() => expect(reveal).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(screen.getByTestId("dock-frame").className).toContain("dock-pre");
+    reveal.mockRestore();
+    await stashApi.setDocked("welcome-preview", null);
   });
 
   it("a reminder that just came due expands the note and flashes it until clicked", async () => {

@@ -882,12 +882,15 @@ export const stashApi = {
     return invoke<string>("open_backups_folder");
   },
 
-  async revealCurrentWindow(): Promise<void> {
-    if (!isTauriRuntime()) return;
+  /** Shows this window once its page has painted. Resolves false when the backend kept it
+   * hidden (a docked note tucked away while its page was still starting). */
+  async revealCurrentWindow(): Promise<boolean> {
+    if (!isTauriRuntime()) return true;
     try {
-      await invoke("reveal_window");
+      return (await invoke<boolean>("reveal_window")) !== false;
     } catch {
       // ignore if window already closed
+      return false;
     }
   },
 

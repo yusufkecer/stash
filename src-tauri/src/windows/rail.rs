@@ -87,6 +87,26 @@ impl RailEntry {
         pos >= start - NEAR_RAIL_DISTANCE && pos < start + thickness + NEAR_RAIL_DISTANCE
     }
 
+    /// Screen rect (physical px) of a tab at `offset` along this rail.
+    fn tab_rect(&self, offset: f64) -> PhysRect {
+        let start = offset * self.scale;
+        let len = DOCK_HEIGHT * self.scale;
+        match self.side {
+            DockSide::Top => PhysRect {
+                x: self.phys_x as f64 + start,
+                y: self.phys_y as f64,
+                w: len,
+                h: self.phys_h as f64,
+            },
+            DockSide::Left | DockSide::Right => PhysRect {
+                x: self.phys_x as f64,
+                y: self.phys_y as f64 + start,
+                w: self.phys_w as f64,
+                h: len,
+            },
+        }
+    }
+
     fn hit(&self, x: f64, y: f64) -> bool {
         let inside_rail = x >= self.phys_x as f64
             && x < self.phys_x as f64 + self.phys_w as f64
@@ -105,6 +125,24 @@ impl RailEntry {
             let start = tab.offset * self.scale;
             along >= start && along < start + tab_len
         })
+    }
+}
+
+/// A screen rectangle in physical px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PhysRect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl PhysRect {
+    fn overlaps(&self, other: &PhysRect) -> bool {
+        self.x < other.x + other.w
+            && other.x < self.x + self.w
+            && self.y < other.y + other.h
+            && other.y < self.y + self.h
     }
 }
 
@@ -205,6 +243,31 @@ pub fn request_sync(app: &AppHandle) {
         *rails.dirty.lock().unwrap_or_else(|p| p.into_inner()) = true;
         rails.wake.notify_all();
     }
+}
+
+/// After a docked note's window is shown: syncs now, and again once the window really is
+/// visible. A window shown from a background thread only reports itself visible once the
+/// main thread has run the show (later on a busy machine), and until then its tab would
+/// stay on the rail (over the open note).
+pub fn request_sync_after_show(app: &AppHandle, label: &str) {
+    request_sync(app);
+    let handle = app.clone();
+    let label = label.to_string();
+    std::thread::spawn(move || {
+        const STEP_MS: u64 = 40;
+        const GIVE_UP_MS: u64 = 3000;
+        let mut waited = 0;
+        while waited < GIVE_UP_MS {
+            std::thread::sleep(Duration::from_millis(STEP_MS));
+            waited += STEP_MS;
+            match handle.get_webview_window(&label) {
+                Some(win) if !win.is_visible().unwrap_or(true) => continue,
+                // On screen (or gone): one last sync settles its tab
+                _ => break,
+            }
+        }
+        request_sync(&handle);
+    });
 }
 
 /// One background thread syncs the rail windows (window creation must stay off the main
@@ -314,6 +377,7 @@ fn sync_rails(app: &AppHandle) {
     let (monitors, primary, layout_changed) = cached_monitors(app, &rails);
 
     // Most syncs come from typing in some note: nothing about the tabs or screens changed
+    // (an opened-out note never moves, so the tab list also settles which tabs it covers)
     let unchanged = !layout_changed
         && rails
             .last_tabs
@@ -326,6 +390,25 @@ fn sync_rails(app: &AppHandle) {
         return;
     }
     *rails.last_tabs.lock().unwrap_or_else(|p| p.into_inner()) = Some(tabs.clone());
+
+    // Screen rects (physical px) of the notes opened out beside an edge: a tab under one of
+    // them is not drawn and takes no clicks (the rail is always on top, so a covered tab
+    // would show over the note and catch clicks meant for it)
+    let open_rects: Vec<PhysRect> = tabs
+        .iter()
+        .filter(|(_, open)| *open)
+        .filter_map(|(tab, _)| {
+            let win = app.get_webview_window(&super::note_window_label(&tab.id))?;
+            let pos = win.outer_position().ok()?;
+            let size = win.outer_size().ok()?;
+            Some(PhysRect {
+                x: pos.x as f64,
+                y: pos.y as f64,
+                w: size.width as f64,
+                h: size.height as f64,
+            })
+        })
+        .collect();
 
     // 2. Work out which rails should exist and what they show
     let mut wanted: HashMap<String, RailEntry> = HashMap::new();
@@ -367,13 +450,18 @@ fn sync_rails(app: &AppHandle) {
             if opened_out {
                 continue;
             }
+            let offset = clamp_tab_offset(tab_along - edge_start, edge_length);
+            let covered = entry.tab_rect(offset);
+            if open_rects.iter().any(|rect| rect.overlaps(&covered)) {
+                continue;
+            }
             entry.tabs.push(RailTab {
                 id: tab.id,
                 title: tab.title,
                 color: tab.color,
                 opacity: tab.opacity,
                 has_reminder: tab.has_reminder,
-                offset: clamp_tab_offset(tab_along - edge_start, edge_length),
+                offset,
             });
         }
     }
@@ -590,6 +678,50 @@ pub fn move_rail_tab(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_under_an_open_note_are_detected_on_every_edge() {
+        let right = RailEntry {
+            side: DockSide::Right,
+            edge_start: 0.0,
+            edge_length: 1080.0,
+            phys_x: 1890,
+            phys_y: 0,
+            phys_w: 30,
+            phys_h: 1080,
+            scale: 1.0,
+            tabs: Vec::new(),
+            interacting: false,
+            accepting_cursor: false,
+        };
+        // A note opened at the right edge from y 100 to 500
+        let note = PhysRect { x: 1600.0, y: 100.0, w: 320.0, h: 400.0 };
+        assert!(note.overlaps(&right.tab_rect(120.0)));
+        assert!(note.overlaps(&right.tab_rect(400.0)));
+        assert!(!note.overlaps(&right.tab_rect(520.0)));
+
+        let top = RailEntry {
+            side: DockSide::Top,
+            edge_start: 0.0,
+            edge_length: 1920.0,
+            phys_x: 0,
+            phys_y: 0,
+            phys_w: 1920,
+            phys_h: 30,
+            scale: 1.0,
+            tabs: Vec::new(),
+            interacting: false,
+            accepting_cursor: false,
+        };
+        // The same note reaches the top-right corner region only below the top rail
+        assert!(!note.overlaps(&top.tab_rect(1700.0)));
+        let top_note = PhysRect { x: 900.0, y: 0.0, w: 320.0, h: 400.0 };
+        assert!(top_note.overlaps(&top.tab_rect(1000.0)));
+        assert!(!top_note.overlaps(&top.tab_rect(1300.0)));
+        // A top note in the right corner covers the right rail's highest tab
+        let corner = PhysRect { x: 1600.0, y: 0.0, w: 320.0, h: 400.0 };
+        assert!(corner.overlaps(&right.tab_rect(48.0)));
+    }
 
     fn entry(side: DockSide, tabs: Vec<f64>) -> RailEntry {
         let (phys_x, phys_y, phys_w, phys_h) = match side {
