@@ -100,7 +100,7 @@ fn set_dwm_cloak(window: &WebviewWindow, cloaked: bool) {
         if let Ok(hwnd) = window.hwnd() {
             let value: i32 = cloaked.into();
             // SAFETY: a live window handle, and a BOOL the size we pass
-            let _ = unsafe {
+            let result = unsafe {
                 DwmSetWindowAttribute(
                     hwnd.0 as _,
                     DWMWA_CLOAK as _,
@@ -108,6 +108,9 @@ fn set_dwm_cloak(window: &WebviewWindow, cloaked: bool) {
                     std::mem::size_of::<i32>() as u32,
                 )
             };
+            if result != 0 {
+                eprintln!("DWM cloak ({cloaked}) refused for {}: {result:#x}", window.label());
+            }
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -123,16 +126,26 @@ fn set_dwm_cloak(window: &WebviewWindow, cloaked: bool) {
 /// (the pill in a note-sized window, or an empty glass box) and only then redrew: the
 /// "closes twice" flicker. A cloaked window is still visible as far as Windows and the
 /// WebView are concerned, so its page draws the new shape, and `uncloak_window` puts it
-/// back on screen exactly as drawn. Cloaking plays no Windows animation either way.
+/// back on screen exactly as drawn.
+///
+/// The DWM calls run on the main thread (the window's own), queued ahead of whatever the
+/// caller does to the window next, so the window is off the screen before it is resized.
+/// Windows' own show/hide fade is off while it is cloaked (a cloaked window that is only
+/// changing shape must never fade), and comes back with `uncloak_window`.
 pub fn cloak_window(window: &WebviewWindow) {
     cloaked_labels()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .insert(window.label().to_string(), std::time::Instant::now());
-    set_dwm_cloak(window, true);
+    let win = window.clone();
+    on_main_thread(window, move || {
+        set_window_transitions(&win, false);
+        set_dwm_cloak(&win, true);
+    });
 }
 
-/// Puts a window taken off the screen by `cloak_window` back. Returns whether it was cloaked.
+/// Puts a window taken off the screen by `cloak_window` back, with Windows' fade for its
+/// later showing and hiding (only free notes are cloaked). Returns whether it was cloaked.
 pub fn uncloak_window(window: &WebviewWindow) -> bool {
     let was_cloaked = cloaked_labels()
         .lock()
@@ -140,9 +153,30 @@ pub fn uncloak_window(window: &WebviewWindow) -> bool {
         .remove(window.label())
         .is_some();
     if was_cloaked {
-        set_dwm_cloak(window, false);
+        let win = window.clone();
+        on_main_thread(window, move || {
+            set_dwm_cloak(&win, false);
+            set_window_transitions(&win, true);
+        });
     }
     was_cloaked
+}
+
+/// Runs `task` on the main thread: at once when called there, otherwise queued behind the
+/// window work already sent there (in order with it). Run here if the queue is gone.
+fn on_main_thread(window: &WebviewWindow, task: impl FnOnce() + Send + 'static) {
+    let task = std::sync::Arc::new(std::sync::Mutex::new(Some(task)));
+    let queued = std::sync::Arc::clone(&task);
+    let sent = window.app_handle().run_on_main_thread(move || {
+        if let Some(task) = queued.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            task();
+        }
+    });
+    if sent.is_err() {
+        if let Some(task) = task.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            task();
+        }
+    }
 }
 
 /// Whether a window is off the screen through `cloak_window` (it still reports visible).
@@ -175,14 +209,9 @@ fn cloaked_for(window: &WebviewWindow) -> Option<std::time::Duration> {
 /// window left both hidden and cloaked would stay invisible when shown again later).
 pub fn hide_window(window: &WebviewWindow) {
     let _ = window.hide();
-    if is_cloaked(window) {
-        // Through the main thread's queue, after the hide: uncloaked first, the window would
-        // show its old picture for a moment
-        let win = window.clone();
-        let _ = window.app_handle().run_on_main_thread(move || {
-            uncloak_window(&win);
-        });
-    }
+    // Uncloaked through the main thread's queue, so after the hide: uncloaked first, the
+    // window would show its old picture for a moment
+    uncloak_window(window);
 }
 
 /// The glass (acrylic) and the system shadow behind a window, each on or off.
@@ -726,10 +755,16 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) -> bool {
         }
     }
     // Reshaped off the screen (`cloak_window`): its page has drawn the new shape, which goes
-    // on screen in one go
-    uncloak_window(window);
-    let _ = window.show();
-    let _ = window.set_focus();
+    // on screen in one go. It never stopped being visible, so it is not shown again, and
+    // focused only if it lost the focus meanwhile: showing and focusing it anew moved the
+    // focus through the windows around it, whose shadow and glass blinked with it.
+    let reshaped_in_place = uncloak_window(window) && window.is_visible().unwrap_or(false);
+    if !reshaped_in_place {
+        let _ = window.show();
+        let _ = window.set_focus();
+    } else if !window.is_focused().unwrap_or(true) {
+        let _ = window.set_focus();
+    }
     if label.starts_with("note-") {
         let mut opened_beside_edge = false;
         if let Some(state) = app.try_state::<AppState>() {
@@ -1294,25 +1329,30 @@ pub fn set_note_collapsed(
         if shown {
             cloak_window(&win);
         }
+        // Off the screen: the pill has a shadow but no glass, the note both. Queued behind
+        // the cloak (the glass is switched at once otherwise, while the note still shows)
+        let glass = window_wants_glass(&record.window);
+        let for_backdrop = win.clone();
+        on_main_thread(&win, move || set_window_backdrop(&for_backdrop, glass, true));
+        // One size change, straight to the new shape: the frame (resizable or not) is set
+        // first, and the note's larger minimum only once the window is already that large
+        // (set first, it grew the pill to the minimum size on its way to the note's)
         if collapsed {
             let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
                 COLLAPSED_WIDTH,
                 COLLAPSED_HEIGHT,
             ))));
-            let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
             let _ = win.set_resizable(false);
+            let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
         } else {
             let _ = win.set_resizable(true);
+            let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
             let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
                 MIN_NOTE_WIDTH,
                 MIN_NOTE_HEIGHT,
             ))));
-            let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
         }
-        // Off the screen: the pill has a shadow but no glass, the note both
-        set_window_backdrop(&win, window_wants_glass(&record.window), true);
         if shown {
-            set_window_transitions(&win, true);
             // The page puts it back (`reveal_window`) once it has drawn its new shape
             schedule_reveal_fallback(app, label, true);
         }
@@ -1339,8 +1379,11 @@ fn reshape_off_screen_as_free_note(
     // shows jolted it or left an empty shadow outline. Before the resize: the shadow comes
     // with the window's invisible resize frame, so turning it on after `set_size` would
     // shrink the page by that frame (the page would never reach the size it waits for, and
-    // the smaller size would be saved as the note's)
-    set_window_backdrop(win, window_wants_glass(window_state), true);
+    // the smaller size would be saved as the note's). Queued behind the cloak: the glass is
+    // switched at once otherwise, while the note still shows beside its edge.
+    let glass = window_wants_glass(window_state);
+    let for_backdrop = win.clone();
+    on_main_thread(win, move || set_window_backdrop(&for_backdrop, glass, true));
     let _ = win.set_resizable(true);
     let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
         MIN_NOTE_WIDTH,
@@ -1349,12 +1392,11 @@ fn reshape_off_screen_as_free_note(
     let _ = win.set_size(Size::Logical(LogicalSize::new(width, height)));
     let _ = win.set_position(Position::Logical(LogicalPosition::new(x, y)));
     let _ = win.set_always_on_top(window_state.is_pinned);
-    // A window still lingering hidden must be shown (off the screen) for its page to draw
-    let _ = win.show();
-    // Windows' own show and hide fades are for the free note from here on; switched on
-    // through the main thread's queue, after the show above
-    let for_transitions = win.clone();
-    let _ = app.run_on_main_thread(move || set_window_transitions(&for_transitions, true));
+    // A window still lingering hidden must be shown (off the screen) for its page to draw.
+    // Windows' own fades come back for the free note when it is uncloaked.
+    if !win.is_visible().unwrap_or(false) {
+        let _ = win.show();
+    }
     schedule_reveal_fallback(app, win.label().to_string(), true);
 }
 
