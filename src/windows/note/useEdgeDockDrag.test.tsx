@@ -155,6 +155,8 @@ describe("useEdgeDockDrag", () => {
   it("uses logical points directly on macOS without multiplying DRAG_START_DISTANCE by DPR and supports mixed-DPI seams", async () => {
     const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     const dprSpy = vi.spyOn(window, "devicePixelRatio", "get").mockReturnValue(2);
+    const primaryScaleSpy = vi.spyOn(stashApi, "getPrimaryMonitorScale").mockResolvedValue(2);
+    const cursorSpy = vi.spyOn(stashApi, "getCursorPosition");
     const setPos = vi.spyOn(stashApi, "setWindowPhysicalPosition").mockResolvedValue(undefined);
     const onDock = vi.fn();
     // 2x Retina primary (logical 1512x982 with 37pt menu bar) + 1x external (logical 1920x1080)
@@ -186,10 +188,19 @@ describe("useEdgeDockDrag", () => {
         await Promise.resolve();
       });
 
+      // Primary monitor scale is queried once on pointerDown
+      expect(primaryScaleSpy).toHaveBeenCalledTimes(1);
+      cursorSpy.mockClear();
+
       // 5 logical points >= 4pt (even at DPR=2, because macOS coordinates are already logical)
       cursor = { x: 605, y: 310 };
       await runFrames();
       expect(setPos).toHaveBeenLastCalledWith(505, 300);
+      // Every rAF tick receives the cached primaryScale (2)
+      expect(cursorSpy).toHaveBeenCalled();
+      for (const call of cursorSpy.mock.calls) {
+        expect(call).toEqual([2]);
+      }
 
       // Crossing the seam between 2x primary and 1x external produces no false dock hint
       cursor = { x: 1511, y: 310 };
@@ -203,6 +214,8 @@ describe("useEdgeDockDrag", () => {
 
       fireEvent.pointerUp(header, { pointerId: 1 });
       await waitFor(() => expect(onDock).toHaveBeenCalledWith("top"));
+      expect(cursorSpy).toHaveBeenLastCalledWith(2);
+      expect(primaryScaleSpy).toHaveBeenCalledTimes(1);
     } finally {
       dprSpy.mockRestore();
       platformSpy.mockRestore();

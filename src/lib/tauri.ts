@@ -950,21 +950,42 @@ export const stashApi = {
   },
 
   /**
+   * Primary monitor's scale factor on macOS (used to convert tao's cursorPosition() into logical
+   * points); returns 1 on non-macOS or when unavailable.
+   */
+  async getPrimaryMonitorScale(): Promise<number> {
+    if (!isTauriRuntime() || !isMacOS()) return 1;
+    const primary = await primaryMonitor().catch(() => null);
+    return primary?.scaleFactor && primary.scaleFactor > 0
+      ? primary.scaleFactor
+      : 1;
+  },
+
+  /**
    * Cursor position in global desktop coordinates:
    * - macOS: logical points (dividing tao's cursorPosition() by the primary monitor's scaleFactor).
    * - Windows/Linux: physical pixels.
    */
-  async getCursorPosition(): Promise<{ x: number; y: number } | null> {
+  async getCursorPosition(
+    primaryScale?: number
+  ): Promise<{ x: number; y: number } | null> {
     if (!isTauriRuntime()) return null;
-    const p = await cursorPosition();
     if (isMacOS()) {
-      const primary = await primaryMonitor().catch(() => null);
+      if (primaryScale !== undefined && primaryScale > 0) {
+        const p = await cursorPosition();
+        return { x: p.x / primaryScale, y: p.y / primaryScale };
+      }
+      const [p, primary] = await Promise.all([
+        cursorPosition(),
+        primaryMonitor().catch(() => null),
+      ]);
       const scale =
         primary?.scaleFactor && primary.scaleFactor > 0
           ? primary.scaleFactor
-          : window.devicePixelRatio || 1;
+          : 1;
       return { x: p.x / scale, y: p.y / scale };
     }
+    const p = await cursorPosition();
     return { x: p.x, y: p.y };
   },
 
@@ -975,14 +996,15 @@ export const stashApi = {
   async getWindowPhysicalPosition(): Promise<{ x: number; y: number } | null> {
     if (!isTauriRuntime()) return null;
     const win = getCurrentWindow();
-    const p = await win.outerPosition();
     if (isMacOS()) {
-      const rawScale = await win
-        .scaleFactor()
-        .catch(() => window.devicePixelRatio || 1);
+      const [p, rawScale] = await Promise.all([
+        win.outerPosition(),
+        win.scaleFactor().catch(() => window.devicePixelRatio || 1),
+      ]);
       const scale = rawScale > 0 ? rawScale : 1;
       return { x: p.x / scale, y: p.y / scale };
     }
+    const p = await win.outerPosition();
     return { x: p.x, y: p.y };
   },
 

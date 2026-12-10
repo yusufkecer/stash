@@ -488,6 +488,56 @@ describe("stashApi — Tauri Rust IPC command contract", () => {
     }
   });
 
+  it("caches primary monitor scale and avoids per-frame primaryMonitor() IPC on macOS", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    primaryMonitorMock.mockClear();
+    cursorPositionMock.mockClear();
+
+    // Non-macOS returns 1 without calling primaryMonitor()
+    expect(await stashApi.getPrimaryMonitorScale()).toBe(1);
+    expect(primaryMonitorMock).not.toHaveBeenCalled();
+
+    const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const dprSpy = vi.spyOn(window, "devicePixelRatio", "get").mockReturnValue(2);
+    try {
+      primaryMonitorMock.mockResolvedValueOnce({ scaleFactor: 2 });
+      expect(await stashApi.getPrimaryMonitorScale()).toBe(2);
+
+      primaryMonitorMock.mockResolvedValueOnce(null);
+      expect(await stashApi.getPrimaryMonitorScale()).toBe(1);
+
+      // When primaryScale is supplied, getCursorPosition skips primaryMonitor()
+      primaryMonitorMock.mockClear();
+      cursorPositionMock.mockResolvedValueOnce({ x: 3024, y: 500 });
+      expect(await stashApi.getCursorPosition(2)).toEqual({ x: 1512, y: 250 });
+      expect(primaryMonitorMock).not.toHaveBeenCalled();
+
+      // When primaryScale is omitted and primaryMonitor() returns null, fall back to 1 (NOT devicePixelRatio)
+      primaryMonitorMock.mockResolvedValueOnce(null);
+      cursorPositionMock.mockResolvedValueOnce({ x: 800, y: 400 });
+      expect(await stashApi.getCursorPosition()).toEqual({ x: 800, y: 400 });
+      expect(primaryMonitorMock).toHaveBeenCalledTimes(1);
+
+      // getWindowPhysicalPosition fetches outerPosition() and scaleFactor() in parallel on macOS
+      let resolveOuter!: (val: { x: number; y: number }) => void;
+      outerPositionMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOuter = resolve;
+          })
+      );
+      scaleFactorMock.mockClear();
+      scaleFactorMock.mockResolvedValueOnce(2);
+      const posPromise = stashApi.getWindowPhysicalPosition();
+      expect(scaleFactorMock).toHaveBeenCalledTimes(1);
+      resolveOuter({ x: 1000, y: 600 });
+      expect(await posPromise).toEqual({ x: 500, y: 300 });
+    } finally {
+      dprSpy.mockRestore();
+      platformSpy.mockRestore();
+    }
+  });
+
   it("returns the Stash macOS Application Support backups path in browser preview fallback", async () => {
     delete window.__TAURI_INTERNALS__;
     const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");

@@ -177,7 +177,7 @@ fn is_dangerous_executable_path(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if path.extension().is_none() {
+        if path.extension().is_none_or(|ext| ext.is_empty()) {
             if let Ok(meta) = std::fs::metadata(path) {
                 if meta.is_file() && (meta.permissions().mode() & 0o111 != 0) {
                     return true;
@@ -1117,6 +1117,20 @@ mod tests {
                 "extensionless +x error must start with EXECUTABLE_CONFIRMATION_REQUIRED:, got: {err}"
             );
             assert!(validate_local_path(&exec_bin.to_string_lossy(), true).is_ok());
+
+            // A trailing-dot `chmod +x` file (where Path::extension() is Some("")) MUST also be caught
+            let trailing_dot_exec = root.join("payload.");
+            std::fs::write(&trailing_dot_exec, b"#!/bin/sh\necho hi\n").unwrap();
+            let mut perms = std::fs::metadata(&trailing_dot_exec).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&trailing_dot_exec, perms).unwrap();
+            assert!(is_dangerous_executable_path(&trailing_dot_exec));
+            let err = validate_local_path(&trailing_dot_exec.to_string_lossy(), false).unwrap_err();
+            assert!(
+                err.starts_with("EXECUTABLE_CONFIRMATION_REQUIRED:"),
+                "trailing-dot +x error must start with EXECUTABLE_CONFIRMATION_REQUIRED:, got: {err}"
+            );
+            assert!(validate_local_path(&trailing_dot_exec.to_string_lossy(), true).is_ok());
 
             // A .pdf with mode 0755 (common on FAT32/exFAT/NTFS USB drives & extracted ZIPs)
             // MUST be allowed without confirmation

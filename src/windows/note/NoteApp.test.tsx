@@ -683,21 +683,24 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
       // Gentle trackpad pinch ticks (|deltaY| = 0.6 -> +0.003 per tick) accumulate smoothly across ticks
       // and debounce stashApi.updateStyle instead of flooding IPC per tick
       const updateStyleSpy = vi.spyOn(stashApi, "updateStyle");
-      updateStyleSpy.mockClear();
-      for (let i = 0; i < 6; i++) {
-        fireEvent.wheel(window, { ctrlKey: true, metaKey: false, deltaY: -0.6 });
-      }
-      // 6 * 0.003 = +0.018 -> 102%
-      expect(await screen.findByText("102%")).toBeInTheDocument();
-      // Debounced: not called synchronously 6 times
-      expect(updateStyleSpy).not.toHaveBeenCalled();
-      await waitFor(() => {
-        expect(updateStyleSpy).toHaveBeenCalledTimes(1);
-        expect(updateStyleSpy).toHaveBeenCalledWith("welcome-preview", {
-          font_scale: 1.02,
+      try {
+        updateStyleSpy.mockClear();
+        for (let i = 0; i < 6; i++) {
+          fireEvent.wheel(window, { ctrlKey: true, metaKey: false, deltaY: -0.6 });
+        }
+        // Debounced: not called synchronously 6 times (assert before async findByText)
+        expect(updateStyleSpy).not.toHaveBeenCalled();
+        // 6 * 0.003 = +0.018 -> 102%
+        expect(await screen.findByText("102%")).toBeInTheDocument();
+        await waitFor(() => {
+          expect(updateStyleSpy).toHaveBeenCalledTimes(1);
+          expect(updateStyleSpy).toHaveBeenCalledWith("welcome-preview", {
+            font_scale: 1.02,
+          });
         });
-      });
-      updateStyleSpy.mockRestore();
+      } finally {
+        updateStyleSpy.mockRestore();
+      }
 
       // Plain Cmd+M on macOS must NOT collapse (reserved for macOS Minimize); Cmd+Shift+M collapses
       fireEvent.keyDown(window, { key: "m", metaKey: true, shiftKey: false });
@@ -711,6 +714,168 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
       });
     } finally {
       platformSpy.mockRestore();
+    }
+  });
+
+  it("preserves optimistic font scale when stale note:updated arrives mid-debounce or while updateStyle is in-flight", async () => {
+    let noteUpdatedHandler: ((note: Awaited<ReturnType<typeof stashApi.getNote>>) => void) | null =
+      null;
+    const onNoteUpdatedSpy = vi
+      .spyOn(stashApi, "onNoteUpdated")
+      .mockImplementation(async (handler) => {
+        noteUpdatedHandler = handler;
+        return () => {
+          noteUpdatedHandler = null;
+        };
+      });
+
+    let resolveStyle!: (note: Awaited<ReturnType<typeof stashApi.getNote>>) => void;
+    const baseNote = await stashApi.getNote("welcome-preview");
+    const updateStyleSpy = vi.spyOn(stashApi, "updateStyle").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveStyle = resolve;
+        })
+    );
+
+    try {
+      render(<NoteApp />);
+      const titleInput = await screen.findByPlaceholderText("Başlık...");
+      expect(titleInput.style.fontSize).toBe("16px");
+      await waitFor(() => expect(noteUpdatedHandler).not.toBeNull());
+
+      // Zoom in: 1.0 -> 1.1 (title fontSize = Math.round(16 * 1.1) = 18px)
+      fireEvent.keyDown(window, { key: "=", ctrlKey: true });
+      expect(titleInput.style.fontSize).toBe("18px");
+      expect(updateStyleSpy).not.toHaveBeenCalled();
+
+      // 1) Stale note:updated arrives mid-debounce with old font_scale=1.0
+      act(() => {
+        noteUpdatedHandler?.({
+          ...baseNote,
+          window: { ...baseNote.window, font_scale: 1.0 },
+        });
+      });
+      expect(titleInput.style.fontSize).toBe("18px");
+
+      // Wait for debounce timer to dispatch updateStyle (now in-flight)
+      await waitFor(() => {
+        expect(updateStyleSpy).toHaveBeenCalledTimes(1);
+        expect(updateStyleSpy).toHaveBeenCalledWith("welcome-preview", {
+          font_scale: 1.1,
+        });
+      });
+
+      // 2) Stale note:updated arrives while updateStyle is still in-flight
+      act(() => {
+        noteUpdatedHandler?.({
+          ...baseNote,
+          window: { ...baseNote.window, font_scale: 1.0 },
+        });
+      });
+      expect(titleInput.style.fontSize).toBe("18px");
+
+      // Settle updateStyle; afterwards an external server font_scale update takes effect
+      await act(async () => {
+        resolveStyle({
+          ...baseNote,
+          window: { ...baseNote.window, font_scale: 1.1 },
+        });
+        await Promise.resolve();
+      });
+
+      act(() => {
+        noteUpdatedHandler?.({
+          ...baseNote,
+          window: { ...baseNote.window, font_scale: 1.3 },
+        });
+      });
+      await waitFor(() => {
+        expect(titleInput.style.fontSize).toBe("21px");
+      });
+    } finally {
+      updateStyleSpy.mockRestore();
+      onNoteUpdatedSpy.mockRestore();
+    }
+  });
+
+  it("awaits font scale updateStyle completion inside flushPendingSave before closing or docking", async () => {
+    const baseNote = await stashApi.getNote("welcome-preview");
+    let resolveFirstStyle!: (note: Awaited<ReturnType<typeof stashApi.getNote>>) => void;
+    let resolveSecondStyle!: (note: Awaited<ReturnType<typeof stashApi.getNote>>) => void;
+    let callCount = 0;
+
+    const updateStyleSpy = vi.spyOn(stashApi, "updateStyle").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          callCount += 1;
+          if (callCount === 1) resolveFirstStyle = resolve;
+          else resolveSecondStyle = resolve;
+        })
+    );
+    const closeNoteSpy = vi.spyOn(stashApi, "closeNote").mockResolvedValue(undefined);
+    const setDockedSpy = vi.spyOn(stashApi, "setDocked");
+
+    try {
+      render(<NoteApp />);
+      await screen.findByPlaceholderText("Başlık...");
+
+      // Case 1: Zoom (pending debounce timer) then immediately click Close
+      fireEvent.keyDown(window, { key: "=", ctrlKey: true });
+      fireEvent.mouseEnter(screen.getByTestId("note-shell"));
+      fireEvent.click(
+        screen.getByTitle("Notu Gizle (Hub'dan geri açılabilir)")
+      );
+
+      // updateStyle is flushed immediately, but closeNote waits until updateStyle settles
+      expect(updateStyleSpy).toHaveBeenCalledTimes(1);
+      expect(updateStyleSpy).toHaveBeenCalledWith("welcome-preview", {
+        font_scale: 1.1,
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(closeNoteSpy).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveFirstStyle({
+          ...baseNote,
+          window: { ...baseNote.window, font_scale: 1.1 },
+        });
+      });
+      await waitFor(() => {
+        expect(closeNoteSpy).toHaveBeenCalledWith("welcome-preview");
+      });
+
+      // Case 2: Zoom and let debounce dispatch updateStyle so it is already in-flight, then dock
+      fireEvent.keyDown(window, { key: "=", ctrlKey: true });
+      await waitFor(() => {
+        expect(updateStyleSpy).toHaveBeenCalledTimes(2);
+      });
+
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      fireEvent.click(await screen.findByText("Sağ Kenara Sabitle (Side Note)"));
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(setDockedSpy).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveSecondStyle({
+          ...baseNote,
+          window: { ...baseNote.window, font_scale: 1.2 },
+        });
+      });
+      await waitFor(() => {
+        expect(setDockedSpy).toHaveBeenCalledWith("welcome-preview", "right");
+      });
+    } finally {
+      updateStyleSpy.mockRestore();
+      closeNoteSpy.mockRestore();
+      setDockedSpy.mockRestore();
     }
   });
 });

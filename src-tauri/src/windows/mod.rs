@@ -33,6 +33,40 @@ pub fn note_window_label(note_id: &str) -> String {
     format!("note-{note_id}")
 }
 
+#[cfg(any(target_os = "macos", test))]
+mod vibrancy_guard {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
+    static WINDOW_GENS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+    fn table() -> &'static Mutex<HashMap<String, u64>> {
+        WINDOW_GENS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    /// Records and returns a strictly monotonic generation for `label`.
+    pub fn bump(label: &str) -> u64 {
+        let mut map = table().lock().unwrap_or_else(|p| p.into_inner());
+        let generation = NEXT_GEN.fetch_add(1, Ordering::Relaxed);
+        map.insert(label.to_string(), generation);
+        generation
+    }
+
+    /// Returns whether `generation` is still the latest vibrancy request for `label`.
+    pub fn is_current(label: &str, generation: u64) -> bool {
+        let map = table().lock().unwrap_or_else(|p| p.into_inner());
+        map.get(label).copied() == Some(generation)
+    }
+
+    /// Removes `label` when its window is destroyed so queued stale closures become no-ops.
+    pub fn remove(label: &str) {
+        let mut map = table().lock().unwrap_or_else(|p| p.into_inner());
+        map.remove(label);
+    }
+}
+
 pub fn apply_window_vibrancy(window: &WebviewWindow) {
     #[cfg(target_os = "windows")]
     {
@@ -43,8 +77,13 @@ pub fn apply_window_vibrancy(window: &WebviewWindow) {
 
     #[cfg(target_os = "macos")]
     {
+        let label = window.label().to_string();
+        let generation = vibrancy_guard::bump(&label);
         let win = window.clone();
         let _ = window.run_on_main_thread(move || {
+            if !vibrancy_guard::is_current(&label, generation) {
+                return;
+            }
             while matches!(window_vibrancy::clear_vibrancy(&win), Ok(true)) {}
             let _ = window_vibrancy::apply_vibrancy(
                 &win,
@@ -113,8 +152,13 @@ pub fn set_window_backdrop(window: &WebviewWindow, glass: bool, shadow: bool) {
     }
     #[cfg(target_os = "macos")]
     {
+        let label = window.label().to_string();
+        let generation = vibrancy_guard::bump(&label);
         let win = window.clone();
         let _ = window.run_on_main_thread(move || {
+            if !vibrancy_guard::is_current(&label, generation) {
+                return;
+            }
             while matches!(window_vibrancy::clear_vibrancy(&win), Ok(true)) {}
         });
     }
@@ -980,6 +1024,8 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&tracked_label);
+            #[cfg(target_os = "macos")]
+            vibrancy_guard::remove(&tracked_label);
             // Preserve `is_open = true` during app exit / OS reboot so notes reopen automatically.
             if state.is_exiting.load(Ordering::SeqCst) {
                 return;
@@ -2006,5 +2052,37 @@ mod reopen_tests {
             360.0,
         );
         assert_eq!((cx, cy), (1100.0, 200.0));
+    }
+
+    #[test]
+    fn vibrancy_guard_supersedes_older_generations_and_cleans_up_on_remove() {
+        use super::vibrancy_guard;
+
+        let label_a = "note-vibrancy-test-a";
+        let label_b = "note-vibrancy-test-b";
+
+        let g1 = vibrancy_guard::bump(label_a);
+        assert!(vibrancy_guard::is_current(label_a, g1));
+
+        // Bumping another window must not disturb label_a
+        let gb = vibrancy_guard::bump(label_b);
+        assert!(vibrancy_guard::is_current(label_a, g1));
+        assert!(vibrancy_guard::is_current(label_b, gb));
+
+        // A newer request on label_a supersedes g1 so an out-of-order closure skips it
+        let g2 = vibrancy_guard::bump(label_a);
+        assert!(!vibrancy_guard::is_current(label_a, g1));
+        assert!(vibrancy_guard::is_current(label_a, g2));
+
+        // Removing on window destroy invalidates pending closures; recreating gets a fresh gen
+        vibrancy_guard::remove(label_a);
+        assert!(!vibrancy_guard::is_current(label_a, g2));
+        let g3 = vibrancy_guard::bump(label_a);
+        assert!(g3 > g2);
+        assert!(vibrancy_guard::is_current(label_a, g3));
+        assert!(!vibrancy_guard::is_current(label_a, g2));
+
+        vibrancy_guard::remove(label_a);
+        vibrancy_guard::remove(label_b);
     }
 }

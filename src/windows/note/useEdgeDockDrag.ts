@@ -13,6 +13,7 @@ interface DragState {
   startCursor: { x: number; y: number } | null;
   offset: { x: number; y: number } | null;
   monitors: ScreenRect[];
+  primaryScale: number;
   moved: boolean;
   edge: EdgeSide | null;
 }
@@ -29,7 +30,7 @@ export function useEdgeDockDrag(onDock: (side: EdgeSide) => void) {
   onDockRef.current = onDock;
 
   const step = useCallback(async (drag: DragState) => {
-    const cursor = await stashApi.getCursorPosition();
+    const cursor = await stashApi.getCursorPosition(drag.primaryScale);
     if (dragRef.current !== drag || !cursor || !drag.offset || !drag.startCursor) return;
 
     if (!drag.moved) {
@@ -68,6 +69,7 @@ export function useEdgeDockDrag(onDock: (side: EdgeSide) => void) {
         startCursor: null,
         offset: null,
         monitors: [],
+        primaryScale: 1,
         moved: false,
         edge: null,
       };
@@ -76,11 +78,13 @@ export function useEdgeDockDrag(onDock: (side: EdgeSide) => void) {
         stashApi.getCursorPosition(),
         stashApi.getWindowPhysicalPosition(),
         stashApi.getMonitorRects(),
-      ]).then(([cursor, pos, monitors]) => {
+        stashApi.getPrimaryMonitorScale(),
+      ]).then(([cursor, pos, monitors, primaryScale]) => {
         if (dragRef.current !== drag || !cursor || !pos) return;
         drag.startCursor = cursor;
         drag.offset = { x: cursor.x - pos.x, y: cursor.y - pos.y };
         drag.monitors = monitors;
+        drag.primaryScale = primaryScale;
         loop(drag);
       });
     },
@@ -97,7 +101,7 @@ export function useEdgeDockDrag(onDock: (side: EdgeSide) => void) {
     setEdgeHint(null);
     if (cancelled || !drag.moved) return;
     // Decide from where the pointer was released, not from the last animation frame
-    void stashApi.getCursorPosition().then((cursor) => {
+    void stashApi.getCursorPosition(drag.primaryScale).then((cursor) => {
       const edge = cursor ? detectOuterEdge(cursor, drag.monitors) : drag.edge;
       if (edge) onDockRef.current(edge);
     });

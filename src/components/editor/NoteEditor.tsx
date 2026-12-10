@@ -778,6 +778,7 @@ export function NoteEditor({
         ta.style.pointerEvents = "none";
         document.body.appendChild(ta);
         try {
+          ta.focus({ preventScroll: true });
           ta.select();
           copiedOk = document.execCommand("copy");
         } finally {
@@ -969,8 +970,10 @@ export function NoteEditor({
             type="button"
             title={copied ? t.copied : t.copyContent}
             onMouseDown={(e) => {
+              if (!isSecondaryClick(e)) e.preventDefault();
+            }}
+            onClick={(e) => {
               if (isSecondaryClick(e)) return;
-              e.preventDefault();
               void handleCopyContent();
             }}
             className="flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors"
@@ -1229,8 +1232,10 @@ export function NoteEditor({
               type="button"
               title={copied ? t.copied : t.copyContent}
               onMouseDown={(e) => {
+                if (!isSecondaryClick(e)) e.preventDefault();
+              }}
+              onClick={(e) => {
                 if (isSecondaryClick(e)) return;
-                e.preventDefault();
                 void handleCopyContent();
               }}
               className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"

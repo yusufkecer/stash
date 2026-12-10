@@ -143,7 +143,7 @@ describe("NoteEditor — instant formatting mark transitions", () => {
       );
 
       // 1-click Copy Content
-      fireEvent.mouseDown(screen.getByTitle("İçeriği Kopyala"));
+      fireEvent.click(screen.getByTitle("İçeriği Kopyala"));
       await waitFor(() => {
         expect(writeTextMock).toHaveBeenCalledWith("Toplantı\n\nÖnemli kararlar");
         expect(screen.getByTitle("Kopyalandı!")).toBeInTheDocument();
@@ -194,7 +194,7 @@ describe("NoteEditor — instant formatting mark transitions", () => {
 
       // Formatting buttons hidden, Copy button still available
       expect(screen.queryByTitle("Kalın (Ctrl+B)")).not.toBeInTheDocument();
-      fireEvent.mouseDown(screen.getByTitle("İçeriği Kopyala"));
+      fireEvent.click(screen.getByTitle("İçeriği Kopyala"));
       await waitFor(() => {
         expect(writeTextMock).toHaveBeenCalledWith("SSH Komutu\n\nssh root@server");
       });
@@ -354,13 +354,36 @@ describe("NoteEditor — instant formatting mark transitions", () => {
         />
       );
 
-      fireEvent.mouseDown(screen.getByTitle("İçeriği Kopyala"));
-      await waitFor(() => {
-        expect(writeTextMock).toHaveBeenCalledWith("macOS Notu\n\nFallback kopyalama");
-        expect(execCommandMock).toHaveBeenCalledWith("copy");
-        expect(screen.getByTitle("Kopyalandı!")).toBeInTheDocument();
+      const copyBtn = screen.getByTitle("İçeriği Kopyala");
+      // mouseDown preserves focus without triggering copy early
+      const mouseDownEvent = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+      copyBtn.dispatchEvent(mouseDownEvent);
+      expect(mouseDownEvent.defaultPrevented).toBe(true);
+      expect(writeTextMock).not.toHaveBeenCalled();
+
+      // Secondary click is ignored
+      fireEvent.click(copyBtn, { button: 2 });
+      expect(writeTextMock).not.toHaveBeenCalled();
+
+      let activeTagDuringExec: string | undefined;
+      execCommandMock.mockImplementation(() => {
+        activeTagDuringExec = document.activeElement?.tagName;
+        return true;
       });
-      expect(document.querySelector("textarea")).toBeNull();
+      const focusSpy = vi.spyOn(HTMLTextAreaElement.prototype, "focus");
+      try {
+        fireEvent.click(copyBtn);
+        await waitFor(() => {
+          expect(writeTextMock).toHaveBeenCalledWith("macOS Notu\n\nFallback kopyalama");
+          expect(execCommandMock).toHaveBeenCalledWith("copy");
+          expect(screen.getByTitle("Kopyalandı!")).toBeInTheDocument();
+        });
+        expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+        expect(activeTagDuringExec).toBe("TEXTAREA");
+        expect(document.querySelector("textarea")).toBeNull();
+      } finally {
+        focusSpy.mockRestore();
+      }
     } finally {
       if (prevClipboard) {
         Object.defineProperty(navigator, "clipboard", prevClipboard);
@@ -404,7 +427,7 @@ describe("NoteEditor — instant formatting mark transitions", () => {
         />
       );
 
-      fireEvent.mouseDown(screen.getByTitle("Copy Content"));
+      fireEvent.click(screen.getByTitle("Copy Content"));
       await waitFor(() => {
         expect(execCommandMock).toHaveBeenCalledWith("copy");
       });

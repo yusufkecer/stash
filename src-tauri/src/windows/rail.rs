@@ -390,12 +390,37 @@ pub fn start_rail_loop(app: AppHandle) {
     });
 }
 
+/// Builds a rail window label for a monitor origin.
+/// On macOS, `tao` reports each monitor's `position()` scaled by *that monitor's own* scale
+/// factor, so two mixed-DPI displays (e.g. `1440@2x` and `2880@1x`) share the same physical
+/// `pos.x = 2880`. Dividing by `scale` recovers the unique AppKit logical origin.
+fn rail_label_for_origin(
+    side: DockSide,
+    pos_x: i32,
+    pos_y: i32,
+    scale: f64,
+    use_logical_origin: bool,
+) -> String {
+    let (ox, oy) = if use_logical_origin {
+        let scale = scale.max(0.1);
+        (
+            (pos_x as f64 / scale).round() as i64,
+            (pos_y as f64 / scale).round() as i64,
+        )
+    } else {
+        (pos_x as i64, pos_y as i64)
+    };
+    format!("{RAIL_LABEL_PREFIX}{}-{ox}_{oy}", side.as_str())
+}
+
 fn rail_label(side: DockSide, monitor: &Monitor) -> String {
-    format!(
-        "{RAIL_LABEL_PREFIX}{}-{}_{}",
-        side.as_str(),
-        monitor.position().x,
-        monitor.position().y
+    let pos = monitor.position();
+    rail_label_for_origin(
+        side,
+        pos.x,
+        pos.y,
+        monitor.scale_factor(),
+        cfg!(target_os = "macos"),
     )
 }
 
@@ -1090,6 +1115,24 @@ mod tests {
         assert_eq!(
             monitor_index_for_tab(&full_monitors, DockSide::Right, 4000.0, 200.0),
             None
+        );
+    }
+
+    #[test]
+    fn macos_mixed_dpi_monitors_with_same_physical_origin_get_distinct_rail_labels() {
+        // Monitor A: logical x=1440 at 2x scale -> tao reports physical pos.x = 2880
+        let retina_label = rail_label_for_origin(DockSide::Right, 2880, 0, 2.0, true);
+        // Monitor B: logical x=2880 at 1x scale -> tao also reports physical pos.x = 2880
+        let standard_label = rail_label_for_origin(DockSide::Right, 2880, 0, 1.0, true);
+
+        assert_eq!(retina_label, "rail-right-1440_0");
+        assert_eq!(standard_label, "rail-right-2880_0");
+        assert_ne!(retina_label, standard_label);
+
+        // Non-macOS keeps the physical origin unchanged
+        assert_eq!(
+            rail_label_for_origin(DockSide::Right, 2880, 0, 2.0, false),
+            "rail-right-2880_0"
         );
     }
 }

@@ -58,14 +58,23 @@ export function detectOuterEdge(
   const effectiveThreshold = threshold * scale;
   const wa = monitor.workArea ?? monitor;
 
-  const candidates: Array<[EdgeSide, number]> = [];
+  const candidates: Array<[EdgeSide, number, number]> = [];
   const fromLeft = cursor.x - wa.x;
   const fromRight = wa.x + wa.width - 1 - cursor.x;
   const fromTop = cursor.y - wa.y;
-  if (fromLeft <= effectiveThreshold && !hasNeighbourOnLeft) candidates.push(["left", fromLeft]);
-  if (fromRight <= effectiveThreshold && !hasNeighbourOnRight) candidates.push(["right", fromRight]);
-  if (fromTop <= effectiveThreshold && !hasNeighbourAbove) candidates.push(["top", fromTop]);
+  const fullLeft = cursor.x - monitor.x;
+  const fullRight = monitor.x + monitor.width - 1 - cursor.x;
+  const fullTop = cursor.y - monitor.y;
+  if (fromLeft <= effectiveThreshold && !hasNeighbourOnLeft) {
+    candidates.push(["left", Math.max(0, fromLeft), fullLeft]);
+  }
+  if (fromRight <= effectiveThreshold && !hasNeighbourOnRight) {
+    candidates.push(["right", Math.max(0, fromRight), fullRight]);
+  }
+  if (fromTop <= effectiveThreshold && !hasNeighbourAbove) {
+    candidates.push(["top", Math.max(0, fromTop), fullTop]);
+  }
   if (candidates.length === 0) return null;
-  candidates.sort((a, b) => a[1] - b[1]);
+  candidates.sort((a, b) => a[1] - b[1] || a[2] - b[2]);
   return candidates[0][0];
 }

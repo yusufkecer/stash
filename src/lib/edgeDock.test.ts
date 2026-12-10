@@ -101,4 +101,21 @@ describe("detectOuterEdge", () => {
     expect(detectOuterEdge({ x: 0, y: 400 }, [leftMon, rightMon])).toBe("left");
     expect(detectOuterEdge({ x: 3432, y: 400 }, [leftMon, rightMon])).toBe("right");
   });
+
+  it("prefers left/right over top in macOS menu-bar corners when closer to the full outer edge", () => {
+    const macPrimary = {
+      x: 0,
+      y: 0,
+      width: 1512,
+      height: 982,
+      workArea: { x: 0, y: 37, width: 1512, height: 905 },
+      scaleFactor: 1,
+    };
+    // Top-left menu-bar corner: fullLeft=0 vs fullTop=30 -> left wins
+    expect(detectOuterEdge({ x: 0, y: 30 }, [macPrimary])).toBe("left");
+    // Top-right menu-bar corner: fullRight=0 vs fullTop=30 -> right wins
+    expect(detectOuterEdge({ x: 1511, y: 30 }, [macPrimary])).toBe("right");
+    // Away from side edges inside menu bar -> still docks top
+    expect(detectOuterEdge({ x: 500, y: 20 }, [macPrimary])).toBe("top");
+  });
 });
