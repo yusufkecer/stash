@@ -250,6 +250,9 @@ pub fn merge_note(
         }
         copy.deleted_at = None;
         copy.is_archived = false;
+        // The merged note keeps the reminder: the copy holds only the other text, or the
+        // same reminder would go off twice
+        copy.reminder_at = None;
         copy.created_at = now.to_string();
         copy.updated_at = now.to_string();
         for tab in &mut copy.tabs {
@@ -370,15 +373,21 @@ mod tests {
 
     #[test]
     fn the_same_tab_edited_differently_keeps_both_texts() {
-        let base = note(BASE);
-        let mut local = note(EARLIER);
+        let mut base = note(BASE);
+        base.reminder_at = Some("2026-12-11T09:00:00.000Z".to_string());
+        let mut local = base.clone();
+        local.updated_at = EARLIER.to_string();
         local.tabs[0].content = "<p>Burada yazdım</p>".to_string();
-        let mut remote = note(LATER);
+        let mut remote = base.clone();
+        remote.updated_at = LATER.to_string();
         remote.tabs[0].content = "<p>Orada yazdım</p>".to_string();
 
         let merged = merge(Some(&base), &local, &remote);
         assert_eq!(merged.note.tabs[0].content, "<p>Burada yazdım</p>");
+        // The reminder goes off once: on the merged note, not on the copy as well
+        assert_eq!(merged.note.reminder_at, base.reminder_at);
         let copy = merged.conflict_copy.expect("a conflict copy");
+        assert_eq!(copy.reminder_at, None);
         assert_eq!(copy.id, "new-1");
         assert_eq!(copy.title, "Yemek (çakışma)");
         assert!(copy.tags.iter().any(|tag| tag == CONFLICT_TAG));

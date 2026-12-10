@@ -279,13 +279,21 @@ impl GitHubRepo {
     /// contents API, which makes the first commit.
     fn first_commit(&mut self) -> Result<RemoteHead, SyncError> {
         let content = base64::engine::general_purpose::STANDARD.encode(b"{\n  \"format\": 1\n}\n");
-        self.api
-            .send(
-                "PUT",
-                &self.path(&format!("/contents/{FORMAT_FILE}")),
-                json!({ "message": "sync: start", "content": content }),
-            )
-            .map_err(map_error)?;
+        match self.api.send(
+            "PUT",
+            &self.path(&format!("/contents/{FORMAT_FILE}")),
+            json!({ "message": "sync: start", "content": content }),
+        ) {
+            Ok(_) => {}
+            // Another computer made the first commit meanwhile (the file exists now, and a
+            // PUT without its sha is refused): the cycle starts over on top of it
+            Err(error) if error.code() == Some(422) => {
+                self.branch = None;
+                self.cached = None;
+                return Err(SyncError::Moved);
+            }
+            Err(error) => return Err(map_error(error)),
+        }
         self.branch = None;
         self.cached = None;
         self.head()?

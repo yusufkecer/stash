@@ -168,7 +168,7 @@ impl SyncNote {
             .or_else(|| tabs.first().map(|tab| tab.id.clone()))
             .unwrap_or_default();
         // The same reminder this computer already has: whether it went off here is kept.
-        // Otherwise (a note new here, a conflict copy, a reminder moved elsewhere) one whose
+        // Otherwise (a note new here, a reminder moved elsewhere) one whose
         // time has already passed counts as gone off: it was due while this computer did
         // not have it, so it is not played now (a computer syncing for the first time would
         // otherwise play every past reminder at once)

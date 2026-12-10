@@ -464,6 +464,8 @@ pub fn start_sync_loop(app: AppHandle) {
         let mut next_timer = Instant::now() + FIRST_SYNC;
         let mut failures: u32 = 0;
         let mut retry_after: Option<Instant> = None;
+        // A note change that came in during the wait after failures
+        let mut change_held = false;
         loop {
             let Some(state) = app.try_state::<AppState>() else {
                 return;
@@ -480,7 +482,9 @@ pub fn start_sync_loop(app: AppHandle) {
                 let mut wake = lock.lock().unwrap_or_else(|p| p.into_inner());
                 let now = Instant::now();
                 let settled = wake.changed_at.is_some_and(|at| now >= at + AFTER_CHANGE);
-                if wake.now || settled || now >= next_timer {
+                // A change held back by the wait after failures goes out once it is over
+                let held_change_due = change_held && retry_after.map_or(true, |at| now >= at);
+                if wake.now || settled || held_change_due || now >= next_timer {
                     let trigger = if wake.now {
                         Trigger::Asked
                     } else if now >= next_timer {
@@ -503,11 +507,17 @@ pub fn start_sync_loop(app: AppHandle) {
             };
             // After failures the timer and note changes wait a while; asking does not
             if trigger != Trigger::Asked && retry_after.is_some_and(|at| Instant::now() < at) {
-                if trigger == Trigger::Timer {
-                    next_timer = Instant::now() + interval(&state);
+                match trigger {
+                    Trigger::Timer => next_timer = Instant::now() + interval(&state),
+                    // Kept, not dropped: otherwise it would wait for the next timer, up to
+                    // the whole interval after the failures are over
+                    Trigger::Change => change_held = true,
+                    Trigger::Asked => {}
                 }
                 continue;
             }
+            // Every cycle below covers a held change too (a full one, or the change's own)
+            change_held = false;
             // A change only reaches GitHub if it changed something synced (opening, closing,
             // folding or moving a note does not): the repo is then checked on the timer
             let result = run_once(&app, trigger == Trigger::Change);
