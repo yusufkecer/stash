@@ -1,14 +1,13 @@
 //! Edge rails: every tucked edge tab is drawn by one shared window per screen edge.
 //!
 //! A docked note only has a window of its own while it is opened out beside its edge.
-//! Tucked tabs live on a rail: a transparent, always-on-top strip along the whole edge
-//! (as tall as the monitor on the sides, as wide as it on top).
+//! Tucked tabs live on a rail: a transparent strip along the whole edge (as tall as the
+//! monitor on the sides, as wide as it on top). It stacks like any other window, not on top
+//! of them all: a window moved or opened over the edge covers its tabs (as it would a
+//! desktop icon), and so does a fullscreen program.
 //! The rail's window is shaped to its tabs (a window region): Windows itself sends every
 //! click outside them to whatever is underneath, with no cursor polling and no switching of
-//! the window's styles. While a fullscreen program (a game, a video, a slideshow) is in
-//! front, the rails on its screen are taken off the screen (cloaked), so they neither show
-//! over it nor slow it down (a window on top of a fullscreen game keeps Windows from handing
-//! the game the screen directly). Rails are shown without ever taking the focus.
+//! the window's styles. Rails are shown without ever taking the focus.
 //! One rail costs one WebView no matter how many tabs it shows.
 
 use std::collections::{HashMap, HashSet};
@@ -28,8 +27,6 @@ use crate::state::AppState;
 pub const RAIL_LABEL_PREFIX: &str = "rail-";
 /// Free space kept between edge tabs and the screen corners (same clamp as docking uses).
 pub const DOCK_EDGE_MARGIN: f64 = 48.0;
-/// How often, while any rail exists, the program in front is checked for fullscreen.
-const FULLSCREEN_CHECK: Duration = Duration::from_millis(500);
 /// Space left between a tab moved aside and the open note it makes way for, logical px.
 const TAB_GAP: f64 = 6.0;
 /// Monitor layout is re-read at most this often (it costs a main-thread round trip).
@@ -70,8 +67,6 @@ struct RailEntry {
     tabs: Vec<RailTab>,
     /// A tab is pressed or dragged: the whole rail takes the mouse, not only its tabs.
     interacting: bool,
-    /// Taken off the screen (cloaked) while a fullscreen program is in front on its monitor.
-    stepped_aside: bool,
 }
 
 impl RailEntry {
@@ -164,13 +159,6 @@ impl RailEntry {
             })
             .collect();
         Some(rects)
-    }
-
-    /// The rail's centre lies inside `monitor` (left, top, right, bottom; physical px).
-    fn is_on(&self, monitor: (i32, i32, i32, i32)) -> bool {
-        let cx = self.phys_x + self.phys_w as i32 / 2;
-        let cy = self.phys_y + self.phys_h as i32 / 2;
-        cx >= monitor.0 && cx < monitor.2 && cy >= monitor.1 && cy < monitor.3
     }
 }
 
@@ -317,11 +305,10 @@ pub fn request_sync_after_show(app: &AppHandle, label: &str) {
 }
 
 /// One background thread syncs the rail windows (window creation must stay off the main
-/// thread) and, while any rail exists, takes them off a screen where a fullscreen program
-/// is in front (a few cheap Win32 reads twice a second, none of them on the main thread).
+/// thread). While any rail exists it also wakes every few seconds to follow screens being
+/// plugged in, moved or rescaled.
 pub fn start_rail_loop(app: AppHandle) {
     std::thread::spawn(move || {
-        let interval = FULLSCREEN_CHECK;
         let mut last_layout_check = Instant::now();
         loop {
             let Some(rails) = app.try_state::<RailState>() else {
@@ -338,7 +325,7 @@ pub fn start_rail_loop(app: AppHandle) {
                     if has_rails {
                         dirty = rails
                             .wake
-                            .wait_timeout(dirty, interval)
+                            .wait_timeout(dirty, MONITOR_CACHE_TTL)
                             .unwrap_or_else(|p| p.into_inner())
                             .0;
                     } else {
@@ -355,7 +342,6 @@ pub fn start_rail_loop(app: AppHandle) {
                 sync_rails(&app);
                 last_layout_check = Instant::now();
             }
-            step_aside_for_fullscreen(&app);
         }
     });
 }
@@ -435,8 +421,8 @@ fn sync_rails(app: &AppHandle) {
     *rails.last_tabs.lock().unwrap_or_else(|p| p.into_inner()) = Some(tabs.clone());
 
     // Screen rects (physical px) of the notes opened out beside an edge: a tab under one of
-    // them is not drawn and takes no clicks (the rail is always on top, so a covered tab
-    // would show over the note and catch clicks meant for it)
+    // them is not drawn where it is (it would sit hidden under the note, which stays on top
+    // of the rail, out of reach)
     let open_rects: Vec<PhysRect> = tabs
         .iter()
         .filter(|(_, open)| *open)
@@ -489,7 +475,6 @@ fn sync_rails(app: &AppHandle) {
                     scale,
                     tabs: Vec::new(),
                     interacting: false,
-                    stepped_aside: false,
                 }
             });
             if opened_out {
@@ -511,8 +496,8 @@ fn sync_rails(app: &AppHandle) {
                 entry.tabs.push(rail_tab);
             }
         }
-        // A tab under an open note is moved just past it, clear of the other tabs too (the
-        // rail is always on top: a covered tab would show over the note and catch its clicks)
+        // A tab under an open note is moved just past it, clear of the other tabs too, so it
+        // stays in sight and in reach
         for (label, mut tab) in covered {
             let Some(entry) = wanted.get_mut(&label) else {
                 continue;
@@ -532,7 +517,6 @@ fn sync_rails(app: &AppHandle) {
         for (label, entry) in wanted.iter_mut() {
             if let Some(old) = registry.get(label) {
                 entry.interacting = old.interacting;
-                entry.stepped_aside = old.stepped_aside;
             }
         }
         std::mem::replace(&mut *registry, wanted.clone())
@@ -621,7 +605,7 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
         .transparent(true)
         .shadow(false)
         .skip_taskbar(true)
-        .always_on_top(true)
+        // Not always on top: other windows cover its tabs like any window's
         .resizable(false)
         .focused(false)
         // Hidden until its page has painted: a fresh WebView is white for a moment, which
@@ -629,7 +613,7 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
         // (`show_without_focus`), past tao, which keeps taking it for hidden: never call
         // tao's show/hide or style setters on a rail (always-on-top, resizable, focusable,
         // ignore-cursor...), they would rewrite its styles without WS_VISIBLE and it would
-        // vanish. Rails are only placed, shaped, cloaked and destroyed.
+        // vanish. Rails are only placed, shaped and destroyed.
         .visible(false)
         .build();
     if let Ok(window) = built {
@@ -637,24 +621,6 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
         // clicks: everywhere else along the edge, clicks reach the program underneath.
         place_rail(&window, entry);
         set_click_area(&window, entry);
-        // Made while a fullscreen program is in front of its screen: it starts out of sight
-        // (the loop puts it back once that program is gone). Whatever an earlier window of
-        // this rail was, this one's state is recorded here.
-        let aside = fullscreen_monitor().is_some_and(|monitor| entry.is_on(monitor));
-        if let Some(rails) = app.try_state::<RailState>() {
-            if let Some(current) = rails
-                .rails
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get_mut(label)
-            {
-                current.stepped_aside = aside;
-            }
-        }
-        if aside {
-            let win = window.clone();
-            super::on_main_thread(&window, move || super::set_dwm_cloak(&win, true));
-        }
         // Windows' own show animation zoomed the whole edge-long strip from the screen's
         // middle, so a first tab grew and slid sideways; tabs slide out of the edge instead
         super::set_window_transitions(&window, false);
@@ -705,102 +671,6 @@ fn set_window_region(window: &WebviewWindow, rects: Option<&[(i32, i32, i32, i32
 
 #[cfg(not(target_os = "windows"))]
 fn set_window_region(_window: &WebviewWindow, _rects: Option<&[(i32, i32, i32, i32)]>) {}
-
-/// Takes the rails off a monitor where a fullscreen program is in front (and puts them back
-/// once it is not): an always-on-top window over a fullscreen game keeps Windows from
-/// handing the game the screen directly, which costs it frames and adds lag.
-fn step_aside_for_fullscreen(app: &AppHandle) {
-    let Some(rails) = app.try_state::<RailState>() else {
-        return;
-    };
-    let fullscreen = fullscreen_monitor();
-    let changes: Vec<(String, bool)> = {
-        let mut registry = rails.rails.lock().unwrap_or_else(|p| p.into_inner());
-        registry
-            .iter_mut()
-            .filter_map(|(label, entry)| {
-                let aside = fullscreen.map_or(false, |monitor| entry.is_on(monitor));
-                (aside != entry.stepped_aside).then(|| {
-                    entry.stepped_aside = aside;
-                    (label.clone(), aside)
-                })
-            })
-            .collect()
-    };
-    for (label, aside) in changes {
-        if let Some(window) = app.get_webview_window(&label) {
-            let win = window.clone();
-            super::on_main_thread(&window, move || super::set_dwm_cloak(&win, aside));
-        }
-    }
-}
-
-/// Whether the window `win` covers all of `monitor` (left, top, right, bottom).
-fn covers(win: (i32, i32, i32, i32), monitor: (i32, i32, i32, i32)) -> bool {
-    win.0 <= monitor.0 && win.1 <= monitor.1 && win.2 >= monitor.2 && win.3 >= monitor.3
-}
-
-/// The monitor (physical px) on which the program in front runs fullscreen: its window
-/// covers the whole monitor, has no title bar and is not maximized (with the taskbar set to
-/// hide itself, a maximized window covers the monitor too, and frameless programs have no
-/// title bar). Stash's own windows and the desktop do not count.
-#[cfg(target_os = "windows")]
-fn fullscreen_monitor() -> Option<(i32, i32, i32, i32)> {
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL,
-    };
-    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
-        GetWindowThreadProcessId, IsZoomed, GWL_STYLE, WS_CAPTION,
-    };
-    // SAFETY: reads of another window's state; every handle is checked before use and the
-    // out-parameters are plain structs sized as Windows expects
-    unsafe {
-        let front = GetForegroundWindow();
-        if front as usize == 0 {
-            return None;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(front, &mut pid);
-        if pid == GetCurrentProcessId() {
-            return None;
-        }
-        let mut class = [0u16; 16];
-        let len = GetClassNameW(front, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
-        let class = String::from_utf16_lossy(&class[..len]);
-        if class == "Progman" || class == "WorkerW" {
-            return None;
-        }
-        if (GetWindowLongW(front, GWL_STYLE) as u32) & WS_CAPTION == WS_CAPTION
-            || IsZoomed(front) != 0
-        {
-            return None;
-        }
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(front, &mut rect) == 0 {
-            return None;
-        }
-        let monitor = MonitorFromWindow(front, MONITOR_DEFAULTTONULL);
-        if monitor as usize == 0 {
-            return None;
-        }
-        let mut info: MONITORINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(monitor, &mut info) == 0 {
-            return None;
-        }
-        let m = info.rcMonitor;
-        let monitor = (m.left, m.top, m.right, m.bottom);
-        covers((rect.left, rect.top, rect.right, rect.bottom), monitor).then_some(monitor)
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn fullscreen_monitor() -> Option<(i32, i32, i32, i32)> {
-    None
-}
 
 /// The tabs a rail window shows (it asks once on load, then listens for `rail:updated`).
 pub fn rail_snapshot(app: &AppHandle, label: &str) -> Option<RailSnapshot> {
@@ -887,7 +757,6 @@ mod tests {
             scale: 1.0,
             tabs: Vec::new(),
             interacting: false,
-            stepped_aside: false,
         };
         // A note opened at the right edge from y 100 to 500
         let note = PhysRect { x: 1600.0, y: 100.0, w: 320.0, h: 400.0 };
@@ -906,7 +775,6 @@ mod tests {
             scale: 1.0,
             tabs: Vec::new(),
             interacting: false,
-            stepped_aside: false,
         };
         // The same note reaches the top-right corner region only below the top rail
         assert!(!note.overlaps(&top.tab_rect(1700.0)));
@@ -966,7 +834,6 @@ mod tests {
                 })
                 .collect(),
             interacting: false,
-            stepped_aside: false,
         }
     }
 
@@ -991,20 +858,6 @@ mod tests {
             rail.click_area(),
             Some(vec![(300, 0, 498, 45), (750, 0, 949, 45)])
         );
-    }
-
-    #[test]
-    fn rails_step_aside_only_on_a_fullscreen_monitor() {
-        // A window covering its whole monitor (or reaching past it) is fullscreen there
-        assert!(covers((0, 0, 1920, 1080), (0, 0, 1920, 1080)));
-        assert!(covers((-8, -8, 1928, 1088), (0, 0, 1920, 1080)));
-        // One that leaves the taskbar's strip free is not
-        assert!(!covers((0, 0, 1920, 1040), (0, 0, 1920, 1080)));
-        // The right rail of a 3000 x 1500 monitor at the origin is on it, not on a second
-        // monitor to its right
-        let rail = entry(DockSide::Right, vec![]);
-        assert!(rail.is_on((0, 0, 3000, 1500)));
-        assert!(!rail.is_on((3000, 0, 5000, 1500)));
     }
 
     #[test]
