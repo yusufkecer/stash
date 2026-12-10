@@ -5,7 +5,8 @@
 //! monitor on the sides, as wide as it on top). It stacks like any other window, not on top
 //! of them all: a window moved or opened over the edge covers its tabs (as it would a
 //! desktop icon), and so does a fullscreen program. A rail comes to the front (without the
-//! focus) only when it gains a tab, so a note just docked or left behind never vanishes.
+//! focus) only when it gains a tab while the user is in Stash, so a note just docked or
+//! tucked never vanishes behind another window.
 //! The rail's window is shaped to its tabs (a window region): Windows itself sends every
 //! click outside them to whatever is underneath, with no cursor polling and no switching of
 //! the window's styles. Rails are shown without ever taking the focus.
@@ -427,12 +428,21 @@ fn sync_rails(app: &AppHandle) {
 
     // Screen rects (physical px) of the notes opened out beside an edge: a tab under one of
     // them is not drawn where it is (it would sit hidden under the note, which stays on top
-    // of the rail, out of reach)
+    // of the rail, out of reach). A note left behind another program still shows where that
+    // program does not cover it: its own tab and the others are kept clear of it too, so none
+    // is drawn over it.
     let open_rects: Vec<PhysRect> = tabs
         .iter()
-        .filter(|(_, open)| *open)
-        .filter_map(|(tab, _)| {
-            let win = app.get_webview_window(&super::note_window_label(&tab.id))?;
+        .filter_map(|(tab, open)| {
+            let label = super::note_window_label(&tab.id);
+            let win = app.get_webview_window(&label)?;
+            let shows = *open
+                || (state.is_dock_open(&tab.id)
+                    && super::is_behind(&label)
+                    && win.is_visible().unwrap_or(false));
+            if !shows {
+                return None;
+            }
             let pos = win.outer_position().ok()?;
             let size = win.outer_size().ok()?;
             Some(PhysRect {
@@ -552,15 +562,17 @@ fn sync_rails(app: &AppHandle) {
                 if tabs_changed {
                     let _ = app.emit_to(label.clone(), "rail:updated", entry.snapshot());
                 }
-                // A tab that just arrived (a note docked, tucked, or left behind another
-                // program) must be in sight: the rail, which other windows may cover, comes
-                // to the front once, without taking the focus
-                let gained_tab = old.map_or(false, |o| {
-                    entry
-                        .tabs
-                        .iter()
-                        .any(|tab| !o.tabs.iter().any(|before| before.id == tab.id))
-                });
+                // A tab that just arrived while the user is in Stash (a note docked or tucked)
+                // must be in sight: the rail, which other windows may cover, comes to the
+                // front once, without taking the focus. Never over another program the user
+                // is in (a note left behind it, a sync): that is the program's place.
+                let gained_tab = super::other_program_in_front().is_none()
+                    && old.map_or(false, |o| {
+                        entry
+                            .tabs
+                            .iter()
+                            .any(|tab| !o.tabs.iter().any(|before| before.id == tab.id))
+                    });
                 if gained_tab {
                     bring_to_front(&window);
                 }

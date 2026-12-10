@@ -5,7 +5,7 @@
 //! front. A note opened beside its edge needs none of this: unless the user pinned it, it
 //! steps behind any other program as soon as that program takes the focus.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -30,48 +30,68 @@ fn stepped_back() -> &'static Mutex<HashMap<String, usize>> {
     STEPPED_BACK.get_or_init(Default::default)
 }
 
-/// Starts the check. It reads only the window in front (a few cheap Win32 calls, off the
-/// main thread) and does window work only while a fullscreen program is in front, and once
-/// when it goes away.
+/// Starts the check. It reads only the window in front (a few cheap Win32 calls) and, while
+/// a fullscreen program is in front, which notes are pinned, all off the main thread. The
+/// main thread gets work only when one of these changes.
 pub fn start_fullscreen_watch(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut last: Option<Fullscreen> = None;
+        let mut last: (Option<Fullscreen>, BTreeSet<String>) = (None, BTreeSet::new());
         loop {
             std::thread::sleep(CHECK);
-            let any_note = app.webview_windows().keys().any(|label| label.starts_with("note-"));
-            let now = if any_note { fullscreen_in_front() } else { None };
-            if now.is_none() && last.is_none() {
+            let labels: Vec<String> = app
+                .webview_windows()
+                .into_keys()
+                .filter(|label| label.starts_with("note-"))
+                .collect();
+            let now = if labels.is_empty() { None } else { fullscreen_in_front() };
+            if now.is_none() && last.0.is_none() {
                 continue;
             }
-            // While it stays fullscreen, pinned notes opened or pinned since step back too
+            let current = (now, pinned_free_notes(&app, &labels));
+            if current == last {
+                continue;
+            }
+            last = current.clone();
             let handle = app.clone();
-            let _ = app.run_on_main_thread(move || apply(&handle, now));
-            last = now;
+            let _ = app.run_on_main_thread(move || apply(&handle, current.0, &current.1));
         }
     });
 }
 
+/// The labels of the note windows whose note is pinned and not at a screen edge.
+fn pinned_free_notes(app: &AppHandle, labels: &[String]) -> BTreeSet<String> {
+    let Some(state) = app.try_state::<AppState>() else {
+        return BTreeSet::new();
+    };
+    labels
+        .iter()
+        .filter(|label| {
+            label.strip_prefix("note-").is_some_and(|id| {
+                state
+                    .db
+                    .get_note(id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|note| note.window.is_pinned && note.window.dock_side.is_none())
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 /// Sends the pinned notes on the fullscreen program's screen behind it, and puts every
 /// note sent back earlier on top again once it is no longer needed. Runs on the main thread.
-fn apply(app: &AppHandle, fullscreen: Option<Fullscreen>) {
-    let Some(state) = app.try_state::<AppState>() else {
-        return;
-    };
+fn apply(app: &AppHandle, fullscreen: Option<Fullscreen>, pinned: &BTreeSet<String>) {
     let windows = app.webview_windows();
     let mut stepped = stepped_back().lock().unwrap_or_else(|p| p.into_inner());
     // Closed windows are forgotten
     stepped.retain(|label, _| windows.contains_key(label));
     for (label, window) in windows {
-        let Some(id) = label.strip_prefix("note-") else {
+        if !label.starts_with("note-") {
             continue;
-        };
-        let pinned = state
-            .db
-            .get_note(id)
-            .ok()
-            .flatten()
-            .is_some_and(|note| note.window.is_pinned && note.window.dock_side.is_none());
-        let behind = fullscreen.filter(|f| pinned && is_on(&window, f.monitor));
+        }
+        let is_pinned = pinned.contains(&label);
+        let behind = fullscreen.filter(|f| is_pinned && is_on(&window, f.monitor));
         match behind {
             Some(f) => {
                 if stepped.get(&label) != Some(&f.window) {
@@ -80,7 +100,7 @@ fn apply(app: &AppHandle, fullscreen: Option<Fullscreen>) {
                 }
             }
             None => {
-                if stepped.remove(&label).is_some() && pinned {
+                if stepped.remove(&label).is_some() && is_pinned {
                     let _ = window.set_always_on_top(true);
                 }
             }

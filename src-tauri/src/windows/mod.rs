@@ -341,13 +341,23 @@ pub fn step_behind(window: &WebviewWindow, front: usize) {
     on_main_thread(window, move || place_behind(&win, front));
 }
 
-/// Puts `window` right behind the window `front`, without activating anything.
+/// Puts `window` right behind the window `front`, without activating anything. Not behind a
+/// window that is itself always on top (the taskbar, the Start menu, some fullscreen games):
+/// Windows would make `window` always on top as well. Left at the top of the ordinary
+/// windows instead, it goes under whichever window the user activates next.
 fn place_behind(window: &WebviewWindow, front: usize) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            GetWindowLongW, SetWindowPos, GWL_EXSTYLE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            WS_EX_TOPMOST,
         };
+        // SAFETY: a read of another window's style; a handle gone by now reads as 0
+        let front_on_top =
+            unsafe { (GetWindowLongW(front as _, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST != 0 };
+        if front_on_top {
+            return;
+        }
         if let Ok(hwnd) = window.hwnd() {
             // SAFETY: a live window handle; `front` was the window in front a moment ago,
             // and a handle that is gone by now makes the call fail harmlessly
@@ -1365,13 +1375,18 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             }
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(STEP_BEHIND_AFTER_MS));
-                if !is_unpinned_edge_note(&win) || win.is_focused().unwrap_or(false) {
-                    return;
-                }
-                if let Some(front) = other_program_in_front() {
-                    step_behind(&win, front);
-                    set_behind(&win, true);
-                }
+                // Checked and done in one go on the main thread, where focus changes are
+                // handled too: a click back into the note in between always wins
+                let target = win.clone();
+                on_main_thread(&win, move || {
+                    if !is_unpinned_edge_note(&target) || target.is_focused().unwrap_or(false) {
+                        return;
+                    }
+                    if let Some(front) = other_program_in_front() {
+                        step_behind(&target, front);
+                        set_behind(&target, true);
+                    }
+                });
             });
         }
         WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
