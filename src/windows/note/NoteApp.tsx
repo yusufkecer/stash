@@ -19,6 +19,7 @@ import { useAppLocale, type AppLocale } from "@/lib/i18n";
 import { hydrateLocalAssets, stashApi } from "@/lib/tauri";
 import { getTheme } from "@/lib/themes";
 import type { DockSide, NoteRecord, NoteWindowState, ThemeId } from "@/lib/types";
+import { afterNextPaint, noteWindowSize, revealOnceReshaped } from "./reveal";
 import { useEdgeDockDrag } from "./useEdgeDockDrag";
 
 function getNoteIdFromUrl(): string {
@@ -451,58 +452,32 @@ export function NoteApp() {
 
   const dockSide = note?.window.dock_side ?? null;
   const prevDockSideRef = useRef(dockSide);
-  // Just detached from an edge: the backend hid the window while it changed shape and gave
-  // it its glass and shadow. It is shown, as it is, once this new shape has painted (no
-  // white frame); Windows fades it in, glass, shadow and note together. (Any CSS motion of
-  // the note inside its window would leave the shadow behind as an empty outline.)
+  // Just detached from an edge: the backend took the window off the screen (cloaked it)
+  // while it became a free note with glass and shadow. It is put back once the page has
+  // drawn the free note at its new size, so no empty glass box or edge-shaped frame shows.
+  // (Any CSS motion of the note inside its window would leave the shadow behind as an empty
+  // outline.)
   useEffect(() => {
     setDockPhase(dockSide ? "hidden" : "open");
     setIsLifting(false);
     const from = prevDockSideRef.current;
     prevDockSideRef.current = dockSide;
-    if (from === null || dockSide !== null) return;
-    // A hidden window may get no animation frames at all: a short timer stands in, and
-    // whichever comes first shows the window
-    let revealed = false;
-    const reveal = () => {
-      if (revealed) return;
-      revealed = true;
-      void stashApi.revealCurrentWindow();
-    };
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(reveal);
-    });
-    const timer = window.setTimeout(reveal, 60);
-    return () => {
-      revealed = true;
-      cancelAnimationFrame(frame);
-      window.clearTimeout(timer);
-    };
+    if (from === null || dockSide !== null || !noteRef.current) return;
+    const cancel = revealOnceReshaped(noteWindowSize(noteRef.current.window));
+    return () => void cancel();
   }, [dockSide]);
 
-  // Folded or unfolded: the window is shown again once the new shape has painted (no frame
-  // of the old one), see `setCollapsedAnimated`. As above, a timer stands in for frames a
-  // hidden window may not get.
+  // Folded or unfolded: the backend took the window off the screen while it changed shape,
+  // and it is put back once the pill (or the note) has been drawn at its new size, see
+  // `setCollapsedAnimated`.
   const isCollapsed = note?.window.is_collapsed ?? false;
   useEffect(() => {
-    if (!revealAfterResizeRef.current) return;
+    if (!revealAfterResizeRef.current || !noteRef.current) return;
     revealAfterResizeRef.current = false;
-    let revealed = false;
-    const reveal = () => {
-      if (revealed) return;
-      revealed = true;
-      void stashApi.revealCurrentWindow();
-    };
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(reveal);
-    });
-    const timer = window.setTimeout(reveal, 60);
+    const cancel = revealOnceReshaped(noteWindowSize(noteRef.current.window));
     return () => {
       // Folded again before it showed: the next change shows it
-      if (!revealed) revealAfterResizeRef.current = true;
-      revealed = true;
-      cancelAnimationFrame(frame);
-      window.clearTimeout(timer);
+      if (cancel()) revealAfterResizeRef.current = true;
     };
   }, [isCollapsed]);
 
@@ -587,7 +562,8 @@ export function NoteApp() {
       // A docked note is already open beside its edge: the backend opened it for the reminder
       if (!current.window.dock_side && current.window.is_collapsed) {
         await flushPendingSave();
-        // The backend hides the window while it grows and gives it its glass back
+        // The backend takes the window off the screen while it grows and gives it its glass
+        // back; the page puts it back once the note is drawn
         revealAfterResizeRef.current = true;
         mergeServerNote(await stashApi.setCollapsed(current.id, false));
       }
@@ -662,10 +638,12 @@ export function NoteApp() {
     }
   }, [flushPendingSave, mergeServerNote]);
 
-  // Collapse and expand: the backend hides the window, gives it its new shape (the pill, or
-  // the note) and its glass, and the page shows it again once it has drawn that shape
-  // (`revealAfterResize`). Windows fades the window out and back in whole: anything moving
-  // inside the window left its shadow outlining the empty rest of it.
+  // Collapse and expand: the backend takes the window off the screen (cloaks it), gives it
+  // its new shape (the pill, or the note) and its glass, and the page puts it back once it
+  // has drawn that shape (`revealOnceReshaped`): the old shape goes and the new one comes in
+  // a single step. Hiding the window instead stopped the page drawing, so it came back with
+  // its old picture first (the "closes twice" flicker); anything moving inside the window
+  // left its shadow outlining the empty rest of it.
   const setCollapsedAnimated = useCallback(
     async (collapsed: boolean) => {
       const current = noteRef.current;
@@ -688,7 +666,7 @@ export function NoteApp() {
         revealAfterResizeRef.current = true;
         mergeServerNote(await stashApi.setCollapsed(current.id, collapsed));
       } catch {
-        // Nothing changed shape: show the window in case it was hidden already
+        // Nothing changed shape: put the window back in case it was taken off already
         revealAfterResizeRef.current = false;
         void stashApi.revealCurrentWindow();
       } finally {
@@ -886,7 +864,20 @@ export function NoteApp() {
     // or shadow off first, or moving the note inside its window, left a grey box or pale
     // corner dots behind while it faded.)
     const wasFree = !note.window.dock_side;
-    if (wasFree) setFadingAs(note.window);
+    if (wasFree) {
+      setFadingAs(note.window);
+      // Dropped on an edge: the drag's edge hint (a tint over the whole note) was cleared
+      // on release, but the frame without it may not be on screen yet. Windows fades out
+      // whatever the window shows when it is hidden, so wait for that frame first, or the
+      // whole note fades out covered by the hint.
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 100);
+        afterNextPaint(() => {
+          window.clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
     try {
       setNote(await stashApi.setDocked(note.id, side));
       if (wasFree) window.setTimeout(() => setFadingAs(null), DOCK_FADE_MS);

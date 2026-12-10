@@ -84,6 +84,107 @@ pub fn set_window_transitions(window: &WebviewWindow, enabled: bool) {
     }
 }
 
+/// Windows taken off the screen with `cloak_window` and not yet put back, by label, with
+/// since when (a late fallback must not uncover a window cloaked again just now).
+type CloakedWindows = std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>;
+
+fn cloaked_labels() -> &'static CloakedWindows {
+    static CLOAKED: std::sync::OnceLock<CloakedWindows> = std::sync::OnceLock::new();
+    CLOAKED.get_or_init(Default::default)
+}
+
+fn set_dwm_cloak(window: &WebviewWindow, cloaked: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+        if let Ok(hwnd) = window.hwnd() {
+            let value: i32 = cloaked.into();
+            // SAFETY: a live window handle, and a BOOL the size we pass
+            let _ = unsafe {
+                DwmSetWindowAttribute(
+                    hwnd.0 as _,
+                    DWMWA_CLOAK as _,
+                    (&value as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                )
+            };
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, cloaked);
+    }
+}
+
+/// Takes a window off the screen at once while it changes shape, without hiding it.
+///
+/// A hidden window's WebView draws nothing (Chromium stops making frames for a hidden
+/// window), so a window hidden, resized and shown again came back with its old picture
+/// (the pill in a note-sized window, or an empty glass box) and only then redrew: the
+/// "closes twice" flicker. A cloaked window is still visible as far as Windows and the
+/// WebView are concerned, so its page draws the new shape, and `uncloak_window` puts it
+/// back on screen exactly as drawn. Cloaking plays no Windows animation either way.
+pub fn cloak_window(window: &WebviewWindow) {
+    cloaked_labels()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(window.label().to_string(), std::time::Instant::now());
+    set_dwm_cloak(window, true);
+}
+
+/// Puts a window taken off the screen by `cloak_window` back. Returns whether it was cloaked.
+pub fn uncloak_window(window: &WebviewWindow) -> bool {
+    let was_cloaked = cloaked_labels()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(window.label())
+        .is_some();
+    if was_cloaked {
+        set_dwm_cloak(window, false);
+    }
+    was_cloaked
+}
+
+/// Whether a window is off the screen through `cloak_window` (it still reports visible).
+pub fn is_cloaked(window: &WebviewWindow) -> bool {
+    cloaked_labels()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains_key(window.label())
+}
+
+/// Forgets a destroyed window's cloak: a new window with the same label (the note opened
+/// again) is not cloaked.
+pub fn forget_cloak(label: &str) {
+    cloaked_labels()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(label);
+}
+
+/// How long a window has been off the screen through `cloak_window`, if it is.
+fn cloaked_for(window: &WebviewWindow) -> Option<std::time::Duration> {
+    cloaked_labels()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(window.label())
+        .map(std::time::Instant::elapsed)
+}
+
+/// Hides a window, and if it was cloaked puts it back in the ordinary hidden state (a
+/// window left both hidden and cloaked would stay invisible when shown again later).
+pub fn hide_window(window: &WebviewWindow) {
+    let _ = window.hide();
+    if is_cloaked(window) {
+        // Through the main thread's queue, after the hide: uncloaked first, the window would
+        // show its old picture for a moment
+        let win = window.clone();
+        let _ = window.app_handle().run_on_main_thread(move || {
+            uncloak_window(&win);
+        });
+    }
+}
+
 /// The glass (acrylic) and the system shadow behind a window, each on or off.
 pub fn set_window_backdrop(window: &WebviewWindow, glass: bool, shadow: bool) {
     let _ = window.set_shadow(shadow);
@@ -226,7 +327,7 @@ pub fn park_note_window_soon(app: &AppHandle, note_id: &str) {
         return;
     };
     let generation = app.state::<AppState>().bump_park_generation(note_id);
-    let _ = win.hide();
+    hide_window(&win);
     let _ = app.emit_to(label.clone(), "note:flush-now", ());
     let handle = app.clone();
     let id = note_id.to_string();
@@ -500,6 +601,9 @@ fn flush_with_edge(
     }
 }
 
+/// How long a window waits for its page to show it before it is shown anyway, ms.
+const REVEAL_FALLBACK_MS: u64 = 1600;
+
 /// Ensures a hidden-until-painted window is revealed even if frontend bootstrap takes longer
 /// or encounters an unexpected error, while respecting `hide_all_notes` cancellations.
 fn schedule_reveal_fallback(app: &AppHandle, label: String, should_focus: bool) {
@@ -517,21 +621,37 @@ fn schedule_reveal_fallback(app: &AppHandle, label: String, should_focus: bool) 
         .unwrap_or(0);
     let handle = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(1600));
+        std::thread::sleep(std::time::Duration::from_millis(REVEAL_FALLBACK_MS));
         if label.starts_with("note-") {
             if let Some(state) = handle.try_state::<AppState>() {
                 // Past its start-up either way: opening it again may show it directly
                 state.window_started(&label);
                 if state.hide_generation.load(Ordering::SeqCst) != hide_gen {
+                    if let Some(win) = handle.get_webview_window(&label) {
+                        if is_cloaked(&win) {
+                            hide_window(&win);
+                        }
+                    }
                     return;
                 }
             }
         }
         if is_tucked(&handle, &label) {
+            if let Some(win) = handle.get_webview_window(&label) {
+                if is_cloaked(&win) {
+                    hide_window(&win);
+                }
+            }
             return;
         }
         if let Some(win) = handle.get_webview_window(&label) {
-            if !win.is_visible().unwrap_or(true) {
+            // Its page never said it had drawn its new shape: shown as it is. A window cloaked
+            // again since (folded twice in a row) is left to that cloak's own fallback.
+            let stale_cloak = cloaked_for(&win).map_or(false, |since| {
+                since >= std::time::Duration::from_millis(REVEAL_FALLBACK_MS - 200)
+            });
+            let was_cloaked = stale_cloak && uncloak_window(&win);
+            if was_cloaked || !win.is_visible().unwrap_or(true) {
                 let _ = win.show();
                 if should_focus {
                     let _ = win.set_focus();
@@ -586,6 +706,9 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) -> bool {
                 .copied();
             if let Some(recorded) = open_gen {
                 if recorded != current_gen {
+                    if is_cloaked(window) {
+                        hide_window(window);
+                    }
                     return false;
                 }
             }
@@ -596,9 +719,15 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) -> bool {
             if let Some(state) = app.try_state::<AppState>() {
                 state.window_started(label);
             }
+            if is_cloaked(window) {
+                hide_window(window);
+            }
             return false;
         }
     }
+    // Reshaped off the screen (`cloak_window`): its page has drawn the new shape, which goes
+    // on screen in one go
+    uncloak_window(window);
     let _ = window.show();
     let _ = window.set_focus();
     if label.starts_with("note-") {
@@ -682,6 +811,10 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             // so these moves are not saved over the tab position.
             let (x, y, w, h) = edge_open_place(app, note, side);
             state.set_dock_open(&note.id, true);
+            // No glass or shadow beside the edge (they showed as a grey box). Switched
+            // before the resize: the shadow comes with the window's invisible resize frame,
+            // so switching it after would leave the page bigger than `w` x `h` by that frame
+            set_window_glass(&existing, false);
             // Resizable from its borders and corners, like a free note
             let _ = existing.set_resizable(true);
             let _ = existing.set_min_size(Some(Size::Logical(LogicalSize::new(
@@ -691,9 +824,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             let _ = existing.set_size(Size::Logical(LogicalSize::new(w, h)));
             let _ = existing.set_position(Position::Logical(LogicalPosition::new(x, y)));
             let _ = existing.set_always_on_top(true);
-            // No glass or shadow beside the edge (they showed as a grey box), and only its
-            // own slide out of the tab
-            set_window_glass(&existing, false);
+            // Only its own slide out of the tab
             set_window_transitions(&existing, false);
         }
         let _ = existing.unminimize();
@@ -885,6 +1016,9 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             state.flush_window_geometry(&tracked_id);
             state.set_dock_open(&tracked_id, false);
             state.window_started(&tracked_label);
+            // Closed while off the screen (folded and closed at once): a window opened for
+            // this note later must not count as cloaked
+            forget_cloak(&tracked_label);
             state
                 .window_open_generation
                 .lock()
@@ -1148,15 +1282,17 @@ pub fn set_note_collapsed(
 
     state.db.update_window_state(note_id, &record.window)?;
 
-    // A note on screen is hidden while its window changes shape and shown again once its
-    // page has drawn the pill (or the note): Windows fades it out and back in whole, glass,
-    // shadow, rounded corners and note together, as when it docks or detaches. A fold played
-    // inside the window left the shadow outlining the empty rest of the window, and turning
-    // the shadow off for it made the window jump (the shadow comes with the window's frame).
+    // A note on screen is taken off the screen (cloaked, not hidden) while its window changes
+    // shape, and put back once its page has drawn the pill (or the note): the old shape goes
+    // and the new one comes in a single step, glass, shadow, rounded corners and note
+    // together. Hiding it instead stopped the page drawing, so the window came back with its
+    // old picture and then redrew (with Windows' fade out and in, it looked like closing
+    // twice); a fold played inside the window left the shadow outlining the empty rest of
+    // it, and turning the shadow off for it made the window jump.
     if let Some(win) = win {
-        let shown = win.is_visible().unwrap_or(false);
+        let shown = win.is_visible().unwrap_or(false) && !is_cloaked(&win);
         if shown {
-            let _ = win.hide();
+            cloak_window(&win);
         }
         if collapsed {
             let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
@@ -1173,17 +1309,53 @@ pub fn set_note_collapsed(
             ))));
             let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
         }
-        // While hidden: the pill has a shadow but no glass, the note both
+        // Off the screen: the pill has a shadow but no glass, the note both
         set_window_backdrop(&win, window_wants_glass(&record.window), true);
         if shown {
             set_window_transitions(&win, true);
-            // The page shows it (`reveal_window`) once it has drawn its new shape
+            // The page puts it back (`reveal_window`) once it has drawn its new shape
             schedule_reveal_fallback(app, label, true);
         }
     }
 
     emit_note_updated(app, &record);
     Ok(record)
+}
+
+/// A docked note's window (opened beside its edge, or still lingering hidden after a tuck)
+/// turns into a free note at `(x, y, width, height)`. It is taken off the screen
+/// (`cloak_window`) while it moves, resizes and gets its glass and shadow, and its page puts
+/// it back once it has drawn the free note. Hidden instead, it drew nothing meanwhile and
+/// came back as an empty glass box over the whole note, faded in by Windows, before the
+/// note itself appeared.
+fn reshape_off_screen_as_free_note(
+    app: &AppHandle,
+    win: &WebviewWindow,
+    (x, y, width, height): (f64, f64, f64, f64),
+    window_state: &NoteWindowState,
+) {
+    cloak_window(win);
+    // A free note gets its glass and shadow now, off the screen: turning either on once it
+    // shows jolted it or left an empty shadow outline. Before the resize: the shadow comes
+    // with the window's invisible resize frame, so turning it on after `set_size` would
+    // shrink the page by that frame (the page would never reach the size it waits for, and
+    // the smaller size would be saved as the note's)
+    set_window_backdrop(win, window_wants_glass(window_state), true);
+    let _ = win.set_resizable(true);
+    let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
+        MIN_NOTE_WIDTH,
+        MIN_NOTE_HEIGHT,
+    ))));
+    let _ = win.set_size(Size::Logical(LogicalSize::new(width, height)));
+    let _ = win.set_position(Position::Logical(LogicalPosition::new(x, y)));
+    let _ = win.set_always_on_top(window_state.is_pinned);
+    // A window still lingering hidden must be shown (off the screen) for its page to draw
+    let _ = win.show();
+    // Windows' own show and hide fades are for the free note from here on; switched on
+    // through the main thread's queue, after the show above
+    let for_transitions = win.clone();
+    let _ = app.run_on_main_thread(move || set_window_transitions(&for_transitions, true));
+    schedule_reveal_fallback(app, win.label().to_string(), true);
 }
 
 pub fn set_note_docked(
@@ -1278,26 +1450,15 @@ pub fn set_note_docked(
             state.db.set_window_open(note_id, true)?;
 
             match win {
-                // Opened beside its edge: the same window becomes a free note. It is hidden
-                // while it changes shape and shown again once the note has repainted, so the
-                // half-drawn frame (white for a moment) never reaches the screen.
+                // Opened beside its edge: the same window becomes a free note.
                 Some(win) => {
                     cancel_park(app, note_id);
-                    let _ = win.hide();
-                    let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
-                        MIN_NOTE_WIDTH,
-                        MIN_NOTE_HEIGHT,
-                    ))));
-                    let _ = win.set_size(Size::Logical(LogicalSize::new(bounds.width, bounds.height)));
-                    let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
-                    let _ = win.set_resizable(true);
-                    let _ = win.set_always_on_top(record.window.is_pinned);
-                    // A free note gets its glass and shadow now, while the window is hidden:
-                    // it is shown ready and Windows fades it in whole (turning either on once
-                    // it shows jolted it or left an empty shadow outline).
-                    set_window_backdrop(&win, window_wants_glass(&record.window), true);
-                    set_window_transitions(&win, true);
-                    schedule_reveal_fallback(app, label.clone(), true);
+                    reshape_off_screen_as_free_note(
+                        app,
+                        &win,
+                        (cx, cy, bounds.width, bounds.height),
+                        &record.window,
+                    );
                 }
                 // Detached straight from its tab: it gets a window again
                 None => open_note_window(app, &record)?,
@@ -1425,7 +1586,7 @@ pub fn hide_all_notes(app: &AppHandle) -> Result<(), String> {
 
     for note_id in &note_ids {
         if let Some(win) = app.get_webview_window(&note_window_label(note_id)) {
-            let _ = win.hide();
+            hide_window(&win);
             // Let the note save what was just typed before its window goes away
             let _ = app.emit_to(note_window_label(note_id), "note:flush-now", ());
         }
@@ -1617,24 +1778,12 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
                 (Some(_), _) => park_note_window_soon(app, &record.id),
                 (None, Some(win)) => {
                     cancel_park(app, &record.id);
-                    // Hidden while it changes shape; the note shows it again once repainted
-                    let _ = win.hide();
-                    let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
-                        MIN_NOTE_WIDTH,
-                        MIN_NOTE_HEIGHT,
-                    ))));
-                    let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
-                    let _ = win.set_position(Position::Logical(LogicalPosition::new(
-                        target_x, target_y,
-                    )));
-                    let _ = win.set_resizable(true);
-                    let _ = win.set_always_on_top(record.window.is_pinned);
-                    // A free note gets its glass and shadow now, while the window is hidden:
-                    // it is shown ready and Windows fades it in whole (turning either on once
-                    // it shows jolted it or left an empty shadow outline).
-                    set_window_backdrop(&win, window_wants_glass(&record.window), true);
-                    set_window_transitions(&win, true);
-                    schedule_reveal_fallback(app, label.clone(), true);
+                    reshape_off_screen_as_free_note(
+                        app,
+                        &win,
+                        (target_x, target_y, target_w, target_h),
+                        &record.window,
+                    );
                 }
                 // A tucked tab turns back into a free note with a window of its own
                 (None, None) => {

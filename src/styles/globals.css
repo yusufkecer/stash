@@ -398,13 +398,14 @@
 .rail-tab-in-left { animation: rail-tab-in-left 180ms cubic-bezier(0.16, 1, 0.3, 1) both; }
 .rail-tab-in-top { animation: rail-tab-in-top 180ms cubic-bezier(0.16, 1, 0.3, 1) both; }
 
-/* A free note docking to an edge, or one detached from it, gets no motion of its own: its
-   window is hidden or shown as it is and Windows fades it, glass, shadow, rounded corners
-   and note together. Motion inside the window would leave those behind (an empty shadow
-   outline, a grey box, pale corner dots). */
+/* A free note docking to an edge, or one detached from it, gets no motion of its own. A
+   docking note's window is hidden as it is and Windows fades it out, glass, shadow, rounded
+   corners and note together; a detached note's window is reshaped off the screen (cloaked)
+   and put back once the free note is drawn. Motion inside the window would leave the glass
+   and shadow behind (an empty shadow outline, a grey box, pale corner dots). */
 
-/* Detaching: the opened-out note lifts off its edge (LIFT_MS); its window is then hidden
-   and shown again as a free note, which Windows fades in (see above) */
+/* Detaching: the opened-out note lifts off its edge (LIFT_MS); its window is then reshaped
+   off the screen and comes back as a free note (see above) */
 @keyframes dock-lift-right {
   to { opacity: 0; transform: translateX(-14px) scale(0.95); }
 }
@@ -420,8 +421,8 @@
 
 /* Note windows are rounded 8px, as Windows 11 rounds them: a larger radius left the
    window's glass showing in the corners as pale edges. Collapsing and expanding have no
-   motion of their own either: the window is hidden while it changes shape and Windows
-   fades it out and back in whole (see above). */
+   motion of their own either: the window is taken off the screen (cloaked) while it changes
+   shape and put back once the new shape is drawn, so it swaps in one step (see above). */
 
 /* Text that runs past its box fades out over the last line instead of being cut */
 .fade-bottom {
