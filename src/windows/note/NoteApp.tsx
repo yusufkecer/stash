@@ -19,6 +19,7 @@ import { useAppLocale, type AppLocale } from "@/lib/i18n";
 import { hydrateLocalAssets, stashApi } from "@/lib/tauri";
 import { getTheme } from "@/lib/themes";
 import type { DockSide, NoteRecord, NoteWindowState, ThemeId } from "@/lib/types";
+import { afterNextPaint, noteWindowSize, revealOnceReshaped } from "./reveal";
 import { useEdgeDockDrag } from "./useEdgeDockDrag";
 
 function getNoteIdFromUrl(): string {
@@ -56,37 +57,19 @@ interface PendingSave {
 }
 
 /** Motion timings (ms); they match the animations in globals.css. */
-const FOLD_MS = 190;
-const UNFOLD_MS = 300;
+/** How often, at most, typing is reported to the backend (it counts as typing for 3 s). */
+const TYPING_REPORT_INTERVAL_MS = 1000;
+/** A save this soon after a key, click, paste or drop in the window comes from the user
+ *  (the editor also emits changes of its own, like when it first loads a note). */
+const USER_INPUT_WINDOW_MS = 1500;
+const USER_INPUT_EVENTS = ["keydown", "pointerdown", "paste", "cut", "drop", "compositionend"] as const;
+/** Input that is about to change the note: reported at once, before the editor even
+ *  applies it, so an AI edit checked a moment later already sees the note as busy. */
+const EDITING_INPUT_EVENTS: ReadonlySet<string> = new Set(["keydown", "paste", "cut", "drop", "compositionend"]);
+
 const LIFT_MS = 150;
 /** How long a docking note stays drawn as the free note Windows is fading out. */
 const DOCK_FADE_MS = 300;
-
-/**
- * Resolves once the window has taken its new size after a collapse (the pill) or an expand,
- * or after a short wait: the backend resizes it, and the page must not swap layouts before.
- */
-function waitForWindowSize(pill: boolean, timeoutMs = 300): Promise<void> {
-  return new Promise((resolve) => {
-    let done = false;
-    let frame = 0;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      cancelAnimationFrame(frame);
-      window.clearTimeout(timer);
-      resolve();
-    };
-    // A window in the background may get its animation frames late or not at all: the
-    // timer ends the wait on time regardless
-    const timer = window.setTimeout(finish, timeoutMs);
-    const check = () => {
-      if (pill ? window.innerHeight <= 60 : window.innerHeight > 60) finish();
-      else frame = requestAnimationFrame(check);
-    };
-    check();
-  });
-}
 
 function prefersReducedMotion() {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -115,10 +98,6 @@ export function NoteApp() {
   // A docked note's opening: "hidden" (tucked, drawn invisible so a re-shown window never
   // flashes a stale frame), "in" (sliding out of its tab), "open", "closing" (sliding back)
   const [dockPhase, setDockPhase] = useState<"hidden" | "in" | "open" | "closing">("open");
-  // The note folding into its title pill (collapse) or unfolding out of it (expand)
-  const [shellMotion, setShellMotion] = useState<{ kind: "fold" | "folded" | "unfold" } | null>(
-    null
-  );
   // A docked note lifting off its edge just before it is detached
   const [isLifting, setIsLifting] = useState(false);
   // A free note just docked: still drawn as it was while Windows fades its window out, in
@@ -134,6 +113,9 @@ export function NoteApp() {
   }, []);
   // A collapse, expand or detach is playing: further requests wait until it is over
   const motionBusyRef = useRef(false);
+  // Folded or unfolded just now: the backend hid the window while it changed shape, and the
+  // page shows it once it has drawn the new one
+  const revealAfterResizeRef = useRef(false);
   const dockPhaseRef = useRef(dockPhase);
   const playDockInRef = useRef<() => void>(() => {});
   dockPhaseRef.current = dockPhase;
@@ -160,6 +142,41 @@ export function NoteApp() {
     plainText: string;
   } | null>(null);
   const lastLocalEditRef = useRef<number>(0);
+  const lastTypingReportRef = useRef<number>(0);
+  const lastUserInputRef = useRef<number>(0);
+  /** Tells the backend this note is being edited (at most once a second): an AI client
+   *  (stash.exe mcp) then leaves it alone until the typing is saved. */
+  const reportTyping = useCallback(() => {
+    const now = Date.now();
+    if (now - lastTypingReportRef.current < TYPING_REPORT_INTERVAL_MS) return;
+    lastTypingReportRef.current = now;
+    void stashApi.reportTyping(noteIdRef.current).catch(() => {});
+  }, []);
+  useEffect(() => {
+    const markInput = (event: Event) => {
+      lastUserInputRef.current = Date.now();
+      if (EDITING_INPUT_EVENTS.has(event.type)) reportTyping();
+    };
+    for (const type of USER_INPUT_EVENTS) window.addEventListener(type, markInput, true);
+    // Files dropped from Explorer arrive through Tauri, not as DOM drop events
+    let disposed = false;
+    let unlistenDrop: (() => void) | undefined;
+    void stashApi
+      .onFilesDropped(() => {
+        lastUserInputRef.current = Date.now();
+        reportTyping();
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenDrop = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlistenDrop?.();
+      for (const type of USER_INPUT_EVENTS) window.removeEventListener(type, markInput, true);
+    };
+  }, [reportTyping]);
 
   /**
    * Merge an incoming backend NoteRecord without clobbering unsaved local
@@ -369,7 +386,10 @@ export function NoteApp() {
 
   const scheduleSave = useCallback(
     (nextTitle: string, nextHtml: string, nextPlain: string, tabId: string) => {
-      lastLocalEditRef.current = Date.now();
+      const now = Date.now();
+      lastLocalEditRef.current = now;
+      // Edits made by clicks (toolbar, checkboxes) count as typing too
+      if (now - lastUserInputRef.current < USER_INPUT_WINDOW_MS) reportTyping();
       pendingSaveRef.current = {
         noteId: noteIdRef.current,
         tabId,
@@ -384,7 +404,7 @@ export function NoteApp() {
         void flushPendingSave();
       }, 240);
     },
-    [flushPendingSave]
+    [flushPendingSave, reportTyping]
   );
 
   const showZoomFeedback = useCallback((scale: number) => {
@@ -432,34 +452,34 @@ export function NoteApp() {
 
   const dockSide = note?.window.dock_side ?? null;
   const prevDockSideRef = useRef(dockSide);
-  // Just detached from an edge: the backend hid the window while it changed shape and gave
-  // it its glass and shadow. It is shown, as it is, once this new shape has painted (no
-  // white frame); Windows fades it in, glass, shadow and note together. (Any CSS motion of
-  // the note inside its window would leave the shadow behind as an empty outline.)
+  // Just detached from an edge: the backend took the window off the screen (cloaked it)
+  // while it became a free note with glass and shadow. It is put back once the page has
+  // drawn the free note at its new size, so no empty glass box or edge-shaped frame shows.
+  // (Any CSS motion of the note inside its window would leave the shadow behind as an empty
+  // outline.)
   useEffect(() => {
     setDockPhase(dockSide ? "hidden" : "open");
     setIsLifting(false);
     const from = prevDockSideRef.current;
     prevDockSideRef.current = dockSide;
-    if (from === null || dockSide !== null) return;
-    // A hidden window may get no animation frames at all: a short timer stands in, and
-    // whichever comes first shows the window
-    let revealed = false;
-    const reveal = () => {
-      if (revealed) return;
-      revealed = true;
-      void stashApi.revealCurrentWindow();
-    };
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(reveal);
-    });
-    const timer = window.setTimeout(reveal, 60);
-    return () => {
-      revealed = true;
-      cancelAnimationFrame(frame);
-      window.clearTimeout(timer);
-    };
+    if (from === null || dockSide !== null || !noteRef.current) return;
+    const cancel = revealOnceReshaped(noteWindowSize(noteRef.current.window));
+    return () => void cancel();
   }, [dockSide]);
+
+  // Folded or unfolded: the backend took the window off the screen while it changed shape,
+  // and it is put back once the pill (or the note) has been drawn at its new size, see
+  // `setCollapsedAnimated`.
+  const isCollapsed = note?.window.is_collapsed ?? false;
+  useEffect(() => {
+    if (!revealAfterResizeRef.current || !noteRef.current) return;
+    revealAfterResizeRef.current = false;
+    const cancel = revealOnceReshaped(noteWindowSize(noteRef.current.window));
+    return () => {
+      // Folded again before it showed: the next change shows it
+      if (cancel()) revealAfterResizeRef.current = true;
+    };
+  }, [isCollapsed]);
 
   // Slide out of the tab only once the window is really on screen (an animation started
   // while the window is hidden would be over before anyone sees it)
@@ -542,9 +562,10 @@ export function NoteApp() {
       // A docked note is already open beside its edge: the backend opened it for the reminder
       if (!current.window.dock_side && current.window.is_collapsed) {
         await flushPendingSave();
+        // The backend takes the window off the screen while it grows and gives it its glass
+        // back; the page puts it back once the note is drawn
+        revealAfterResizeRef.current = true;
         mergeServerNote(await stashApi.setCollapsed(current.id, false));
-        // The pill had no glass; the expanded note gets it back
-        void stashApi.setWindowGlass(true).catch(() => {});
       }
       await stashApi.raiseCurrentWindowForAttention();
     } catch {
@@ -617,9 +638,12 @@ export function NoteApp() {
     }
   }, [flushPendingSave, mergeServerNote]);
 
-  // Collapse folds the note into its title pill before the window shrinks; expand grows the
-  // window first and unfolds the note out of the pill. The glass is off meanwhile: it fills
-  // the whole window, so it would show as a grey box around the folding note.
+  // Collapse and expand: the backend takes the window off the screen (cloaks it), gives it
+  // its new shape (the pill, or the note) and its glass, and the page puts it back once it
+  // has drawn that shape (`revealOnceReshaped`): the old shape goes and the new one comes in
+  // a single step. Hiding the window instead stopped the page drawing, so it came back with
+  // its old picture first (the "closes twice" flicker); anything moving inside the window
+  // left its shadow outlining the empty rest of it.
   const setCollapsedAnimated = useCallback(
     async (collapsed: boolean) => {
       const current = noteRef.current;
@@ -632,9 +656,6 @@ export function NoteApp() {
         return;
       }
       motionBusyRef.current = true;
-      const done = () => {
-        motionBusyRef.current = false;
-      };
       setIsPaletteOpen(false);
       setIsSearchOpen(false);
       setIsAppearanceOpen(false);
@@ -642,54 +663,15 @@ export function NoteApp() {
       setIsAddingTag(false);
       try {
         await flushPendingSave();
-        if (prefersReducedMotion()) {
-          mergeServerNote(await stashApi.setCollapsed(current.id, collapsed));
-          // The backend drops a pill's glass; an expanded note gets it back
-          if (!collapsed) void stashApi.setWindowGlass(true).catch(() => {});
-          return done();
-        }
+        revealAfterResizeRef.current = true;
+        mergeServerNote(await stashApi.setCollapsed(current.id, collapsed));
       } catch {
-        return done();
+        // Nothing changed shape: put the window back in case it was taken off already
+        revealAfterResizeRef.current = false;
+        void stashApi.revealCurrentWindow();
+      } finally {
+        motionBusyRef.current = false;
       }
-      // Only the glass goes: the shadow stays, as turning it off and on jolts the window
-      await stashApi.setWindowGlass(false, { keepShadow: true }).catch(() => {});
-      const restoreGlass = () => void stashApi.setWindowGlass(true).catch(() => {});
-      if (collapsed) {
-        // The pill fades in over the folding note, so the real one looks the same
-        setShellMotion({ kind: "fold" });
-        await new Promise((resolve) => window.setTimeout(resolve, FOLD_MS));
-        // Held folded until the window is pill-sized: before that the pill's layout would
-        // fill the whole window for a frame
-        setShellMotion({ kind: "folded" });
-        try {
-          mergeServerNote(await stashApi.setCollapsed(current.id, true));
-          await waitForWindowSize(true);
-        } catch {
-          // Stays expanded
-        }
-        setShellMotion(null);
-        restoreGlass();
-        return done();
-      }
-      // Held folded (only the pill shows) while the window grows and the full note paints
-      setShellMotion({ kind: "folded" });
-      try {
-        mergeServerNote(await stashApi.setCollapsed(current.id, false));
-      } catch {
-        setShellMotion(null);
-        restoreGlass();
-        return done();
-      }
-      const start = () =>
-        setShellMotion((m) => (m?.kind === "folded" ? { kind: "unfold" } : m));
-      await waitForWindowSize(false);
-      requestAnimationFrame(() => requestAnimationFrame(start));
-      window.setTimeout(start, 60);
-      window.setTimeout(() => {
-        setShellMotion((m) => (m?.kind === "unfold" || m?.kind === "folded" ? null : m));
-        restoreGlass();
-        done();
-      }, UNFOLD_MS + 100);
     },
     [flushPendingSave, mergeServerNote]
   );
@@ -822,9 +804,7 @@ export function NoteApp() {
   overlayOpenRef.current =
     isSearchOpen || isPaletteOpen || isAppearanceOpen || isReminderOpen || isAddingTag;
 
-  // Free notes animate the note itself; a docked note animates its whole frame (header
-  // chips and note together)
-  const shellAnimationClass = dock_side || !shellMotion ? "" : `note-${shellMotion.kind}`;
+  // A docked note animates its whole frame (header chips and note together)
   const frameAnimationClass = !dock_side
     ? ""
     : isLifting
@@ -884,7 +864,20 @@ export function NoteApp() {
     // or shadow off first, or moving the note inside its window, left a grey box or pale
     // corner dots behind while it faded.)
     const wasFree = !note.window.dock_side;
-    if (wasFree) setFadingAs(note.window);
+    if (wasFree) {
+      setFadingAs(note.window);
+      // Dropped on an edge: the drag's edge hint (a tint over the whole note) was cleared
+      // on release, but the frame without it may not be on screen yet. Windows fades out
+      // whatever the window shows when it is hidden, so wait for that frame first, or the
+      // whole note fades out covered by the hint.
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 100);
+        afterNextPaint(() => {
+          window.clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
     try {
       setNote(await stashApi.setDocked(note.id, side));
       if (wasFree) window.setTimeout(() => setFadingAs(null), DOCK_FADE_MS);
@@ -1023,7 +1016,7 @@ export function NoteApp() {
       data-testid="note-shell"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      className={`relative flex h-full w-full flex-col overflow-hidden ${edgeShape} transition-colors duration-150 ${shellAnimationClass} ${isReminderFlash ? "reminder-flash" : ""}`}
+      className={`relative flex h-full w-full flex-col overflow-hidden ${edgeShape} transition-colors duration-150 ${isReminderFlash ? "reminder-flash" : ""}`}
       style={{
         backgroundColor: `rgba(${theme.surfaceRgb}, ${opacity})`,
         color: theme.text,
@@ -1065,7 +1058,7 @@ export function NoteApp() {
         </div>
       )}
       {/* Resizing from the note's own borders and corners (not while it is a pill or moving) */}
-      {!is_collapsed && !shellMotion && !isLifting && (
+      {!is_collapsed && !isLifting && (
         <ResizeHandles dockSide={dock_side} color={theme.muted} isHovered={isHovered} />
       )}
       {!dock_side && <NoteTitlebar
@@ -1350,46 +1343,6 @@ export function NoteApp() {
         extraActions={paletteActions}
         onClose={() => setIsPaletteOpen(false)}
       />
-      {/* The pill drawn over the folding note, exactly where and how the real pill will be.
-          Last child, so the note's title bar stays the shell's first child: the one it
-          cross-fades with */}
-      {!dock_side && shellMotion && (shellMotion.kind === "fold" || shellMotion.kind === "folded" || shellMotion.kind === "unfold") && (
-        <div
-          aria-hidden
-          inert
-          data-testid="pill-replica"
-          className="pill-replica"
-          style={{
-            // No background of its own: the note's shows through, as under the real pill
-            borderRight: `1px solid ${theme.border}`,
-            borderBottom: `1px solid ${theme.border}`,
-          }}
-        >
-          <NoteTitlebar
-            decorative
-            theme={theme}
-            locale={locale}
-            title={title}
-            isHovered={false}
-            isPinned={is_pinned}
-            isLocked={is_locked}
-            isKeepOpen={keep_open}
-            isCollapsed
-            hasReminder={hasActiveReminder}
-            isReminderOpen={false}
-            isAppearanceOpen={false}
-            onNewNote={() => {}}
-            onOpenHub={() => {}}
-            onTogglePin={() => {}}
-            onToggleLock={() => {}}
-            onToggleKeepOpen={() => {}}
-            onToggleCollapse={() => {}}
-            onToggleReminder={() => {}}
-            onToggleAppearance={() => {}}
-            onClose={() => {}}
-          />
-        </div>
-      )}
     </div>
   );
 

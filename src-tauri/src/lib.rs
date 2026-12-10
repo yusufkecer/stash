@@ -3,11 +3,14 @@ mod backups;
 mod clipboard;
 mod commands;
 mod db;
+mod markdown;
+mod mcp;
 mod models;
+mod note_ops;
 mod notify_identity;
 mod reminders;
-mod shortcuts;
 mod state;
+mod sync;
 mod tray;
 mod windows;
 
@@ -221,18 +224,25 @@ fn is_update(previous: Option<&str>, current: &str, has_notes: bool) -> bool {
     }
 }
 
+/// `stash.exe mcp`: serves the Model Context Protocol over stdio for AI clients, without
+/// starting the app (see `mcp`). Returns the process exit code.
+pub fn run_mcp() -> i32 {
+    mcp::run_stdio()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let handle = app.clone();
             // Starting Stash again only brings up the Hub (like a tray click): notes are
-            // opened from there one by one, never all at once by accident
+            // opened from there one by one, never all at once by accident. The new copy
+            // handed this one the right to come to the front before it quit (the plugin
+            // calls AllowSetForegroundWindow), so the Hub gets it without forcing anything.
             std::thread::spawn(move || {
                 let _ = windows::open_hub_window(&handle);
             });
         }))
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--autostart"]),
@@ -290,8 +300,20 @@ pub fn run() {
             commands::hide_all_notes,
             commands::open_hub,
             commands::reveal_window,
+            commands::raise_window_for_attention,
             commands::capture_clipboard_note,
             commands::open_backups_folder,
+            commands::create_backup_now,
+            commands::note_typing,
+            sync::commands::sync_get_status,
+            sync::commands::sync_start_login,
+            sync::commands::sync_poll_login,
+            sync::commands::sync_cancel_login,
+            sync::commands::sync_list_repos,
+            sync::commands::sync_create_repo,
+            sync::commands::sync_configure,
+            sync::commands::sync_now,
+            sync::commands::sync_sign_out,
         ])
         .setup(|app| {
             let app_dir = resolve_and_migrate_data_dir(app)?;
@@ -316,13 +338,17 @@ pub fn run() {
             let backups_dir = app_dir.join("backups");
             app.manage(AppState::new(database, attachments_dir, backups_dir));
             app.manage(windows::rail::RailState::default());
+            app.manage(sync::SyncRuntime::default());
+            // AI clients connected through `stash.exe mcp` tell the app about their changes
+            mcp::bridge::start_server(app.handle().clone());
 
             tray::setup_tray(app)?;
-            shortcuts::setup_shortcuts(app);
             windows::start_geometry_flush_loop(app.handle().clone());
             windows::rail::start_rail_loop(app.handle().clone());
+            windows::fullscreen::start_fullscreen_watch(app.handle().clone());
             reminders::start_reminder_loop(app.handle().clone());
             backups::start_backup_loop(app.handle().clone());
+            sync::start_sync_loop(app.handle().clone());
 
             // Sign-in autostart points at this copy of Stash: a new setup installs it in
             // another folder than an older stash.exe, and a moved stash.exe changes its path

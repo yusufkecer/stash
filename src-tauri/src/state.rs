@@ -17,6 +17,9 @@ pub const MAX_TABS_PER_NOTE: usize = 5;
 pub const HUB_THEME_SETTING_KEY: &str = "hub_theme";
 pub const APP_LOCALE_SETTING_KEY: &str = "app_locale";
 pub const GEOMETRY_DEBOUNCE_MS: u64 = 300;
+/// How long after a note window last reported typing the note counts as being edited.
+/// The window reports at most once a second and saves 240 ms after the last keystroke.
+pub const TYPING_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy)]
 pub struct PendingGeometry {
@@ -49,6 +52,8 @@ pub struct AppState {
     park_generation: Mutex<HashMap<String, u64>>,
     pub pending_geometry: Arc<(Mutex<HashMap<String, PendingGeometry>>, Condvar)>,
     cascade_index: Mutex<u32>,
+    /// When each note window last reported typing (see `commands::note_typing`)
+    typing: Mutex<HashMap<String, Instant>>,
 }
 
 impl AppState {
@@ -65,7 +70,26 @@ impl AppState {
             park_generation: Mutex::new(HashMap::new()),
             pending_geometry: Arc::new((Mutex::new(HashMap::new()), Condvar::new())),
             cascade_index: Mutex::new(0),
+            typing: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// A note window has typing that may not be saved yet.
+    pub fn mark_typing(&self, note_id: &str) {
+        let mut map = self.typing.lock().unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        map.retain(|_, at| now.duration_since(*at) < TYPING_GRACE * 4);
+        map.insert(note_id.to_string(), now);
+    }
+
+    /// Whether the note's window reported typing within `TYPING_GRACE`: its last keystrokes
+    /// may still be waiting to be saved, so the note must not be changed underneath it.
+    pub fn is_typing(&self, note_id: &str) -> bool {
+        self.typing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(note_id)
+            .is_some_and(|at| at.elapsed() < TYPING_GRACE)
     }
 
     pub fn is_dock_open(&self, note_id: &str) -> bool {
@@ -264,7 +288,7 @@ impl AppState {
             "<li data-type=\"taskItem\" data-checked=\"true\"><label><input type=\"checkbox\" checked=\"checked\"><span></span></label><div><p>Üst kısma gelerek araç çubuğunu aç</p></div></li>",
             "<li data-type=\"taskItem\" data-checked=\"false\"><label><input type=\"checkbox\"><span></span></label><div><p><strong>Ctrl + V</strong> ile ekran görüntüsü veya kod yapıştır</p></div></li>",
             "<li data-type=\"taskItem\" data-checked=\"false\"><label><input type=\"checkbox\"><span></span></label><div><p>Bir dosya veya klasörü sürükleyip bırak</p></div></li>",
-            "<li data-type=\"taskItem\" data-checked=\"false\"><label><input type=\"checkbox\"><span></span></label><div><p><strong>Ctrl + Shift + N</strong> ile her yerden yeni not aç</p></div></li>",
+            "<li data-type=\"taskItem\" data-checked=\"false\"><label><input type=\"checkbox\"><span></span></label><div><p><strong>Ctrl + N</strong> ile yeni not aç</p></div></li>",
             "</ul>"
         )
         .to_string();
@@ -272,21 +296,21 @@ impl AppState {
         let tab1_plain = concat!(
             "Masaüstünde hafif, cam efektli ve tamamen yerel yapışkan notların hazır. ",
             "Üst kısma gelerek araç çubuğunu aç. Ctrl + V ile ekran görüntüsü veya kod yapıştır. ",
-            "Bir dosya veya klasörü sürükleyip bırak. Ctrl + Shift + N ile her yerden yeni not aç."
+            "Bir dosya veya klasörü sürükleyip bırak. Ctrl + N ile yeni not aç."
         )
         .to_string();
 
         let tab2_html = concat!(
             "<p>Tek bir yapışkan not içinde <strong>5 sekmeye kadar</strong> farklı sayfalar tutabilirsin.</p>",
             "<pre><code class=\"language-typescript\">// Kısayollar\n",
-            "Ctrl + Shift + N  // Yeni not\n",
+            "Ctrl + N          // Yeni not\n",
             "Ctrl + L          // Kilitle / Aç\n",
             "Ctrl + M          // Daralt / Genişlet\n",
             "Ctrl + Scroll     // Yazı boyutu</code></pre>"
         )
         .to_string();
 
-        let tab2_plain = "Tek bir yapışkan not içinde 5 sekmeye kadar farklı sayfalar tutabilirsin. Kısayollar: Ctrl+Shift+N, Ctrl+L, Ctrl+M, Ctrl+Scroll.".to_string();
+        let tab2_plain = "Tek bir yapışkan not içinde 5 sekmeye kadar farklı sayfalar tutabilirsin. Kısayollar: Ctrl+N, Ctrl+L, Ctrl+M, Ctrl+Scroll.".to_string();
 
         let note = NoteRecord {
             id: note_id.clone(),
@@ -445,6 +469,18 @@ mod tests {
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_dir_all(&attach_dir);
         let _ = std::fs::remove_dir_all(&backups_dir);
+    }
+
+    #[test]
+    fn typing_marks_a_note_busy_for_a_moment() {
+        let db_path = std::env::temp_dir().join(format!("stash-typing-{}.sqlite", Uuid::new_v4()));
+        let db = Database::init(&db_path).expect("init db");
+        let state = AppState::new(db, std::env::temp_dir(), std::env::temp_dir());
+        assert!(!state.is_typing("n1"));
+        state.mark_typing("n1");
+        assert!(state.is_typing("n1"));
+        assert!(!state.is_typing("n2"));
+        let _ = std::fs::remove_file(&db_path);
     }
 
     #[test]

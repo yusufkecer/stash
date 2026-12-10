@@ -156,15 +156,13 @@ export function CommandPalette({
         t.actClipboardNote,
         "clipboard",
         "pano",
-        "paste",
-        "alt+shift+v"
+        "paste"
       )
     ) {
       items.push({
         id: "act-clip-note",
         group: t.groupActions,
         label: t.actClipboardNote,
-        subtitle: "Alt+Shift+V",
         icon: "clipboard",
         run: async () => {
           await stashApi.captureClipboardNote();

@@ -8,6 +8,8 @@ function setup(side: "left" | "right" | "top") {
   const handlers = {
     onOpen: vi.fn(),
     onMenu: vi.fn(),
+    onPress: vi.fn(),
+    onRelease: vi.fn(),
     onDragStart: vi.fn(),
     onDragMove: vi.fn(),
     onDragEnd: vi.fn(),
@@ -61,5 +63,27 @@ describe("SideNoteTab", () => {
     expect(onDragEnd).toHaveBeenCalledTimes(1);
     fireEvent.pointerMove(tab, { pointerId: 3, screenY: 400 });
     expect(onDragMove).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports every press, and its end when it did not become a drag", () => {
+    const { tab, onPress, onRelease, onDragEnd } = setup("right");
+    // A click: pressed, then released
+    fireEvent.pointerDown(tab, { button: 0, pointerId: 1, screenY: 300 });
+    expect(onPress).toHaveBeenCalledTimes(1);
+    fireEvent.pointerUp(tab, { pointerId: 1 });
+    expect(onRelease).toHaveBeenCalledTimes(1);
+
+    // A drag ends as a drag, not as a release
+    fireEvent.pointerDown(tab, { button: 0, pointerId: 2, screenY: 300 });
+    fireEvent.pointerMove(tab, { pointerId: 2, screenY: 360 });
+    fireEvent.pointerUp(tab, { pointerId: 2 });
+    expect(onPress).toHaveBeenCalledTimes(2);
+    expect(onDragEnd).toHaveBeenCalledTimes(1);
+    expect(onRelease).toHaveBeenCalledTimes(1);
+
+    // A press abandoned when the window loses focus is released too
+    fireEvent.pointerDown(tab, { button: 0, pointerId: 3, screenY: 300 });
+    fireEvent(window, new Event("blur"));
+    expect(onRelease).toHaveBeenCalledTimes(2);
   });
 });

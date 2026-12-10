@@ -3,6 +3,12 @@
 ; updating: a new setup uninstalls the old version first and the notes must stay.
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; The notification identity Stash registers for its reminder toasts (notify_identity.rs).
+  ; Not while updating: the new version writes it again at its first start anyway. A
+  ; portable copy still running writes it again before its next toast.
+  ${If} $UpdateMode <> 1
+    DeleteRegKey HKCU "Software\Classes\AppUserModelId\com.stash.stickynotes"
+  ${EndIf}
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
     SetShellVarContext current

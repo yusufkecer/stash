@@ -4,19 +4,16 @@ use chrono::Utc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
-use uuid::Uuid;
 
 use crate::attachments;
 use crate::backups;
 use crate::clipboard;
 use crate::models::{
-    canonicalize_tags, normalize_iso, normalize_tags_for_locale, utc_now_iso, CreateNoteInput,
-    DockSide, NoteRecord, NoteSummary, NoteTab, SaveImageInput, UpdateStyleInput,
-    UpdateTabContentInput,
+    normalize_iso, utc_now_iso, CreateNoteInput, DockSide, NoteRecord, NoteSummary,
+    SaveImageInput, UpdateStyleInput, UpdateTabContentInput,
 };
-use crate::state::{
-    AppState, APP_LOCALE_SETTING_KEY, HUB_THEME_SETTING_KEY, MAX_TABS_PER_NOTE,
-};
+use crate::note_ops;
+use crate::state::{AppState, APP_LOCALE_SETTING_KEY, HUB_THEME_SETTING_KEY};
 use crate::tray;
 use crate::windows;
 
@@ -257,37 +254,7 @@ pub fn add_note_tab(
     title: Option<String>,
 ) -> Result<NoteRecord, String> {
     state.flush_window_geometry(&note_id);
-    let mut record = state
-        .db
-        .get_note(&note_id)?
-        .ok_or_else(|| "Note not found".to_string())?;
-
-    if record.tabs.len() >= MAX_TABS_PER_NOTE {
-        return Err(format!(
-            "Bir notta en fazla {MAX_TABS_PER_NOTE} sekme olabilir"
-        ));
-    }
-
-    let now = utc_now_iso();
-    let next_pos = record.tabs.len() as i32;
-    let tab_id = Uuid::new_v4().to_string();
-    let tab_title = title
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("Sayfa {}", next_pos + 1));
-
-    record.tabs.push(NoteTab {
-        id: tab_id.clone(),
-        note_id: record.id.clone(),
-        title: tab_title,
-        content: String::new(),
-        plain_text: String::new(),
-        position: next_pos,
-        updated_at: now.clone(),
-    });
-    record.active_tab_id = tab_id;
-    record.updated_at = now;
-
-    state.db.upsert_note(&record)?;
+    let (record, _) = note_ops::add_tab(&state.db, &note_id, title, true)?;
     windows::emit_note_updated(&app, &record);
     Ok(record)
 }
@@ -599,15 +566,7 @@ pub fn restore_note_from_trash(
     id: String,
 ) -> Result<NoteRecord, String> {
     state.flush_window_geometry(&id);
-    let mut record = state
-        .db
-        .get_note(&id)?
-        .ok_or_else(|| "Note not found".to_string())?;
-
-    record.deleted_at = None;
-    record.is_archived = false;
-    record.updated_at = utc_now_iso();
-    state.db.upsert_note(&record)?;
+    let record = note_ops::restore_from_trash(&state.db, &id)?;
     windows::emit_note_updated(&app, &record);
     Ok(record)
 }
@@ -764,37 +723,10 @@ pub fn import_notes_json(
     state: State<'_, AppState>,
     json_content: String,
 ) -> Result<usize, String> {
-    let mut imported: Vec<NoteRecord> = serde_json::from_str(&json_content)
+    let imported: Vec<NoteRecord> = serde_json::from_str(&json_content)
         .map_err(|e| format!("Invalid JSON backup file: {e}"))?;
 
-    let locale = state.db.get_app_locale();
-    // Imported spellings are matched against existing tags (and earlier imported notes)
-    // so a backup made under the other UI locale does not split tags in two.
-    let mut known_tags = state.db.list_tags().unwrap_or_default();
-    for note in &mut imported {
-        if note.id.trim().is_empty() {
-            note.id = Uuid::new_v4().to_string();
-        }
-        let normalized = normalize_tags_for_locale(std::mem::take(&mut note.tags), &locale);
-        note.tags = canonicalize_tags(normalized, &known_tags);
-        known_tags.extend(note.tags.iter().cloned());
-        if note.tabs.is_empty() {
-            let tab_id = Uuid::new_v4().to_string();
-            let now = utc_now_iso();
-            note.active_tab_id = tab_id.clone();
-            note.tabs.push(NoteTab {
-                id: tab_id,
-                note_id: note.id.clone(),
-                title: "Sayfa 1".to_string(),
-                content: String::new(),
-                plain_text: String::new(),
-                position: 0,
-                updated_at: now,
-            });
-        }
-    }
-
-    let applied = state.db.import_notes_safe(imported)?;
+    let applied = state.db.import_notes_safe(note_ops::prepare_import(&state.db, imported))?;
     let count = applied.len();
 
     for note in &applied {
@@ -877,9 +809,22 @@ pub fn reveal_window(app: AppHandle, window: tauri::WebviewWindow) -> bool {
     windows::reveal_window(&app, &window)
 }
 
+/// A reminder came due: this note comes to the front without taking the focus.
+#[tauri::command]
+pub fn raise_window_for_attention(window: tauri::WebviewWindow) {
+    windows::raise_without_focus(&window);
+}
+
 #[tauri::command]
 pub async fn capture_clipboard_note(app: AppHandle) -> Result<NoteRecord, String> {
     clipboard::capture_clipboard_to_note(&app)
+}
+
+/// The note window reports typing (at most about once a second): the MCP server leaves a
+/// note alone while it has unsaved typing, see `mcp::bridge`.
+#[tauri::command]
+pub fn note_typing(state: State<'_, AppState>, id: String) {
+    state.mark_typing(&id);
 }
 
 #[tauri::command]
@@ -894,9 +839,19 @@ pub fn open_backups_folder(app: AppHandle, state: State<'_, AppState>) -> Result
     Ok(path_str)
 }
 
+/// "Şimdi yedek al": a backup of every note, the trash included, that is never pruned.
+/// Returns its file name.
+#[tauri::command]
+pub fn create_backup_now(state: State<'_, AppState>) -> Result<String, String> {
+    backups::write_snapshot(&state.db, &state.backups_dir, backups::BackupKind::Manual, "hub")
+        .map(|snapshot| snapshot.name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::normalize_tags_for_locale;
+    use uuid::Uuid;
 
     #[test]
     fn external_url_validation_allows_only_safe_schemes() {

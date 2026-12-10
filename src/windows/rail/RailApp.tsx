@@ -173,6 +173,10 @@ export function RailApp() {
                   ])
                   .catch(() => {})
               }
+              // The rail takes the mouse along its whole edge from the press on, so a tab that
+              // starts sliding is never cut off at its old place while the backend catches up
+              onPress={() => void stashApi.setRailInteracting(true).catch(() => {})}
+              onRelease={() => void stashApi.setRailInteracting(false).catch(() => {})}
               onDragStart={() => {
                 setDrag({ id: tab.id, start: tab.offset, offset: tab.offset });
                 void stashApi.setRailInteracting(true).catch(() => {});

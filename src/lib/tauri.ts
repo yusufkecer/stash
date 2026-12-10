@@ -192,7 +192,7 @@ function loadMockNotes(): NoteRecord[] {
           title: "Kısayollar",
           content:
             "<p>Tek not içinde <strong>5 sekmeye kadar</strong> sayfa tutabilirsin.</p>" +
-            '<pre><code class="language-typescript">Ctrl + Shift + N // Yeni not\nCtrl + L // Kilitle\nCtrl + M // Daralt</code></pre>',
+            '<pre><code class="language-typescript">Ctrl + N // Yeni not\nCtrl + L // Kilitle\nCtrl + M // Daralt</code></pre>',
           plain_text: "Tek not içinde 5 sekmeye kadar sayfa tutabilirsin.",
           position: 1,
           updated_at: now,
@@ -257,6 +257,88 @@ function summaryTabs(note: NoteRecord): NoteTabSummary[] {
     if (preview.length > 0) previewed = true;
     return { id: tab.id, title: tab.title, plain_text: tab.plain_text, preview };
   });
+}
+
+export interface SyncSummary {
+  pushed: number;
+  pulled: number;
+  removed_here: number;
+  conflicts: number;
+  deferred: number;
+  skipped_large: string[];
+  /** Notes whose file in the repo is damaged (left out until it is fixed there). */
+  unreadable: string[];
+}
+
+export interface SyncStatus {
+  /** This build can sign in to GitHub */
+  available: boolean;
+  signed_in: boolean;
+  account: string | null;
+  repo: string | null;
+  enabled: boolean;
+  device_name: string;
+  interval_min: number;
+  running: boolean;
+  last_ok: string | null;
+  last_error: string | null;
+  last_summary: SyncSummary | null;
+}
+
+export interface SyncLoginCode {
+  user_code: string;
+  verification_uri: string;
+  interval: number;
+  expires_in: number;
+}
+
+export interface SyncRepo {
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+}
+
+export type SyncLoginState = "pending" | "done" | "expired" | "denied";
+
+/** A sign-in check: while pending, `interval` is how many seconds to wait before the next
+ * one (GitHub raises it when asked too often). */
+export interface SyncLoginPoll {
+  state: SyncLoginState;
+  interval: number;
+}
+
+export interface SyncSettings {
+  repo?: string;
+  deviceName?: string;
+  intervalMin?: number;
+  enabled?: boolean;
+}
+
+// Browser mock: a sign-in that is approved on the second check, one private repo
+const mockSync: SyncStatus & { polls: number } = {
+  available: true,
+  signed_in: false,
+  account: null,
+  repo: null,
+  enabled: false,
+  device_name: "Bu bilgisayar",
+  interval_min: 5,
+  running: false,
+  last_ok: null,
+  last_error: null,
+  last_summary: null,
+  polls: 0,
+};
+const mockSyncListeners = new Set<(status: SyncStatus) => void>();
+
+function mockSyncStatus(): SyncStatus {
+  const { polls: _polls, ...status } = mockSync;
+  return { ...status };
+}
+
+function emitMockSync() {
+  const status = mockSyncStatus();
+  mockSyncListeners.forEach((listener) => listener(status));
 }
 
 export const stashApi = {
@@ -406,6 +488,15 @@ export const stashApi = {
       });
     }
     return invoke<NoteRecord>("update_tab_content", { input });
+  },
+
+  /**
+   * Tells the backend this note window has typing that may not be saved yet, so an AI
+   * client connected through `stash.exe mcp` leaves the note alone for a moment.
+   */
+  async reportTyping(noteId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("note_typing", { id: noteId });
   },
 
   async addNoteTab(noteId: string, title?: string): Promise<NoteRecord> {
@@ -910,6 +1001,123 @@ export const stashApi = {
     return invoke<NoteRecord>("capture_clipboard_note");
   },
 
+  async syncGetStatus(): Promise<SyncStatus> {
+    if (!isTauriRuntime()) return mockSyncStatus();
+    return invoke<SyncStatus>("sync_get_status");
+  },
+
+  async syncStartLogin(): Promise<SyncLoginCode> {
+    if (!isTauriRuntime()) {
+      mockSync.polls = 0;
+      return {
+        user_code: "ABCD-1234",
+        verification_uri: "https://github.com/login/device",
+        interval: 1,
+        expires_in: 900,
+      };
+    }
+    return invoke<SyncLoginCode>("sync_start_login");
+  },
+
+  async syncPollLogin(): Promise<SyncLoginPoll> {
+    if (!isTauriRuntime()) {
+      mockSync.polls += 1;
+      if (mockSync.polls < 2) return { state: "pending", interval: 1 };
+      mockSync.signed_in = true;
+      mockSync.account = "stash-user";
+      emitMockSync();
+      return { state: "done", interval: 0 };
+    }
+    return invoke<SyncLoginPoll>("sync_poll_login");
+  },
+
+  async syncCancelLogin(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("sync_cancel_login");
+  },
+
+  async syncListRepos(): Promise<SyncRepo[]> {
+    if (!isTauriRuntime()) {
+      return [
+        { full_name: "stash-user/stash-notes", private: true, default_branch: "main" },
+        { full_name: "stash-user/blog", private: false, default_branch: "main" },
+      ];
+    }
+    return invoke<SyncRepo[]>("sync_list_repos");
+  },
+
+  async syncCreateRepo(name: string): Promise<SyncRepo> {
+    if (!isTauriRuntime()) {
+      return { full_name: `stash-user/${name}`, private: true, default_branch: "main" };
+    }
+    return invoke<SyncRepo>("sync_create_repo", { name });
+  },
+
+  async syncConfigure(settings: SyncSettings): Promise<SyncStatus> {
+    if (!isTauriRuntime()) {
+      if (settings.repo !== undefined) mockSync.repo = settings.repo;
+      if (settings.deviceName !== undefined) mockSync.device_name = settings.deviceName;
+      if (settings.intervalMin !== undefined) mockSync.interval_min = settings.intervalMin;
+      if (settings.enabled !== undefined) mockSync.enabled = settings.enabled;
+      emitMockSync();
+      return mockSyncStatus();
+    }
+    return invoke<SyncStatus>("sync_configure", {
+      repo: settings.repo ?? null,
+      deviceName: settings.deviceName ?? null,
+      intervalMin: settings.intervalMin ?? null,
+      enabled: settings.enabled ?? null,
+    });
+  },
+
+  async syncNow(): Promise<void> {
+    if (!isTauriRuntime()) {
+      mockSync.last_ok = new Date().toISOString();
+      mockSync.last_summary = {
+        pushed: 1,
+        pulled: 0,
+        removed_here: 0,
+        conflicts: 0,
+        deferred: 0,
+        skipped_large: [],
+        unreadable: [],
+      };
+      emitMockSync();
+      return;
+    }
+    await invoke("sync_now");
+  },
+
+  async syncSignOut(): Promise<SyncStatus> {
+    if (!isTauriRuntime()) {
+      mockSync.signed_in = false;
+      mockSync.account = null;
+      mockSync.enabled = false;
+      emitMockSync();
+      return mockSyncStatus();
+    }
+    return invoke<SyncStatus>("sync_sign_out");
+  },
+
+  async onSyncStatus(handler: (status: SyncStatus) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      mockSyncListeners.add(handler);
+      return () => {
+        mockSyncListeners.delete(handler);
+      };
+    }
+    return listen<SyncStatus>("sync:status", (event) => handler(event.payload));
+  },
+
+  /** "Şimdi yedek al": a full backup that is kept until it is deleted by hand. Resolves to
+   * its file name. */
+  async createBackupNow(): Promise<string> {
+    if (!isTauriRuntime()) {
+      return `stash-manual-${new Date().toISOString().replace(/[-:.TZ]/g, "")}-hub.json`;
+    }
+    return invoke<string>("create_backup_now");
+  },
+
   async openBackupsFolder(): Promise<string> {
     if (!isTauriRuntime()) {
       return "%APPDATA%/Stash/backups";
@@ -1083,12 +1291,11 @@ export const stashApi = {
     return getCurrentWindow().listen("note:reminder-due", () => handler());
   },
 
-  /** Shows this window and brings it to the front once, without changing its stacking. */
+  /** Shows this window in front of the others once, without taking the focus: the user
+   * may be typing in another program when a reminder comes due. */
   async raiseCurrentWindowForAttention(): Promise<void> {
     if (!isTauriRuntime()) return;
-    const win = getCurrentWindow();
-    await win.show();
-    await win.setFocus();
+    await invoke("raise_window_for_attention");
   },
 
   async onNotesChanged(handler: () => void): Promise<UnlistenFn> {

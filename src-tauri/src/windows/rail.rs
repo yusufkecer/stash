@@ -1,10 +1,15 @@
 //! Edge rails: every tucked edge tab is drawn by one shared window per screen edge.
 //!
 //! A docked note only has a window of its own while it is opened out beside its edge.
-//! Tucked tabs live on a rail: a transparent, always-on-top strip along the whole edge
-//! (as tall as the monitor on the sides, as wide as it on top).
-//! The rail ignores the mouse (clicks pass through to whatever is underneath) except while
-//! the pointer is over one of its tabs, which a small background loop checks every 40 ms.
+//! Tucked tabs live on a rail: a transparent strip along the whole edge (as tall as the
+//! monitor on the sides, as wide as it on top). It stacks like any other window, not on top
+//! of them all: a window moved or opened over the edge covers its tabs (as it would a
+//! desktop icon), and so does a fullscreen program. A rail comes to the front (without the
+//! focus) only when it gains a tab while the user is in Stash, so a note just docked or
+//! tucked never vanishes behind another window.
+//! The rail's window is shaped to its tabs (a window region): Windows itself sends every
+//! click outside them to whatever is underneath, with no cursor polling and no switching of
+//! the window's styles. Rails are shown without ever taking the focus.
 //! One rail costs one WebView no matter how many tabs it shows.
 
 use std::collections::{HashMap, HashSet};
@@ -14,7 +19,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{
     AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, Position, Size,
-    WebviewUrl,
+    WebviewUrl, WebviewWindow,
 };
 
 use super::{monitor_logical_rect, schedule_reveal_fallback, tab_size, DOCK_HEIGHT, DOCK_WIDTH};
@@ -24,13 +29,8 @@ use crate::state::AppState;
 pub const RAIL_LABEL_PREFIX: &str = "rail-";
 /// Free space kept between edge tabs and the screen corners (same clamp as docking uses).
 pub const DOCK_EDGE_MARGIN: f64 = 48.0;
-/// Cursor checks: often while the pointer is near a rail, rarely while it is far away.
-const CURSOR_POLL_NEAR: Duration = Duration::from_millis(40);
-const CURSOR_POLL_FAR: Duration = Duration::from_millis(150);
 /// Space left between a tab moved aside and the open note it makes way for, logical px.
 const TAB_GAP: f64 = 6.0;
-/// "Near" = within this many physical px of a rail, measured away from its edge.
-const NEAR_RAIL_DISTANCE: f64 = 300.0;
 /// Monitor layout is re-read at most this often (it costs a main-thread round trip).
 const MONITOR_CACHE_TTL: Duration = Duration::from_secs(5);
 
@@ -67,10 +67,8 @@ struct RailEntry {
     phys_h: u32,
     scale: f64,
     tabs: Vec<RailTab>,
-    /// A tab is being dragged: keep taking the mouse even when it leaves the tab rects.
+    /// A tab is pressed or dragged: the whole rail takes the mouse, not only its tabs.
     interacting: bool,
-    /// Whether the window currently takes mouse input (false = clicks pass through).
-    accepting_cursor: bool,
 }
 
 impl RailEntry {
@@ -79,14 +77,6 @@ impl RailEntry {
             side: self.side,
             tabs: self.tabs.clone(),
         }
-    }
-
-    fn is_near(&self, x: f64, y: f64) -> bool {
-        let (pos, start, thickness) = match self.side {
-            DockSide::Top => (y, self.phys_y as f64, self.phys_h as f64),
-            DockSide::Left | DockSide::Right => (x, self.phys_x as f64, self.phys_w as f64),
-        };
-        pos >= start - NEAR_RAIL_DISTANCE && pos < start + thickness + NEAR_RAIL_DISTANCE
     }
 
     /// Screen rect (physical px) of a tab at `offset` along this rail.
@@ -148,24 +138,29 @@ impl RailEntry {
         candidates.into_iter().find(|o| !covered(*o))
     }
 
-    fn hit(&self, x: f64, y: f64) -> bool {
-        let inside_rail = x >= self.phys_x as f64
-            && x < self.phys_x as f64 + self.phys_w as f64
-            && y >= self.phys_y as f64
-            && y < self.phys_y as f64 + self.phys_h as f64;
-        if !inside_rail {
-            return false;
+    /// The parts of the rail window that draw and take clicks, in px from its top-left
+    /// corner: its tabs, or None (all of it) while a tab is pressed or dragged along it.
+    fn click_area(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
+        if self.interacting {
+            return None;
         }
-        // Distance along the edge from the rail's start, physical px
-        let along = match self.side {
-            DockSide::Top => x - self.phys_x as f64,
-            DockSide::Left | DockSide::Right => y - self.phys_y as f64,
+        let across = match self.side {
+            DockSide::Top => self.phys_h as i32,
+            DockSide::Left | DockSide::Right => self.phys_w as i32,
         };
-        let tab_len = DOCK_HEIGHT * self.scale;
-        self.tabs.iter().any(|tab| {
-            let start = tab.offset * self.scale;
-            along >= start && along < start + tab_len
-        })
+        let rects = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let start = (tab.offset * self.scale).floor() as i32;
+                let end = ((tab.offset + DOCK_HEIGHT) * self.scale).ceil() as i32;
+                match self.side {
+                    DockSide::Top => (start, 0, end, across),
+                    DockSide::Left | DockSide::Right => (0, start, across, end),
+                }
+            })
+            .collect();
+        Some(rects)
     }
 }
 
@@ -312,10 +307,10 @@ pub fn request_sync_after_show(app: &AppHandle, label: &str) {
 }
 
 /// One background thread syncs the rail windows (window creation must stay off the main
-/// thread) and, while any rail exists, switches its click-through on and off under the cursor.
+/// thread). While any rail exists it also wakes every few seconds to follow screens being
+/// plugged in, moved or rescaled.
 pub fn start_rail_loop(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut interval = CURSOR_POLL_FAR;
         let mut last_layout_check = Instant::now();
         loop {
             let Some(rails) = app.try_state::<RailState>() else {
@@ -332,7 +327,7 @@ pub fn start_rail_loop(app: AppHandle) {
                     if has_rails {
                         dirty = rails
                             .wake
-                            .wait_timeout(dirty, interval)
+                            .wait_timeout(dirty, MONITOR_CACHE_TTL)
                             .unwrap_or_else(|p| p.into_inner())
                             .0;
                     } else {
@@ -349,11 +344,6 @@ pub fn start_rail_loop(app: AppHandle) {
                 sync_rails(&app);
                 last_layout_check = Instant::now();
             }
-            interval = if poll_cursor(&app) {
-                CURSOR_POLL_NEAR
-            } else {
-                CURSOR_POLL_FAR
-            };
         }
     });
 }
@@ -406,10 +396,14 @@ fn sync_rails(app: &AppHandle) {
         .filter(|tab| !hidden.contains(&tab.id))
         .map(|tab| {
             // Opened out only once its window is actually showing: until then the tab stays,
-            // so opening a note never leaves a moment with neither tab nor note
+            // so opening a note never leaves a moment with neither tab nor note. A note the
+            // user moved on from is behind other programs: its tab shows again, to bring it
+            // back even where that program covers it.
+            let label = super::note_window_label(&tab.id);
             let open = state.is_dock_open(&tab.id)
+                && !super::is_behind(&label)
                 && app
-                    .get_webview_window(&super::note_window_label(&tab.id))
+                    .get_webview_window(&label)
                     .and_then(|win| win.is_visible().ok())
                     .unwrap_or(false);
             (tab, open)
@@ -433,13 +427,22 @@ fn sync_rails(app: &AppHandle) {
     *rails.last_tabs.lock().unwrap_or_else(|p| p.into_inner()) = Some(tabs.clone());
 
     // Screen rects (physical px) of the notes opened out beside an edge: a tab under one of
-    // them is not drawn and takes no clicks (the rail is always on top, so a covered tab
-    // would show over the note and catch clicks meant for it)
+    // them is not drawn where it is (it would sit hidden under the note, which stays on top
+    // of the rail, out of reach). A note left behind another program still shows where that
+    // program does not cover it: its own tab and the others are kept clear of it too, so none
+    // is drawn over it.
     let open_rects: Vec<PhysRect> = tabs
         .iter()
-        .filter(|(_, open)| *open)
-        .filter_map(|(tab, _)| {
-            let win = app.get_webview_window(&super::note_window_label(&tab.id))?;
+        .filter_map(|(tab, open)| {
+            let label = super::note_window_label(&tab.id);
+            let win = app.get_webview_window(&label)?;
+            let shows = *open
+                || (state.is_dock_open(&tab.id)
+                    && super::is_behind(&label)
+                    && win.is_visible().unwrap_or(false));
+            if !shows {
+                return None;
+            }
             let pos = win.outer_position().ok()?;
             let size = win.outer_size().ok()?;
             Some(PhysRect {
@@ -487,7 +490,6 @@ fn sync_rails(app: &AppHandle) {
                     scale,
                     tabs: Vec::new(),
                     interacting: false,
-                    accepting_cursor: false,
                 }
             });
             if opened_out {
@@ -509,8 +511,8 @@ fn sync_rails(app: &AppHandle) {
                 entry.tabs.push(rail_tab);
             }
         }
-        // A tab under an open note is moved just past it, clear of the other tabs too (the
-        // rail is always on top: a covered tab would show over the note and catch its clicks)
+        // A tab under an open note is moved just past it, clear of the other tabs too, so it
+        // stays in sight and in reach
         for (label, mut tab) in covered {
             let Some(entry) = wanted.get_mut(&label) else {
                 continue;
@@ -530,7 +532,6 @@ fn sync_rails(app: &AppHandle) {
         for (label, entry) in wanted.iter_mut() {
             if let Some(old) = registry.get(label) {
                 entry.interacting = old.interacting;
-                entry.accepting_cursor = old.accepting_cursor;
             }
         }
         std::mem::replace(&mut *registry, wanted.clone())
@@ -554,8 +555,26 @@ fn sync_rails(app: &AppHandle) {
                 if moved {
                     place_rail(&window, entry);
                 }
-                if old.map_or(true, |o| o.tabs != entry.tabs || o.side != entry.side) {
+                let tabs_changed = old.map_or(true, |o| o.tabs != entry.tabs || o.side != entry.side);
+                if moved || tabs_changed {
+                    set_click_area(&window, entry);
+                }
+                if tabs_changed {
                     let _ = app.emit_to(label.clone(), "rail:updated", entry.snapshot());
+                }
+                // A tab that just arrived while the user is in Stash (a note docked or tucked)
+                // must be in sight: the rail, which other windows may cover, comes to the
+                // front once, without taking the focus. Never over another program the user
+                // is in (a note left behind it, a sync): that is the program's place.
+                let gained_tab = super::other_program_in_front().is_none()
+                    && old.map_or(false, |o| {
+                        entry
+                            .tabs
+                            .iter()
+                            .any(|tab| !o.tabs.iter().any(|before| before.id == tab.id))
+                    });
+                if gained_tab {
+                    bring_to_front(&window);
                 }
             }
             None => create_rail(app, label, entry),
@@ -615,69 +634,151 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
         .transparent(true)
         .shadow(false)
         .skip_taskbar(true)
-        .always_on_top(true)
+        // Not always on top: other windows cover its tabs like any window's
         .resizable(false)
         .focused(false)
         // Hidden until its page has painted: a fresh WebView is white for a moment, which
-        // would flash a white strip down the screen edge
+        // would flash a white strip down the screen edge. It is then shown without the focus
+        // (`show_without_focus`), past tao, which keeps taking it for hidden: never call
+        // tao's show/hide or style setters on a rail (always-on-top, resizable, focusable,
+        // ignore-cursor...), they would rewrite its styles without WS_VISIBLE and it would
+        // vanish. Rails are only placed, shaped and destroyed.
         .visible(false)
         .build();
     if let Ok(window) = built {
-        // Physical placement is exact on mixed-DPI setups; clicks pass through until hovered
+        // Physical placement is exact on mixed-DPI setups. Only its tabs draw and take
+        // clicks: everywhere else along the edge, clicks reach the program underneath.
         place_rail(&window, entry);
+        remove_frame(&window);
+        set_click_area(&window, entry);
         // Windows' own show animation zoomed the whole edge-long strip from the screen's
         // middle, so a first tab grew and slid sideways; tabs slide out of the edge instead
         super::set_window_transitions(&window, false);
-        let _ = window.set_ignore_cursor_events(true);
         schedule_reveal_fallback(app, label.to_string(), false);
     }
 }
 
-/// Switches each rail's click-through under the cursor. Returns whether the pointer is
-/// near a rail (or a rail is busy), so the next check comes sooner.
-fn poll_cursor(app: &AppHandle) -> bool {
-    let Some(rails) = app.try_state::<RailState>() else {
-        return false;
-    };
-    if rails
-        .rails
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .is_empty()
-    {
-        return false;
-    }
-    let Ok(cursor) = app.cursor_position() else {
-        return false;
-    };
-    let (near, changes) = {
-        let mut registry = rails.rails.lock().unwrap_or_else(|p| p.into_inner());
-        let near = registry
-            .values()
-            .any(|entry| {
-                entry.interacting || entry.accepting_cursor || entry.is_near(cursor.x, cursor.y)
-            });
-        let changes: Vec<(String, bool)> = registry
-            .iter_mut()
-            .filter_map(|(label, entry)| {
-                let accept = entry.interacting || entry.hit(cursor.x, cursor.y);
-                if accept != entry.accepting_cursor {
-                    entry.accepting_cursor = accept;
-                    Some((label.clone(), accept))
-                } else {
-                    None
+
+/// Puts a rail on top of the other (not always-on-top) windows, without activating it.
+fn bring_to_front(window: &WebviewWindow) {
+    let win = window.clone();
+    super::on_main_thread(window, move || {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            };
+            if let Ok(hwnd) = win.hwnd() {
+                // SAFETY: a live window handle; only its place in the z-order changes
+                unsafe {
+                    SetWindowPos(
+                        hwnd.0 as _,
+                        HWND_TOP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
                 }
-            })
-            .collect();
-        (near, changes)
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = win;
+        }
+    });
+}
+
+/// Takes the window frame styles (title bar, borders, system menu) off a rail. tao keeps
+/// them on a window without decorations and only hides the frame from view; but a window
+/// shaped with a region, as a rail is, is drawn by Windows without its modern frame, and each
+/// time a click on a tab activates it, Windows painted the old-style frame: a pale title bar
+/// with its buttons along the whole rail while the whole rail takes clicks, and pale lines
+/// along the tabs' edges and in their rounded corners otherwise. A raw style change, past
+/// tao, like the rest of a rail's handling.
+fn remove_frame(window: &WebviewWindow) {
+    let win = window.clone();
+    super::on_main_thread(window, move || {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION,
+                WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+            };
+            let Ok(hwnd) = win.hwnd() else {
+                return;
+            };
+            let frame = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+            // SAFETY: a live window handle; only its frame styles change, and the frame is
+            // then recomputed in place without moving, resizing or activating it
+            unsafe {
+                let style = GetWindowLongW(hwnd.0 as _, GWL_STYLE) as u32;
+                if style & frame == 0 {
+                    return;
+                }
+                SetWindowLongW(hwnd.0 as _, GWL_STYLE, (style & !frame) as i32);
+                SetWindowPos(
+                    hwnd.0 as _,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = win;
+        }
+    });
+}
+
+/// Shapes a rail window to its click area (`RailEntry::click_area`): outside it the rail
+/// neither draws nor takes the mouse, so Windows itself passes those clicks through.
+fn set_click_area(window: &WebviewWindow, entry: &RailEntry) {
+    let area = entry.click_area();
+    let win = window.clone();
+    super::on_main_thread(window, move || set_window_region(&win, area.as_deref()));
+}
+
+#[cfg(target_os = "windows")]
+fn set_window_region(window: &WebviewWindow, rects: Option<&[(i32, i32, i32, i32)]>) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_OR,
     };
-    for (label, accept) in changes {
-        if let Some(window) = app.get_webview_window(&label) {
-            let _ = window.set_ignore_cursor_events(!accept);
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    // SAFETY: a live window handle; the region goes to Windows on success (it owns it from
+    // then on) and is freed here on failure
+    unsafe {
+        let Some(rects) = rects else {
+            SetWindowRgn(hwnd.0 as _, 0 as _, 1);
+            return;
+        };
+        let region = CreateRectRgn(0, 0, 0, 0);
+        if region as usize == 0 {
+            return;
+        }
+        for &(left, top, right, bottom) in rects {
+            let part = CreateRectRgn(left, top, right, bottom);
+            if part as usize != 0 {
+                CombineRgn(region, region, part, RGN_OR);
+                DeleteObject(part);
+            }
+        }
+        if SetWindowRgn(hwnd.0 as _, region, 1) == 0 {
+            DeleteObject(region);
         }
     }
-    near
 }
+
+#[cfg(not(target_os = "windows"))]
+fn set_window_region(_window: &WebviewWindow, _rects: Option<&[(i32, i32, i32, i32)]>) {}
 
 /// The tabs a rail window shows (it asks once on load, then listens for `rail:updated`).
 pub fn rail_snapshot(app: &AppHandle, label: &str) -> Option<RailSnapshot> {
@@ -686,14 +787,21 @@ pub fn rail_snapshot(app: &AppHandle, label: &str) -> Option<RailSnapshot> {
     registry.get(label).map(RailEntry::snapshot)
 }
 
-/// While a tab is dragged its rail keeps the mouse even when the pointer leaves the tab.
+/// While a tab is pressed or dragged its rail takes the mouse along the whole edge, so a tab
+/// that starts sliding is neither cut off nor loses the pointer once it leaves its old place.
 pub fn set_rail_interacting(app: &AppHandle, label: &str, active: bool) {
     let Some(rails) = app.try_state::<RailState>() else {
         return;
     };
-    let mut registry = rails.rails.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(entry) = registry.get_mut(label) {
-        entry.interacting = active;
+    let entry = {
+        let mut registry = rails.rails.lock().unwrap_or_else(|p| p.into_inner());
+        registry.get_mut(label).map(|entry| {
+            entry.interacting = active;
+            entry.clone()
+        })
+    };
+    if let (Some(entry), Some(window)) = (entry, app.get_webview_window(label)) {
+        set_click_area(&window, &entry);
     }
 }
 
@@ -707,7 +815,7 @@ pub fn move_rail_tab(
     let rails = app
         .try_state::<RailState>()
         .ok_or_else(|| "Rails are not ready".to_string())?;
-    let (side, start, clamped) = {
+    let (side, start, clamped, entry) = {
         let mut registry = rails.rails.lock().unwrap_or_else(|p| p.into_inner());
         let entry = registry
             .get_mut(label)
@@ -716,8 +824,12 @@ pub fn move_rail_tab(
         if let Some(tab) = entry.tabs.iter_mut().find(|t| t.id == note_id) {
             tab.offset = clamped;
         }
-        (entry.side, entry.edge_start, clamped)
+        (entry.side, entry.edge_start, clamped, entry.clone())
     };
+    // The tab takes clicks at its new place (unless it is still being dragged)
+    if let Some(window) = app.get_webview_window(label) {
+        set_click_area(&window, &entry);
+    }
 
     let state = app.state::<AppState>();
     let mut record = state
@@ -753,7 +865,6 @@ mod tests {
             scale: 1.0,
             tabs: Vec::new(),
             interacting: false,
-            accepting_cursor: false,
         };
         // A note opened at the right edge from y 100 to 500
         let note = PhysRect { x: 1600.0, y: 100.0, w: 320.0, h: 400.0 };
@@ -772,7 +883,6 @@ mod tests {
             scale: 1.0,
             tabs: Vec::new(),
             interacting: false,
-            accepting_cursor: false,
         };
         // The same note reaches the top-right corner region only below the top rail
         assert!(!note.overlaps(&top.tab_rect(1700.0)));
@@ -832,33 +942,30 @@ mod tests {
                 })
                 .collect(),
             interacting: false,
-            accepting_cursor: false,
         }
     }
 
     #[test]
-    fn hit_test_covers_only_the_tabs_in_physical_pixels() {
+    fn click_area_covers_only_the_tabs_in_physical_pixels() {
         let rail = entry(DockSide::Right, vec![100.0]);
-        // Tab spans y 150..348 physical (100 * 1.5, length 132 * 1.5), x 1900..1945
-        assert!(rail.hit(1910.0, 150.0));
-        assert!(rail.hit(1944.0, 347.0));
-        assert!(!rail.hit(1910.0, 149.0));
-        assert!(!rail.hit(1910.0, 348.0));
-        assert!(!rail.hit(1899.0, 200.0));
-        assert!(!rail.hit(1945.0, 200.0));
-        assert!(!entry(DockSide::Right, vec![]).hit(1910.0, 200.0));
+        // Tab spans y 150..348 physical (100 * 1.5, length 132 * 1.5), the rail's full width
+        assert_eq!(rail.click_area(), Some(vec![(0, 150, 45, 348)]));
+        // No tabs: nothing takes clicks
+        assert_eq!(entry(DockSide::Right, vec![]).click_area(), Some(vec![]));
+        // A tab being dragged: the whole rail takes the mouse
+        let mut dragging = entry(DockSide::Right, vec![100.0]);
+        dragging.interacting = true;
+        assert_eq!(dragging.click_area(), None);
     }
 
     #[test]
     fn top_rail_tabs_run_along_x() {
-        let rail = entry(DockSide::Top, vec![200.0]);
-        // Tab spans x 300..498 physical, y 0..45
-        assert!(rail.hit(300.0, 10.0));
-        assert!(rail.hit(497.0, 44.0));
-        assert!(!rail.hit(299.0, 10.0));
-        assert!(!rail.hit(400.0, 45.0));
-        assert!(rail.is_near(800.0, 45.0 + NEAR_RAIL_DISTANCE - 1.0));
-        assert!(!rail.is_near(800.0, 45.0 + NEAR_RAIL_DISTANCE));
+        let rail = entry(DockSide::Top, vec![200.0, 500.5]);
+        // Tabs span x 300..498 and 750..949 (rounded outwards), y 0..45
+        assert_eq!(
+            rail.click_area(),
+            Some(vec![(300, 0, 498, 45), (750, 0, 949, 45)])
+        );
     }
 
     #[test]
@@ -873,14 +980,6 @@ mod tests {
         assert!(!hidden.contains("c"));
         rails.unhide_all();
         assert!(rails.hidden_snapshot().is_empty());
-    }
-
-    #[test]
-    fn cursor_counts_as_near_within_the_band_beside_a_rail() {
-        let rail = entry(DockSide::Right, vec![100.0]);
-        assert!(rail.is_near(1900.0 - NEAR_RAIL_DISTANCE, 0.0));
-        assert!(rail.is_near(1930.0, 0.0));
-        assert!(!rail.is_near(1900.0 - NEAR_RAIL_DISTANCE - 1.0, 0.0));
     }
 
     #[test]

@@ -39,7 +39,7 @@ Everything is stored on your own computer; there is no account and no cloud.
 2. Run it. It installs for your user only and needs no administrator rights.
    Windows may show *"Windows protected your PC"* because the setup is not code-signed:
    choose **More info → Run anyway**.
-3. Stash starts in the system tray. Open the Hub from the tray icon, or press `Ctrl + Shift + N` for a new note.
+3. Stash starts in the system tray. Open the Hub or a new note from the tray icon.
 
 **Updating:** quit Stash from the tray icon, then run the new setup over the installed one.
 Your notes and settings stay, and the notes that were open come back.
@@ -84,14 +84,12 @@ so *Start automatically with Windows* keeps pointing at the installed app.
 **Speed**
 - A command palette (`Ctrl + K`) to jump to any note, filter by tag, create from a template, or run window actions.
 - Templates: daily plan, meeting notes, code snippet, quick checklist.
-- Capture the clipboard (text, code or a screenshot) as a new note from anywhere with `Alt + Shift + V`.
+- Turn the clipboard (text, code or a screenshot) into a new note from the tray menu, the Hub or the command palette.
 
 ### Keyboard shortcuts
 
 | Shortcut | Where | What it does |
 | :--- | :--- | :--- |
-| `Ctrl + Shift + N` | Anywhere in Windows | New note |
-| `Alt + Shift + V` | Anywhere in Windows | New note from the clipboard |
 | `Ctrl + K` | Note, Hub | Command palette |
 | `Ctrl + F` | Note, Hub | Search in the note / search the Hub |
 | `Ctrl + N` | Note, Hub | New note |
@@ -107,11 +105,77 @@ so *Start automatically with Windows* keeps pointing at the installed app.
 | :--- | :--- |
 | Notes database (SQLite) | `%APPDATA%\Stash\stash.db` |
 | Pasted images | `%APPDATA%\Stash\attachments\` |
-| Daily backups (last 7 days, JSON) | `%APPDATA%\Stash\backups\` |
+| Backups (JSON): daily for the last 7 days, on request, and before risky AI changes | `%APPDATA%\Stash\backups\` |
 | App (setup install folder) | `%LOCALAPPDATA%\Stash\` |
 
-Notes never leave your computer. Export to Markdown or JSON, or import a JSON backup, from the Hub.
+Notes stay on your computer unless you turn on GitHub sync. Export to Markdown or JSON, or import a JSON backup, from the Hub.
+The backup button next to **Backups** in the Hub's bottom bar takes a full backup at once (`stash-manual-…`, kept until you delete it).
 Uninstalling keeps your notes unless you tick *Delete application data*.
+
+### GitHub sync
+
+Keeps your notes in step across computers through a private GitHub repo. In the Hub, click **Sync** in the bottom bar:
+
+1. **Sign in with GitHub**: Stash shows a code and opens github.com/login/device. Enter the code and approve.
+2. Pick one of your private repos, or create a new one (`stash-notes`).
+3. Sync runs on its own: shortly after start, on the interval you pick (1–60 minutes), and a little after you change a note. **Sync now** runs it at once, and the switch in the panel turns it off and on.
+
+Opening, closing, folding, moving or docking a note does not count as a change: only edits to what syncs send anything.
+
+- **What syncs**: each note's text, tabs, title, colors, tags, reminder, lock, hidden state, archive and trash. Window places, sizes and edge docking stay per computer.
+- **Images**: up to 20 MB each.
+- **Merging**: edits to different notes, tabs or settings merge on their own. If the same tab was changed on two computers before they synced, the other version is kept as a separate note marked *(çakışma)*, so no writing is lost.
+- **Deletions**: a note deleted for good on one computer is deleted on the others.
+- **Sync backups**: before a sync deletes a note here or replaces it with a merged version, that note is saved to a small backup (`stash-sync-…` in the backups folder, the last 30 kept). Notes that only take the other computer's edits are not backed up: their previous version is in the repo's history.
+- **In the repo**: `notes/*.json` (what syncs) and a readable Markdown copy in `read/`. Edits to the Markdown copy are not synced back.
+- **Privacy**: notes are not encrypted; anyone with access to the repo can read them. Keep the repo private.
+- **Sign-in token**: kept in Windows Credential Manager. **Disconnect** removes it; the repo and the notes stay.
+
+To build Stash with sign-in, create a GitHub OAuth App (*Settings → Developer settings → OAuth Apps*), tick **Enable Device Flow**, and build with its Client ID in `STASH_GITHUB_CLIENT_ID` (CI reads it from the repository variable of that name).
+
+### AI assistants (MCP)
+
+`stash.exe` is also a [Model Context Protocol](https://modelcontextprotocol.io) server. Started as `stash.exe mcp`,
+it lets Claude Desktop, Claude Code and other MCP clients search, read, create, edit, delete and back up your notes.
+There is nothing else to install: it talks over stdin/stdout and opens no network port. Changes show up at once
+in an open Hub and in open notes, and it works while Stash is closed too.
+
+**Claude Desktop:** open *Settings → Developer → Edit Config* (`%APPDATA%\Claude\claude_desktop_config.json`),
+add Stash with your Windows user name in the path, then restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "stash": {
+      "command": "C:\\Users\\YOUR-NAME\\AppData\\Local\\Stash\\stash.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+**Claude Code:**
+
+```powershell
+claude mcp add --scope user stash -- "$env:LOCALAPPDATA\Stash\stash.exe" mcp
+```
+
+Other clients take the same command with the `mcp` argument. Running a portable `stash.exe`? Use its own path.
+
+Tools: `search_notes`, `get_note`, `list_tags`, `create_note`, `update_note`, `append_to_note`, `add_tab`,
+`set_reminder`, `archive_note`, `trash_note`, `restore_note`, `delete_permanently`, `bulk_update_notes`,
+`create_backup`, `list_backups`, `restore_backup`. Note content goes in and comes out as Markdown.
+
+What keeps your notes safe:
+- Deleting goes through the trash: `delete_permanently` only removes notes already in the trash.
+  It, `restore_backup` and `bulk_update_notes` are marked destructive, so clients ask you first.
+- Right before a permanent delete, a bulk change or a restore, a backup is taken (`stash-safety-*.json`, the last 20 are kept).
+  Backups you ask for (`stash-manual-*.json`) are never pruned. Restoring never overwrites a note edited since the backup.
+- A note you are typing in is not changed under you: the assistant is told to try again in a moment.
+- Hidden notes are found by title and tags only, and their text is not shared unless you ask for it.
+  Locked notes keep their text.
+- An assistant cannot make the app load pictures from the web or add shortcuts to files on your computer:
+  only pictures and file links a note already has come back when it rewrites the note.
 
 ### Development
 
@@ -148,7 +212,7 @@ Her şey kendi bilgisayarında saklanır; hesap da bulut da yok.
 2. Çalıştır. Sadece senin kullanıcın için kurulur, yönetici izni istemez.
    Kurulum kod imzalı olmadığı için Windows *"Windows bilgisayarınızı korudu"* diyebilir:
    **Ek bilgi → Yine de çalıştır**'ı seç.
-3. Stash sistem tepsisinde açılır. Hub'ı tepsi simgesinden aç ya da yeni not için `Ctrl + Shift + N`'ye bas.
+3. Stash sistem tepsisinde açılır. Hub'ı ya da yeni bir notu tepsi simgesinden aç.
 
 **Güncelleme:** Stash'i tepsi simgesinden kapat, sonra yeni kurulumu kurulu olanın üstüne çalıştır.
 Notların ve ayarların kalır, açık bıraktığın notlar geri gelir.
@@ -190,14 +254,12 @@ böylece *Windows ile otomatik başlat* kurulu uygulamayı göstermeye devam ede
 **Hız**
 - Komut paleti (`Ctrl + K`): herhangi bir nota git, etikete göre süz, şablondan not oluştur, pencere işlemleri yap.
 - Şablonlar: günlük plan, toplantı notu, kod parçası, hızlı liste.
-- Her yerden `Alt + Shift + V` ile panodaki metni, kodu veya ekran görüntüsünü yeni nota dönüştür.
+- Panodaki metni, kodu veya ekran görüntüsünü tepsi menüsünden, Hub'dan ya da komut paletinden yeni nota dönüştür.
 
 ### Kısayollar
 
 | Kısayol | Nerede | Ne yapar |
 | :--- | :--- | :--- |
-| `Ctrl + Shift + N` | Windows'un her yerinde | Yeni not |
-| `Alt + Shift + V` | Windows'un her yerinde | Panodan yeni not |
 | `Ctrl + K` | Not, Hub | Komut paleti |
 | `Ctrl + F` | Not, Hub | Not içinde ara / Hub'da ara |
 | `Ctrl + N` | Not, Hub | Yeni not |
@@ -213,11 +275,77 @@ böylece *Windows ile otomatik başlat* kurulu uygulamayı göstermeye devam ede
 | :--- | :--- |
 | Not veritabanı (SQLite) | `%APPDATA%\Stash\stash.db` |
 | Yapıştırılan görseller | `%APPDATA%\Stash\attachments\` |
-| Günlük yedekler (son 7 gün, JSON) | `%APPDATA%\Stash\backups\` |
+| Yedekler (JSON): son 7 günün günlükleri, istek üzerine alınanlar ve riskli yapay zekâ değişikliklerinden öncekiler | `%APPDATA%\Stash\backups\` |
 | Uygulama (kurulum klasörü) | `%LOCALAPPDATA%\Stash\` |
 
-Notların bilgisayarından hiç çıkmaz. Hub'dan Markdown veya JSON olarak dışa aktarabilir, JSON yedeği içe aktarabilirsin.
+GitHub senkronunu açmadıkça notların bilgisayarından çıkmaz. Hub'dan Markdown veya JSON olarak dışa aktarabilir, JSON yedeği içe aktarabilirsin.
+Hub'ın alt çubuğunda **Yedekler**'in yanındaki yedek düğmesi hemen tam bir yedek alır (`stash-manual-…`, sen silene kadar kalır).
 Kaldırırken *Uygulama verilerini sil*'i işaretlemezsen notların kalır.
+
+### GitHub senkronu
+
+Notlarını private bir GitHub reposu üzerinden bilgisayarların arasında eşitler. Hub'da alt çubuktaki **Senkron**'a tıkla:
+
+1. **GitHub ile giriş**: Stash bir kod gösterir ve github.com/login/device sayfasını açar. Kodu gir ve onayla.
+2. Private repolarından birini seç ya da yenisini oluştur (`stash-notes`).
+3. Senkron kendiliğinden çalışır: açılıştan kısa süre sonra, seçtiğin aralıkta (1–60 dakika) ve bir notu değiştirdikten biraz sonra. **Şimdi senkronize et** hemen çalıştırır; paneldeki anahtar senkronu kapatıp açar.
+
+Bir notu açmak, kapatmak, daraltmak, taşımak ya da kenara yerleştirmek değişiklik sayılmaz: yalnızca eşitlenen şeylerdeki değişiklikler gönderilir.
+
+- **Neler eşitlenir**: her notun yazısı, sekmeleri, başlığı, renkleri, etiketleri, hatırlatıcısı, kilidi, gizliliği, arşivi ve çöpü. Pencere yeri, boyutu ve kenara sabitleme her bilgisayarda ayrı kalır.
+- **Görseller**: her biri 20 MB'a kadar.
+- **Birleştirme**: farklı notlarda, sekmelerde ya da ayarlarda yapılan değişiklikler kendiliğinden birleşir. Aynı sekme iki bilgisayarda senkrondan önce değiştirildiyse diğer sürüm *(çakışma)* işaretli ayrı bir not olarak tutulur; hiçbir yazı kaybolmaz.
+- **Silme**: bir bilgisayarda kalıcı silinen not diğerlerinde de silinir.
+- **Senkron yedekleri**: senkron burada bir notu silmeden ya da birleştirilmiş sürümüyle değiştirmeden önce o not küçük bir yedeğe kaydedilir (yedekler klasöründe `stash-sync-…`, son 30'u tutulur). Yalnızca diğer bilgisayardaki düzenlemeyi alan notlar yedeklenmez: önceki sürümleri repo geçmişinde durur.
+- **Repoda**: `notes/*.json` (eşitlenen) ve `read/` içinde okunur bir Markdown kopyası. Markdown kopyasında yapılan değişiklikler geri gelmez.
+- **Gizlilik**: notlar şifrelenmez; repoya erişimi olan herkes okuyabilir. Repoyu private tut.
+- **Giriş anahtarı**: Windows Kimlik Bilgisi Yöneticisi'nde saklanır. **Bağlantıyı kes** onu siler; repo ve notlar kalır.
+
+Stash'i girişle derlemek için bir GitHub OAuth App oluştur (*Settings → Developer settings → OAuth Apps*), **Enable Device Flow**'u işaretle ve Client ID'sini `STASH_GITHUB_CLIENT_ID` ile vererek derle (CI onu aynı adlı repo değişkeninden okur).
+
+### Yapay zekâ asistanları (MCP)
+
+`stash.exe` aynı zamanda bir [Model Context Protocol](https://modelcontextprotocol.io) sunucusudur. `stash.exe mcp` olarak başlatılınca
+Claude Desktop, Claude Code ve diğer MCP istemcileri notlarını arayabilir, okuyabilir, oluşturabilir, düzenleyebilir, silebilir ve yedekleyebilir.
+Ayrıca kurulacak bir şey yok: stdin/stdout üzerinden konuşur, ağ portu açmaz. Değişiklikler açık Hub'da ve açık notlarda
+hemen görünür; Stash kapalıyken de çalışır.
+
+**Claude Desktop:** *Settings → Developer → Edit Config*'i aç (`%APPDATA%\Claude\claude_desktop_config.json`),
+yoluna kendi Windows kullanıcı adını yazarak Stash'i ekle, sonra Claude Desktop'u yeniden başlat:
+
+```json
+{
+  "mcpServers": {
+    "stash": {
+      "command": "C:\\Users\\KULLANICI-ADIN\\AppData\\Local\\Stash\\stash.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+**Claude Code:**
+
+```powershell
+claude mcp add --scope user stash -- "$env:LOCALAPPDATA\Stash\stash.exe" mcp
+```
+
+Diğer istemciler de aynı komutu `mcp` argümanıyla kullanır. Tek başına bir `stash.exe` mi kullanıyorsun? Onun yolunu yaz.
+
+Araçlar: `search_notes`, `get_note`, `list_tags`, `create_note`, `update_note`, `append_to_note`, `add_tab`,
+`set_reminder`, `archive_note`, `trash_note`, `restore_note`, `delete_permanently`, `bulk_update_notes`,
+`create_backup`, `list_backups`, `restore_backup`. Not içeriği Markdown olarak girer ve çıkar.
+
+Notlarını koruyan kurallar:
+- Silme çöpten geçer: `delete_permanently` yalnızca zaten çöpte olan notları siler.
+  O, `restore_backup` ve `bulk_update_notes` yıkıcı olarak işaretlidir; istemciler önce sana sorar.
+- Kalıcı silme, toplu değişiklik ya da geri yüklemeden hemen önce yedek alınır (`stash-safety-*.json`, son 20'si tutulur).
+  İstediğin yedekler (`stash-manual-*.json`) hiç silinmez. Geri yükleme, yedekten sonra düzenlenmiş bir notun üstüne yazmaz.
+- Yazmakta olduğun not altından değiştirilmez: asistana biraz sonra yeniden denemesi söylenir.
+- Gizli notlar yalnızca başlık ve etiketle bulunur; sen istemedikçe metinleri paylaşılmaz.
+  Kilitli notların metni değişmez.
+- Asistan uygulamaya internetten görsel yükletemez, bilgisayarındaki dosyalara kısayol ekleyemez:
+  bir notu yeniden yazarken yalnızca notta zaten olan görseller ve dosya bağlantıları geri gelir.
 
 ### Geliştirme
 
