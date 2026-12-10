@@ -536,12 +536,9 @@ pub fn hide_window(window: &WebviewWindow) {
     uncloak_window(window);
 }
 
-/// The glass (acrylic) and the system shadow behind a window, each on or off. Without the
-/// shadow the window also loses the outline Windows 11 draws around it (see
-/// `set_window_outline`).
+/// The glass (acrylic) and the system shadow behind a window, each on or off.
 pub fn set_window_backdrop(window: &WebviewWindow, glass: bool, shadow: bool) {
     let _ = window.set_shadow(shadow);
-    set_window_outline(window, shadow);
     if glass {
         apply_window_vibrancy(window);
         return;
@@ -554,49 +551,6 @@ pub fn set_window_backdrop(window: &WebviewWindow, glass: bool, shadow: bool) {
             let _ = window_vibrancy::clear_acrylic(window);
             let _ = window_vibrancy::clear_mica(window);
         }
-    }
-}
-
-/// Whether Windows 11 rounds the window's corners and draws its thin outline (lighter while the
-/// window is active). Kept for a free note, whose page is rounded as Windows rounds it.
-/// Taken away beside an edge: that page is rounded more, and only on the side away from the
-/// edge, so the outline showed as pale lines along the note and a pale arc in each corner,
-/// brightest on a click. Ignored before Windows 11.
-pub fn set_window_outline(window: &WebviewWindow, visible: bool) {
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-        // DWMWA_WINDOW_CORNER_PREFERENCE and DWMWA_BORDER_COLOR, with their values: the
-        // default corners and outline, or square corners (DWMWCP_DONOTROUND) and no outline
-        // (DWMWA_COLOR_NONE)
-        const CORNER_PREFERENCE: u32 = 33;
-        const BORDER_COLOR: u32 = 34;
-        let (corners, border): (i32, u32) = if visible {
-            (0, 0xFFFF_FFFF)
-        } else {
-            (1, 0xFFFF_FFFE)
-        };
-        if let Ok(hwnd) = window.hwnd() {
-            // SAFETY: a live window handle, and values the size we pass
-            unsafe {
-                let _ = DwmSetWindowAttribute(
-                    hwnd.0 as _,
-                    CORNER_PREFERENCE as _,
-                    (&corners as *const i32).cast(),
-                    std::mem::size_of::<i32>() as u32,
-                );
-                let _ = DwmSetWindowAttribute(
-                    hwnd.0 as _,
-                    BORDER_COLOR as _,
-                    (&border as *const u32).cast(),
-                    std::mem::size_of::<u32>() as u32,
-                );
-            }
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (window, visible);
     }
 }
 
@@ -1347,7 +1301,6 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
     if window_wants_glass(&note.window) {
         apply_window_vibrancy(&window);
     }
-    set_window_outline(&window, window_wants_shadow(&note.window));
     set_window_transitions(&window, !is_docked);
     state.window_starting(&label);
     schedule_reveal_fallback(app, label.clone(), true);
