@@ -76,12 +76,23 @@ pub fn start_reminder_loop(app: AppHandle) {
             };
 
             if !show_reminder_toast(&app, &display_title, body) {
-                let _ = app
+                #[allow(unused_mut)]
+                let mut builder = app
                     .notification()
                     .builder()
                     .title(&display_title)
-                    .body(body)
-                    .show();
+                    .body(body);
+                #[cfg(target_os = "macos")]
+                {
+                    builder = builder.sound("NSUserNotificationDefaultSoundName");
+                }
+                #[cfg(all(unix, not(target_os = "macos")))]
+                {
+                    builder = builder.sound("message-new-instant");
+                }
+                if let Err(err) = builder.show() {
+                    eprintln!("Failed to show reminder notification: {err}");
+                }
             }
 
             if let Ok(Some(mut note)) = state.db.get_note(&note_id) {

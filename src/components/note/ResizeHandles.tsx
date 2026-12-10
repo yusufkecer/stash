@@ -1,5 +1,6 @@
 import type { PointerEvent as ReactPointerEvent } from "react";
 
+import { isSecondaryClick } from "@/lib/platform";
 import type { ResizeDirection } from "@/lib/tauri";
 import { stashApi } from "@/lib/tauri";
 import type { DockSide } from "@/lib/types";
@@ -49,7 +50,7 @@ export function ResizeHandles({ dockSide, color, isHovered }: ResizeHandlesProps
   const gripDir: ResizeDirection = dockSide === "right" ? "SouthWest" : "SouthEast";
 
   const start = (dir: ResizeDirection) => (e: ReactPointerEvent) => {
-    if (e.button !== 0) return;
+    if (isSecondaryClick(e)) return;
     e.preventDefault();
     e.stopPropagation();
     void stashApi.startWindowResize(dir);

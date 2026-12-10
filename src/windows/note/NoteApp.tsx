@@ -16,6 +16,12 @@ import { NoteTitlebar } from "@/components/titlebar/NoteTitlebar";
 import { ReminderPopover } from "@/components/titlebar/ReminderPopover";
 import { countChecklistProgress } from "@/lib/checklist";
 import { useAppLocale, type AppLocale } from "@/lib/i18n";
+import {
+  isMacOS,
+  isPrimaryModifier,
+  isSecondaryClick,
+  primaryShortcut,
+} from "@/lib/platform";
 import { hydrateLocalAssets, stashApi } from "@/lib/tauri";
 import { getTheme } from "@/lib/themes";
 import type { DockSide, NoteRecord, NoteWindowState, ThemeId } from "@/lib/types";
@@ -148,6 +154,12 @@ export function NoteApp() {
   const revealedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const opacityTimerRef = useRef<number | null>(null);
+  const fontScaleTimerRef = useRef<number | null>(null);
+  const fontScaleGenRef = useRef(0);
+  const pendingFontScaleRef = useRef<number | null>(null);
+  const activeFontScaleRef = useRef<number | null>(null);
+  const inFlightFontScalePromiseRef = useRef<Promise<void> | null>(null);
+  const fontScaleRef = useRef(1.0);
   const zoomToastTimerRef = useRef<number | null>(null);
   const pendingSaveRef = useRef<PendingSave | null>(null);
   const pendingTabSwitchRef = useRef<string | null>(null);
@@ -170,6 +182,30 @@ export function NoteApp() {
     const recentLocalEdit = Date.now() - lastLocalEditRef.current < 800;
     const latestBody = latestBodyRef.current;
     const lockedTabId = pendingTabSwitchRef.current;
+
+    const hasPendingFontScale =
+      fontScaleTimerRef.current !== null ||
+      pendingFontScaleRef.current !== null ||
+      inFlightFontScalePromiseRef.current !== null ||
+      activeFontScaleRef.current !== null;
+
+    const effectiveWindow = hasPendingFontScale
+      ? {
+          ...incoming.window,
+          font_scale:
+            activeFontScaleRef.current ??
+            Number(fontScaleRef.current.toFixed(2)),
+        }
+      : incoming.window;
+
+    if (
+      !hasPendingFontScale &&
+      Math.abs(
+        incoming.window.font_scale - Number(fontScaleRef.current.toFixed(2))
+      ) > 0.001
+    ) {
+      fontScaleRef.current = incoming.window.font_scale;
+    }
 
     const effectiveActiveTabId =
       lockedTabId && incoming.tabs.some((tab) => tab.id === lockedTabId)
@@ -205,7 +241,11 @@ export function NoteApp() {
         latestBodyRef.current = null;
       }
 
-      setNote({ ...incoming, active_tab_id: effectiveActiveTabId });
+      setNote({
+        ...incoming,
+        active_tab_id: effectiveActiveTabId,
+        window: effectiveWindow,
+      });
       setTitle(incoming.title);
       if (contentActuallyChanged) {
         setExternalRevision((r) => r + 1);
@@ -216,6 +256,7 @@ export function NoteApp() {
     setNote({
       ...incoming,
       active_tab_id: effectiveActiveTabId,
+      window: effectiveWindow,
       title: pending ? pending.title : incoming.title,
       tabs: incoming.tabs.map((tab) => {
         if (pending && tab.id === pending.tabId) {
@@ -237,13 +278,71 @@ export function NoteApp() {
     });
   }, []);
 
+  const commitPendingFontScale = useCallback((): Promise<void> => {
+    const scaleToSave = pendingFontScaleRef.current;
+    if (scaleToSave === null) {
+      return inFlightFontScalePromiseRef.current ?? Promise.resolve();
+    }
+    pendingFontScaleRef.current = null;
+    const gen = fontScaleGenRef.current;
+    let req: Promise<NoteRecord>;
+    try {
+      req = stashApi.updateStyle(noteIdRef.current, {
+        font_scale: scaleToSave,
+      });
+    } catch (err) {
+      req = Promise.reject(err);
+    }
+    const promise = Promise.resolve(req)
+      .then(() => undefined)
+      .catch((err) => {
+        console.error("Yazı boyutu kaydedilemedi:", err);
+      })
+      .finally(() => {
+        if (inFlightFontScalePromiseRef.current === promise) {
+          inFlightFontScalePromiseRef.current = null;
+        }
+        if (
+          fontScaleGenRef.current === gen &&
+          fontScaleTimerRef.current === null &&
+          pendingFontScaleRef.current === null
+        ) {
+          activeFontScaleRef.current = null;
+        }
+      });
+    inFlightFontScalePromiseRef.current = promise;
+    return promise;
+  }, []);
+
+  const flushPendingFontScale = useCallback(async (): Promise<void> => {
+    while (
+      fontScaleTimerRef.current !== null ||
+      pendingFontScaleRef.current !== null ||
+      inFlightFontScalePromiseRef.current !== null
+    ) {
+      if (fontScaleTimerRef.current !== null) {
+        window.clearTimeout(fontScaleTimerRef.current);
+        fontScaleTimerRef.current = null;
+      }
+      if (pendingFontScaleRef.current !== null) {
+        await commitPendingFontScale();
+      } else if (inFlightFontScalePromiseRef.current !== null) {
+        await inFlightFontScalePromiseRef.current;
+      }
+    }
+  }, [commitPendingFontScale]);
+
   const flushPendingSave = useCallback(async () => {
+    const fontScaleFlush = flushPendingFontScale();
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
     const payload = pendingSaveRef.current;
-    if (!payload) return;
+    if (!payload) {
+      await fontScaleFlush;
+      return;
+    }
     pendingSaveRef.current = null;
     try {
       await stashApi.updateTabContent({
@@ -255,8 +354,10 @@ export function NoteApp() {
       });
     } catch (err) {
       console.error("Kaydetme hatası:", err);
+    } finally {
+      await fontScaleFlush;
     }
-  }, []);
+  }, [flushPendingFontScale]);
 
   // Load initial note & subscribe to backend updates
   useEffect(() => {
@@ -268,6 +369,7 @@ export function NoteApp() {
       .then((loaded) => {
         if (!active) return;
         noteIdRef.current = loaded.id;
+        fontScaleRef.current = loaded.window.font_scale;
         const firstActive =
           loaded.tabs.find((tab) => tab.id === loaded.active_tab_id) ??
           loaded.tabs[0];
@@ -399,27 +501,48 @@ export function NoteApp() {
 
   const handleFontScaleChange = useCallback(
     (nextScale: number) => {
-      const clamped = Math.min(1.75, Math.max(0.75, +nextScale.toFixed(2)));
+      const rawClamped = Math.min(1.75, Math.max(0.75, nextScale));
+      fontScaleRef.current = rawClamped;
+      const clamped = +rawClamped.toFixed(2);
       setNote((prev) =>
-        prev
+        prev && prev.window.font_scale !== clamped
           ? { ...prev, window: { ...prev.window, font_scale: clamped } }
           : prev
       );
       showZoomFeedback(clamped);
-      void stashApi.updateStyle(noteIdRef.current, { font_scale: clamped });
+      fontScaleGenRef.current += 1;
+      pendingFontScaleRef.current = clamped;
+      activeFontScaleRef.current = clamped;
+      if (fontScaleTimerRef.current !== null) {
+        window.clearTimeout(fontScaleTimerRef.current);
+      }
+      fontScaleTimerRef.current = window.setTimeout(() => {
+        fontScaleTimerRef.current = null;
+        void commitPendingFontScale();
+      }, 120);
     },
-    [showZoomFeedback]
+    [commitPendingFontScale, showZoomFeedback]
   );
 
-  // Non-passive wheel listener for smooth Ctrl+Scroll zoom without triggering WebView2 zoom
-  const fontScaleRef = useRef(1.0);
-  fontScaleRef.current = note?.window.font_scale ?? 1.0;
-
+  // Non-passive wheel listener for smooth Ctrl/Cmd+Scroll & trackpad pinch zoom without WebView zoom
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey) return;
+      if (e.deltaY === 0) return;
+      const mac = isMacOS();
+      if (!e.ctrlKey && !(mac && e.metaKey)) return;
       e.preventDefault();
-      const delta = e.deltaY < 0 ? 0.08 : -0.08;
+      // macOS trackpad pinch-to-zoom sends wheel events with ctrlKey=true and small deltaY values;
+      // macOS trackpad Cmd+Scroll also sends pixel-mode events with small deltaY values.
+      const isSmoothTrackpad =
+        mac &&
+        ((e.ctrlKey && !e.metaKey) ||
+          (e.metaKey && e.deltaMode === 0 && Math.abs(e.deltaY) < 40));
+      const delta = isSmoothTrackpad
+        ? Math.max(-0.06, Math.min(0.06, -e.deltaY * 0.005))
+        : e.deltaY < 0
+          ? 0.08
+          : -0.08;
+      if (delta === 0) return;
       handleFontScaleChange(fontScaleRef.current + delta);
     };
     window.addEventListener("wheel", onWheel, { passive: false });
@@ -698,36 +821,49 @@ export function NoteApp() {
     const onKeyDown = (e: KeyboardEvent) => {
       const current = noteRef.current;
       if (!current) return;
-      if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+      const primary = isPrimaryModifier(e);
+      const k = e.key.toLowerCase();
+      if (primary && !e.shiftKey && !e.altKey && k === "k") {
         e.preventDefault();
         if (!current.window.is_collapsed) {
           setIsPaletteOpen((o) => !o);
         }
-      } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+      } else if (primary && !e.shiftKey && !e.altKey && k === "f") {
         e.preventDefault();
         if (!current.window.is_collapsed) {
           // Searching a hidden note shows it; closing the search leaves it as it is
           if (!isSearchOpenRef.current) setIsRevealed(true);
           setIsSearchOpen((o) => !o);
         }
-      } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "n") {
+      } else if (primary && !e.shiftKey && !e.altKey && k === "n") {
         e.preventDefault();
         void stashApi.createNote();
-      } else if (e.ctrlKey && e.key.toLowerCase() === "l") {
+      } else if (primary && !e.shiftKey && !e.altKey && k === "l") {
         e.preventDefault();
         void stashApi
           .setLocked(current.id, !current.window.is_locked)
           .then(mergeServerNote);
-      } else if (e.ctrlKey && e.key.toLowerCase() === "m") {
+      } else if (
+        primary &&
+        !e.altKey &&
+        k === "m" &&
+        (isMacOS() ? e.shiftKey : !e.shiftKey)
+      ) {
         e.preventDefault();
         if (current.window.dock_side) {
           tuckToEdge();
           return;
         }
         void setCollapsedAnimated(!current.window.is_collapsed);
-      } else if (e.ctrlKey && e.key === "0") {
+      } else if (primary && !e.shiftKey && !e.altKey && e.key === "0") {
         e.preventDefault();
         handleFontScaleChange(1.0);
+      } else if (primary && !e.altKey && (e.key === "+" || e.key === "=")) {
+        e.preventDefault();
+        handleFontScaleChange(fontScaleRef.current + 0.1);
+      } else if (primary && !e.altKey && e.key === "-") {
+        e.preventDefault();
+        handleFontScaleChange(fontScaleRef.current - 0.1);
       } else if (
         e.key === "Escape" &&
         current.window.dock_side &&
@@ -748,7 +884,7 @@ export function NoteApp() {
       <div className="flex h-full w-full flex-col overflow-hidden rounded-lg border border-white/10 bg-[#1B1D24]/95 text-[#F3F4F6]">
         <div
           onMouseDown={(e) => {
-            if (e.button !== 0 || (e.target as HTMLElement).closest("button")) {
+            if (isSecondaryClick(e) || (e.target as HTMLElement).closest("button")) {
               return;
             }
             void stashApi.startWindowDragging();
@@ -969,8 +1105,8 @@ export function NoteApp() {
     {
       id: "in-note-search",
       label: t.actInNoteSearch,
-      hint: "Ctrl+F",
-      keywords: "bul search ara find",
+      hint: primaryShortcut("F"),
+      keywords: "bul search ara find ctrl+f cmd+f ⌘f",
       run: () => {
         if (is_collapsed) return;
         setIsSearchOpen(true);
@@ -986,8 +1122,8 @@ export function NoteApp() {
     {
       id: "toggle-lock",
       label: is_locked ? t.actUnlockNote : t.actLockNote,
-      hint: "Ctrl+L",
-      keywords: "kilit lock",
+      hint: primaryShortcut("L"),
+      keywords: "kilit lock ctrl+l cmd+l ⌘l",
       run: () =>
         void stashApi.setLocked(note.id, !is_locked).then(mergeServerNote),
     },

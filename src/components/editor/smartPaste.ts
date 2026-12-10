@@ -1,3 +1,5 @@
+import { isMacOS } from "@/lib/platform";
+
 export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -7,9 +9,22 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+const UNIVERSAL_IMAGE_EXTENSIONS = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+  "gif",
+]);
+
+const MACOS_IMAGE_EXTENSIONS = new Set(["tiff", "tif", "heic", "heif"]);
+
 export function isImageFilename(name: string): boolean {
-  const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  return ["png", "jpg", "jpeg", "webp", "gif"].includes(ext);
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return false;
+  const ext = name.slice(dot + 1).toLowerCase();
+  if (UNIVERSAL_IMAGE_EXTENSIONS.has(ext)) return true;
+  return isMacOS() && MACOS_IMAGE_EXTENSIONS.has(ext);
 }
 
 /**

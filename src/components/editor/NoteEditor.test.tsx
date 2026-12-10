@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { stashApi } from "@/lib/tauri";
 import { getTheme } from "@/lib/themes";
 import { NoteEditor } from "./NoteEditor";
 
@@ -116,76 +117,94 @@ describe("NoteEditor — instant formatting mark transitions", () => {
   });
 
   it("copies note content to clipboard and supports Clear Content & Delete Note corner menu", async () => {
+    const prevClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     const writeTextMock = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText: writeTextMock },
       configurable: true,
     });
 
-    const onChange = vi.fn();
-    const onTrashNote = vi.fn();
+    try {
+      const onChange = vi.fn();
+      const onTrashNote = vi.fn();
 
-    render(
-      <NoteEditor
-        tabId="t1"
-        noteTitle="Toplantı"
-        initialContent="<p>Önemli kararlar</p>"
-        theme={getTheme("amber")}
-        fontScale={1}
-        isLocked={false}
-        showFormatBar={true}
-        onTrashNote={onTrashNote}
-        onChange={onChange}
-      />
-    );
+      render(
+        <NoteEditor
+          tabId="t1"
+          noteTitle="Toplantı"
+          initialContent="<p>Önemli kararlar</p>"
+          theme={getTheme("amber")}
+          fontScale={1}
+          isLocked={false}
+          showFormatBar={true}
+          onTrashNote={onTrashNote}
+          onChange={onChange}
+        />
+      );
 
-    // 1-click Copy Content
-    fireEvent.mouseDown(screen.getByTitle("İçeriği Kopyala"));
-    await waitFor(() => {
-      expect(writeTextMock).toHaveBeenCalledWith("Toplantı\n\nÖnemli kararlar");
-      expect(screen.getByTitle("Kopyalandı!")).toBeInTheDocument();
-    });
+      // 1-click Copy Content
+      fireEvent.click(screen.getByTitle("İçeriği Kopyala"));
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledWith("Toplantı\n\nÖnemli kararlar");
+        expect(screen.getByTitle("Kopyalandı!")).toBeInTheDocument();
+      });
 
-    // Corner Clear Content action clears body without deleting note
-    fireEvent.mouseDown(screen.getByTitle("İçeriği Temizle veya Notu Sil"));
-    fireEvent.mouseDown(screen.getByRole("button", { name: "İçeriği Temizle" }));
-    await waitFor(() => {
-      expect(onChange).toHaveBeenCalledWith("<p></p>", "");
-      expect(onTrashNote).not.toHaveBeenCalled();
-    });
+      // Corner Clear Content action clears body without deleting note
+      fireEvent.mouseDown(screen.getByTitle("İçeriği Temizle veya Notu Sil"));
+      fireEvent.mouseDown(screen.getByRole("button", { name: "İçeriği Temizle" }));
+      await waitFor(() => {
+        expect(onChange).toHaveBeenCalledWith("<p></p>", "");
+        expect(onTrashNote).not.toHaveBeenCalled();
+      });
 
-    // Corner Delete Note action triggers onTrashNote
-    fireEvent.mouseDown(screen.getByTitle("İçeriği Temizle veya Notu Sil"));
-    fireEvent.mouseDown(screen.getByRole("button", { name: "Notu Sil" }));
-    expect(onTrashNote).toHaveBeenCalledTimes(1);
+      // Corner Delete Note action triggers onTrashNote
+      fireEvent.mouseDown(screen.getByTitle("İçeriği Temizle veya Notu Sil"));
+      fireEvent.mouseDown(screen.getByRole("button", { name: "Notu Sil" }));
+      expect(onTrashNote).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevClipboard) {
+        Object.defineProperty(navigator, "clipboard", prevClipboard);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).clipboard;
+      }
+    }
   });
 
   it("still allows copying content when the note is locked (read-only)", async () => {
+    const prevClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     const writeTextMock = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText: writeTextMock },
       configurable: true,
     });
 
-    render(
-      <NoteEditor
-        tabId="t1"
-        noteTitle="SSH Komutu"
-        initialContent="<p>ssh root@server</p>"
-        theme={getTheme("graphite")}
-        fontScale={1}
-        isLocked={true}
-        showFormatBar={true}
-        onChange={vi.fn()}
-      />
-    );
+    try {
+      render(
+        <NoteEditor
+          tabId="t1"
+          noteTitle="SSH Komutu"
+          initialContent="<p>ssh root@server</p>"
+          theme={getTheme("graphite")}
+          fontScale={1}
+          isLocked={true}
+          showFormatBar={true}
+          onChange={vi.fn()}
+        />
+      );
 
-    // Formatting buttons hidden, Copy button still available
-    expect(screen.queryByTitle("Kalın (Ctrl+B)")).not.toBeInTheDocument();
-    fireEvent.mouseDown(screen.getByTitle("İçeriği Kopyala"));
-    await waitFor(() => {
-      expect(writeTextMock).toHaveBeenCalledWith("SSH Komutu\n\nssh root@server");
-    });
+      // Formatting buttons hidden, Copy button still available
+      expect(screen.queryByTitle("Kalın (Ctrl+B)")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTitle("İçeriği Kopyala"));
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledWith("SSH Komutu\n\nssh root@server");
+      });
+    } finally {
+      if (prevClipboard) {
+        Object.defineProperty(navigator, "clipboard", prevClipboard);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).clipboard;
+      }
+    }
   });
 
   it("refreshes editor content when externalRevision increments (e.g. JSON import of open note)", async () => {
@@ -305,5 +324,186 @@ describe("NoteEditor — instant formatting mark transitions", () => {
       expect(screen.getByText("Üst görev")).toBeInTheDocument();
       expect(screen.getByText("Açık alt görev")).toBeInTheDocument();
     });
+  });
+
+  it("falls back to execCommand('copy') when navigator.clipboard.writeText rejects (WKWebView)", async () => {
+    const prevClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const prevExecCommand = Object.getOwnPropertyDescriptor(document, "execCommand");
+    const writeTextMock = vi.fn().mockRejectedValue(new Error("NotAllowedError"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+    const execCommandMock = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, "execCommand", {
+      value: execCommandMock,
+      configurable: true,
+    });
+
+    try {
+      render(
+        <NoteEditor
+          tabId="t1"
+          noteTitle="macOS Notu"
+          initialContent="<p>Fallback kopyalama</p>"
+          theme={getTheme("amber")}
+          fontScale={1}
+          isLocked={false}
+          showFormatBar={true}
+          onChange={vi.fn()}
+        />
+      );
+
+      const copyBtn = screen.getByTitle("İçeriği Kopyala");
+      // mouseDown preserves focus without triggering copy early
+      const mouseDownEvent = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+      copyBtn.dispatchEvent(mouseDownEvent);
+      expect(mouseDownEvent.defaultPrevented).toBe(true);
+      expect(writeTextMock).not.toHaveBeenCalled();
+
+      // Secondary click is ignored
+      fireEvent.click(copyBtn, { button: 2 });
+      expect(writeTextMock).not.toHaveBeenCalled();
+
+      let activeTagDuringExec: string | undefined;
+      execCommandMock.mockImplementation(() => {
+        activeTagDuringExec = document.activeElement?.tagName;
+        return true;
+      });
+      const focusSpy = vi.spyOn(HTMLTextAreaElement.prototype, "focus");
+      try {
+        fireEvent.click(copyBtn);
+        await waitFor(() => {
+          expect(writeTextMock).toHaveBeenCalledWith("macOS Notu\n\nFallback kopyalama");
+          expect(execCommandMock).toHaveBeenCalledWith("copy");
+          expect(screen.getByTitle("Kopyalandı!")).toBeInTheDocument();
+        });
+        expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+        expect(activeTagDuringExec).toBe("TEXTAREA");
+        expect(document.querySelector("textarea")).toBeNull();
+      } finally {
+        focusSpy.mockRestore();
+      }
+    } finally {
+      if (prevClipboard) {
+        Object.defineProperty(navigator, "clipboard", prevClipboard);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).clipboard;
+      }
+      if (prevExecCommand) {
+        Object.defineProperty(document, "execCommand", prevExecCommand);
+      } else {
+        delete (document as unknown as Record<string, unknown>).execCommand;
+      }
+    }
+  });
+
+  it("does not show Copied feedback and cleans up textarea if both clipboard.writeText and execCommand fail", async () => {
+    const prevClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const prevExecCommand = Object.getOwnPropertyDescriptor(document, "execCommand");
+    const writeTextMock = vi.fn().mockRejectedValue(new Error("NotAllowedError"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+    const execCommandMock = vi.fn().mockReturnValue(false);
+    Object.defineProperty(document, "execCommand", {
+      value: execCommandMock,
+      configurable: true,
+    });
+
+    try {
+      render(
+        <NoteEditor
+          tabId="t1"
+          locale="en"
+          noteTitle="Note"
+          initialContent="<p>Hello</p>"
+          theme={getTheme("amber")}
+          fontScale={1}
+          isLocked={false}
+          showFormatBar={true}
+          onChange={vi.fn()}
+        />
+      );
+
+      fireEvent.click(screen.getByTitle("Copy Content"));
+      await waitFor(() => {
+        expect(execCommandMock).toHaveBeenCalledWith("copy");
+      });
+      expect(screen.queryByTitle("Copied!")).not.toBeInTheDocument();
+      expect(document.querySelector("textarea")).toBeNull();
+    } finally {
+      if (prevClipboard) {
+        Object.defineProperty(navigator, "clipboard", prevClipboard);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).clipboard;
+      }
+      if (prevExecCommand) {
+        Object.defineProperty(document, "execCommand", prevExecCommand);
+      } else {
+        delete (document as unknown as Record<string, unknown>).execCommand;
+      }
+    }
+  });
+
+  it("ignores secondary clicks (right-click and macOS Ctrl+Click) on formatting buttons", () => {
+    const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      render(
+        <NoteEditor
+          tabId="t1"
+          initialContent="<p>Merhaba</p>"
+          theme={getTheme("pearl")}
+          fontScale={1}
+          isLocked={false}
+          showFormatBar={true}
+          onChange={vi.fn()}
+        />
+      );
+
+      const boldBtn = screen.getByTitle("Kalın (⌘B)");
+      expect(boldBtn).toHaveAttribute("aria-pressed", "false");
+
+      fireEvent.mouseDown(boldBtn, { button: 2 });
+      expect(boldBtn).toHaveAttribute("aria-pressed", "false");
+
+      fireEvent.mouseDown(boldBtn, { button: 0, ctrlKey: true });
+      expect(boldBtn).toHaveAttribute("aria-pressed", "false");
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it("prompts and retries openExternalPath with allowExecutable=true when backend rejects an extensionless executable", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const openSpy = vi
+      .spyOn(stashApi, "openExternalPath")
+      .mockRejectedValueOnce(new Error("EXECUTABLE_CONFIRMATION_REQUIRED"))
+      .mockResolvedValueOnce(undefined);
+
+    try {
+      render(
+        <NoteEditor
+          tabId="t1"
+          initialContent='<p><span data-type="file-chip" path="/usr/local/bin/mytool" name="mytool"></span></p>'
+          theme={getTheme("pearl")}
+          fontScale={1}
+          isLocked={false}
+          showFormatBar={false}
+          onChange={vi.fn()}
+        />
+      );
+
+      fireEvent.click(await screen.findByTitle("/usr/local/bin/mytool"));
+      await waitFor(() => {
+        expect(confirmSpy).toHaveBeenCalledTimes(1);
+        expect(openSpy).toHaveBeenNthCalledWith(1, "/usr/local/bin/mytool", false);
+        expect(openSpy).toHaveBeenNthCalledWith(2, "/usr/local/bin/mytool", true);
+      });
+    } finally {
+      confirmSpy.mockRestore();
+      openSpy.mockRestore();
+    }
   });
 });

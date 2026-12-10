@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   blobToDataUrl,
@@ -7,6 +7,10 @@ import {
 } from "./smartPaste";
 
 describe("smartPaste utilities", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   describe("looksLikeCode", () => {
     it("detects TypeScript / JavaScript code snippets", () => {
       const snippet = `
@@ -62,19 +66,38 @@ WHERE deleted_at IS NULL;`;
   });
 
   describe("isImageFilename", () => {
-    it("matches supported raster image extensions case-insensitively", () => {
+    it("matches universal raster image extensions on non-macOS and rejects macOS-only formats", () => {
       expect(isImageFilename("screenshot.png")).toBe(true);
       expect(isImageFilename("photo.JPG")).toBe(true);
       expect(isImageFilename("banner.jpeg")).toBe(true);
       expect(isImageFilename("clip.webp")).toBe(true);
       expect(isImageFilename("anim.GIF")).toBe(true);
+
+      // Windows/Linux WebViews cannot render TIFF/HEIC/HEIF inline -> fall back to FileChip
+      expect(isImageFilename("scan.tiff")).toBe(false);
+      expect(isImageFilename("preview.TIF")).toBe(false);
+      expect(isImageFilename("IMG_001.heic")).toBe(false);
+      expect(isImageFilename("IMG_002.HEIF")).toBe(false);
     });
 
-    it("rejects non-image files and paths without extensions", () => {
+    it("matches TIFF/HEIC/HEIF inline on macOS WKWebView", () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+      expect(isImageFilename("screenshot.png")).toBe(true);
+      expect(isImageFilename("scan.tiff")).toBe(true);
+      expect(isImageFilename("preview.TIF")).toBe(true);
+      expect(isImageFilename("IMG_001.heic")).toBe(true);
+      expect(isImageFilename("IMG_002.HEIF")).toBe(true);
+      expect(isImageFilename("heic")).toBe(false);
+    });
+
+    it("rejects non-image files, dotfiles, and extensionless filenames matching extensions", () => {
       expect(isImageFilename("notes.md")).toBe(false);
       expect(isImageFilename("archive.zip")).toBe(false);
       expect(isImageFilename("index.ts")).toBe(false);
       expect(isImageFilename("README")).toBe(false);
+      expect(isImageFilename("png")).toBe(false);
+      expect(isImageFilename("heic")).toBe(false);
+      expect(isImageFilename(".png")).toBe(false);
     });
   });
 

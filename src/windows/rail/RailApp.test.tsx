@@ -49,7 +49,7 @@ describe("RailApp — shared edge rail", () => {
     expect(within(first).getByText("Market")).toBeInTheDocument();
     expect(screen.getByTestId("rail-tab-b")).toHaveStyle({ top: "400px" });
     // Each tab slides out of its own edge as it appears (the rail window has no animation)
-    expect(first.className).toContain("rail-tab-in-right");
+    await waitFor(() => expect(first.className).toContain("rail-tab-in-right"));
 
     act(() => {
       pushUpdate?.({ side: "right", tabs: [tab("b", "Toplantı", 500, "blue")] });

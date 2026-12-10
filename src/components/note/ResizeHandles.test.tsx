@@ -26,6 +26,13 @@ describe("ResizeHandles", () => {
     rerender(<ResizeHandles dockSide="right" color="#888" isHovered />);
     expect(screen.queryByTestId("resize-SouthEast")).not.toBeInTheDocument();
     expect(screen.getByTestId("resize-grip").getAttribute("class")).toContain("left-[4px]");
+
+    // macOS Ctrl+Click (context click) must not start a resize
+    const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    fireEvent.pointerDown(screen.getByTestId("resize-West"), { button: 0, ctrlKey: true });
+    expect(resize).toHaveBeenCalledTimes(1);
+
+    platformSpy.mockRestore();
     resize.mockRestore();
   });
 });

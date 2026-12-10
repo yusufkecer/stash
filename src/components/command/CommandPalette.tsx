@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { foldForMatch, getMessages, type AppLocale } from "@/lib/i18n";
+import { globalClipboardShortcutLabel, primaryShortcut } from "@/lib/platform";
 import { stashApi } from "@/lib/tauri";
 import { useNoteSearch } from "@/lib/useNoteSearch";
 import { getNoteTemplates, type NoteTemplate } from "@/lib/templates";
@@ -137,12 +138,23 @@ export function CommandPalette({
       }
     }
 
-    if (matches(t.actNewBlankNote, "yeni not", "new note", "ctrl+n")) {
+    const newNoteShortcut = primaryShortcut("N");
+    if (
+      matches(
+        t.actNewBlankNote,
+        "yeni not",
+        "new note",
+        "ctrl+n",
+        "cmd+n",
+        "⌘n",
+        newNoteShortcut
+      )
+    ) {
       items.push({
         id: "act-new-note",
         group: t.groupActions,
         label: t.actNewBlankNote,
-        subtitle: "Ctrl+N",
+        subtitle: newNoteShortcut,
         icon: "new",
         run: async () => {
           await stashApi.createNote();
@@ -151,20 +163,24 @@ export function CommandPalette({
       });
     }
 
+    const clipboardShortcut = globalClipboardShortcutLabel();
     if (
       matches(
         t.actClipboardNote,
         "clipboard",
         "pano",
         "paste",
-        "alt+shift+v"
+        "alt+shift+v",
+        "ctrl+opt+v",
+        "⌃⌥v",
+        clipboardShortcut
       )
     ) {
       items.push({
         id: "act-clip-note",
         group: t.groupActions,
         label: t.actClipboardNote,
-        subtitle: "Alt+Shift+V",
+        subtitle: clipboardShortcut,
         icon: "clipboard",
         run: async () => {
           await stashApi.captureClipboardNote();

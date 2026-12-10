@@ -13,13 +13,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset"] }
+tauri = { version = "2.13", features = ["tray-icon", "image-png", "protocol-asset", "macos-private-api"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
-window-vibrancy = "0.8"
 rusqlite = { version = "0.43", features = ["bundled"] }
 base64 = "0.23"
 arboard = "3"
@@ -28,6 +27,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
+
+# Native window backdrop effects (Windows Mica/Acrylic and macOS vibrancy)
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+window-vibrancy = "0.8"
 
 # Reminder toasts with the Stash logo (the notification plugin cannot set one), and
 # switching Windows' own show/hide animation per window

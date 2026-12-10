@@ -16,6 +16,7 @@ import { getMessages } from "@/lib/i18n";
 import { stashApi } from "@/lib/tauri";
 
 const EXECUTABLE_EXTENSIONS = new Set([
+  // Windows executables, scripts & shell types
   "ade",
   "adp",
   "application",
@@ -74,6 +75,52 @@ const EXECUTABLE_EXTENSIONS = new Set([
   "wsc",
   "wsf",
   "wsh",
+  // macOS executables, app bundles, installers, disk images & scripts
+  "app",
+  "command",
+  "sh",
+  "zsh",
+  "bash",
+  "csh",
+  "tcsh",
+  "ksh",
+  "fish",
+  "pkg",
+  "mpkg",
+  "dmg",
+  "sparseimage",
+  "sparsebundle",
+  "cdr",
+  "img",
+  "scpt",
+  "scptd",
+  "applescript",
+  "workflow",
+  "action",
+  "prefpane",
+  "saver",
+  "service",
+  "terminal",
+  "tool",
+  "webloc",
+  "inetloc",
+  "fileloc",
+  "mobileconfig",
+  "dylib",
+]);
+
+/** macOS directory-backed executable bundles that LaunchServices executes on open. */
+const BUNDLE_EXECUTABLE_EXTENSIONS = new Set([
+  "app",
+  "scptd",
+  "workflow",
+  "action",
+  "pkg",
+  "mpkg",
+  "prefpane",
+  "saver",
+  "service",
+  "sparsebundle",
 ]);
 
 /**
@@ -87,21 +134,48 @@ export function deriveDisplayNameFromPath(rawPath: string): string {
   return segments[segments.length - 1] || cleaned;
 }
 
-export function isExecutablePath(path: string): boolean {
-  const base = deriveDisplayNameFromPath(path);
-  // Strip NTFS alternate data stream suffixes (e.g. `payload.exe::$DATA`) and Win32 trailing dots/spaces
-  const withoutAds = base.split(":")[0] ?? base;
-  const cleaned = withoutAds.replace(/[. ]+$/, "");
+function hasDangerousExtension(name: string, isDir: boolean): boolean {
+  const cleaned = name.replace(/[. ]+$/, "");
   const dotIdx = cleaned.lastIndexOf(".");
   if (dotIdx < 0) return false;
   const ext = cleaned.slice(dotIdx + 1).toLowerCase();
-  return EXECUTABLE_EXTENSIONS.has(ext);
+  return isDir
+    ? BUNDLE_EXECUTABLE_EXTENSIONS.has(ext)
+    : EXECUTABLE_EXTENSIONS.has(ext);
+}
+
+export function isExecutablePath(path: string, isDir = false): boolean {
+  const trimmed = path.trim();
+  const base = deriveDisplayNameFromPath(trimmed);
+  if (hasDangerousExtension(base, isDir)) return true;
+  // Strip NTFS alternate data stream suffixes (e.g. `payload.exe::$DATA`) only when
+  // the path is not POSIX-absolute (`/...`) so paths like `/tmp/a\b:evil.sh` never
+  // get truncated while relative Windows ADS (`payload.exe::$DATA`) are still caught.
+  if (!trimmed.startsWith("/") && base.includes(":")) {
+    const withoutAds = base.split(":")[0] ?? base;
+    if (hasDangerousExtension(withoutAds, isDir)) return true;
+  }
+  return false;
 }
 
 function getFileIcon(name: string, isDir: boolean) {
   if (isDir) return Folder;
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  if (["png", "jpg", "jpeg", "gif", "webp", "svg", "ico"].includes(ext)) {
+  if (
+    [
+      "png",
+      "jpg",
+      "jpeg",
+      "gif",
+      "webp",
+      "svg",
+      "ico",
+      "tiff",
+      "tif",
+      "heic",
+      "heif",
+    ].includes(ext)
+  ) {
     return FileImage;
   }
   if (
@@ -121,6 +195,9 @@ function getFileIcon(name: string, isDir: boolean) {
       "css",
       "sql",
       "sh",
+      "zsh",
+      "bash",
+      "command",
       "ps1",
     ].includes(ext)
   ) {
@@ -139,14 +216,31 @@ function FileChipView({ node }: NodeViewProps) {
     e.preventDefault();
     e.stopPropagation();
     if (!path.trim()) return;
-    let allowExecutable = false;
-    if (!isDir && isExecutablePath(path)) {
+    const confirmOpen = () => {
       const loc = document.documentElement.lang === "en" ? "en" : "tr";
-      const ok = window.confirm(getMessages(loc).confirmExecutable(path));
-      if (!ok) return;
+      return window.confirm(getMessages(loc).confirmExecutable(path));
+    };
+    let allowExecutable = false;
+    if (isExecutablePath(path, isDir)) {
+      if (!confirmOpen()) return;
       allowExecutable = true;
     }
-    void stashApi.openExternalPath(path, allowExecutable);
+    void stashApi.openExternalPath(path, allowExecutable).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err ?? "");
+      if (
+        !allowExecutable &&
+        (msg.includes("EXECUTABLE_CONFIRMATION_REQUIRED") ||
+          msg.toLowerCase().includes("requires user confirmation"))
+      ) {
+        if (confirmOpen()) {
+          void stashApi.openExternalPath(path, true).catch((retryErr) => {
+            console.error("Dosya açılamadı:", retryErr);
+          });
+        }
+        return;
+      }
+      console.error("Dosya açılamadı:", err);
+    });
   };
 
   return (

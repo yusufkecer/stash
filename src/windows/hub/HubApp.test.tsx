@@ -360,4 +360,36 @@ describe("HubApp — notes library, search, archive, trash, autostart and backup
     await user.click(screen.getByRole("button", { name: "tr" }));
     expect(await screen.findByRole("button", { name: "Yeni Not" })).toBeInTheDocument();
   });
+
+  it("uses macOS Cmd shortcuts, login autostart wording, and ⌃⌥V clipboard label on macOS", async () => {
+    const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      const user = userEvent.setup();
+      render(<HubApp />);
+      await screen.findByText("Stash'e Hoş Geldin");
+
+      expect(
+        screen.getByPlaceholderText("Tüm not ve sekmelerde ara... (⌘F)")
+      ).toBeInTheDocument();
+      expect(screen.getByText("Oturum açılışında otomatik başlat")).toBeInTheDocument();
+
+      // Template menu displays ⌃⌥V instead of Alt+Shift+V
+      await user.click(screen.getByTitle("Şablondan veya panodan yeni not oluştur"));
+      expect(screen.getByText("⌃⌥V")).toBeInTheDocument();
+
+      // Cmd+K opens Command Palette on macOS, while Ctrl+K and Cmd+Shift+K do not
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      fireEvent.keyDown(window, { key: "k", metaKey: true, shiftKey: true });
+      expect(
+        screen.queryByPlaceholderText("Not, #etiket, şablon veya komut ara...")
+      ).not.toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      expect(
+        await screen.findByPlaceholderText("Not, #etiket, şablon veya komut ara...")
+      ).toBeInTheDocument();
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
 });

@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { Bell } from "lucide-react";
 
 import { getMessages, type AppLocale } from "@/lib/i18n";
+import { isSecondaryClick } from "@/lib/platform";
 import type { NoteTheme } from "@/lib/themes";
 import type { DockSide } from "@/lib/types";
 
@@ -83,7 +84,7 @@ export function SideNoteTab({
       type="button"
       title={`${label}\n${t.sideTabHint}`}
       onPointerDown={(e) => {
-        if (e.button !== 0) return;
+        if (isSecondaryClick(e)) return;
         e.currentTarget.setPointerCapture?.(e.pointerId);
         pressRef.current = { pointerId: e.pointerId, start: along(e), dragging: false };
       }}

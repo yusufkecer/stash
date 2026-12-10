@@ -1,4 +1,4 @@
-name: CI & Windows Build
+name: CI & Cross-Platform Builds
 
 on:
   push:
@@ -9,25 +9,69 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   test:
-    name: Frontend & Rust Tests
-    runs-on: windows-latest
+    name: Frontend & Rust Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
+
+      - name: Check the tag matches package.json and Cargo.toml versions
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const tag = process.env.GITHUB_REF_NAME;
+            const pkgVersion = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const cargoToml = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+            let inPackage = false;
+            let cargoVersion;
+            for (const line of cargoToml.split(/\r?\n/)) {
+              const trimmed = line.trim();
+              if (trimmed.startsWith("[")) {
+                inPackage = trimmed === "[package]";
+                continue;
+              }
+              if (inPackage) {
+                const match = trimmed.match(/^version\s*=\s*"([^"]+)"/);
+                if (match) {
+                  cargoVersion = match[1];
+                  break;
+                }
+              }
+            }
+            if (!cargoVersion) {
+              console.error("::error::Could not parse [package] version from src-tauri/Cargo.toml");
+              process.exit(1);
+            }
+            if (`v${pkgVersion}` !== tag) {
+              console.error(`::error::Tag ${tag} does not match package.json version ${pkgVersion}`);
+              process.exit(1);
+            }
+            if (`v${cargoVersion}` !== tag) {
+              console.error(`::error::Tag ${tag} does not match src-tauri/Cargo.toml version ${cargoVersion}`);
+              process.exit(1);
+            }
+            console.log(`Tag ${tag} matches package.json (${pkgVersion}) and src-tauri/Cargo.toml (${cargoVersion})`);
+          '
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -56,10 +100,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -75,30 +119,75 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
-      - name: Check the tag matches the app version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          version=$(node -p "require('./package.json').version")
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
-            exit 1
-          fi
-
       - name: Build Tauri v2 Windows application
         run: npm run tauri build
 
       - name: Upload Windows build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: stash-windows-${{ github.ref_name }}
+          name: stash-windows-${{ github.ref_type == 'tag' && github.ref_name || github.run_id }}
           retention-days: 14
           if-no-files-found: error
           path: src-tauri/target/release/bundle/nsis/*-setup.exe
 
+  build-macos:
+    name: Build macOS Universal (DMG)
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable (Apple Silicon & Intel)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build Tauri v2 macOS Universal application
+        run: npm run tauri build -- --target universal-apple-darwin
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: stash-macos-${{ github.ref_type == 'tag' && github.ref_name || github.run_id }}
+          retention-days: 14
+          if-no-files-found: error
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: stash-*
+          path: release-assets
+          merge-multiple: true
+
       - name: Publish GitHub Release on version tags
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
-          files: src-tauri/target/release/bundle/nsis/*-setup.exe
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*-setup.exe
+            release-assets/*.dmg

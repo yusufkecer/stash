@@ -1,5 +1,6 @@
 pub mod rail;
 
+#[cfg(target_os = "windows")]
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
@@ -32,6 +33,40 @@ pub fn note_window_label(note_id: &str) -> String {
     format!("note-{note_id}")
 }
 
+#[cfg(any(target_os = "macos", test))]
+mod vibrancy_guard {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
+    static WINDOW_GENS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+    fn table() -> &'static Mutex<HashMap<String, u64>> {
+        WINDOW_GENS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    /// Records and returns a strictly monotonic generation for `label`.
+    pub fn bump(label: &str) -> u64 {
+        let mut map = table().lock().unwrap_or_else(|p| p.into_inner());
+        let generation = NEXT_GEN.fetch_add(1, Ordering::Relaxed);
+        map.insert(label.to_string(), generation);
+        generation
+    }
+
+    /// Returns whether `generation` is still the latest vibrancy request for `label`.
+    pub fn is_current(label: &str, generation: u64) -> bool {
+        let map = table().lock().unwrap_or_else(|p| p.into_inner());
+        map.get(label).copied() == Some(generation)
+    }
+
+    /// Removes `label` when its window is destroyed so queued stale closures become no-ops.
+    pub fn remove(label: &str) {
+        let mut map = table().lock().unwrap_or_else(|p| p.into_inner());
+        map.remove(label);
+    }
+}
+
 pub fn apply_window_vibrancy(window: &WebviewWindow) {
     #[cfg(target_os = "windows")]
     {
@@ -40,7 +75,26 @@ pub fn apply_window_vibrancy(window: &WebviewWindow) {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let label = window.label().to_string();
+        let generation = vibrancy_guard::bump(&label);
+        let win = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if !vibrancy_guard::is_current(&label, generation) {
+                return;
+            }
+            while matches!(window_vibrancy::clear_vibrancy(&win), Ok(true)) {}
+            let _ = window_vibrancy::apply_vibrancy(
+                &win,
+                window_vibrancy::NSVisualEffectMaterial::HudWindow,
+                Some(window_vibrancy::NSVisualEffectState::Active),
+                Some(8.0),
+            );
+        });
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = window;
     }
@@ -96,6 +150,18 @@ pub fn set_window_backdrop(window: &WebviewWindow, glass: bool, shadow: bool) {
         let _ = window_vibrancy::clear_acrylic(window);
         let _ = window_vibrancy::clear_mica(window);
     }
+    #[cfg(target_os = "macos")]
+    {
+        let label = window.label().to_string();
+        let generation = vibrancy_guard::bump(&label);
+        let win = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if !vibrancy_guard::is_current(&label, generation) {
+                return;
+            }
+            while matches!(window_vibrancy::clear_vibrancy(&win), Ok(true)) {}
+        });
+    }
 }
 
 /// Whether a note window may have glass: not at a screen edge (see above), and not as a
@@ -135,27 +201,32 @@ pub fn set_note_window_glass(
 
 /// Where every window's WebView keeps its browser data: `%LOCALAPPDATA%\Stash`, under the
 /// app's name instead of its bundle identifier (Tauri's default folder).
+#[cfg(target_os = "windows")]
 pub fn webview_data_dir(app: &AppHandle) -> Option<PathBuf> {
     app.path().local_data_dir().ok().map(|base| base.join("Stash"))
 }
 
-/// Starts a window builder that keeps its WebView data in `webview_data_dir`. Every window
-/// must use the same folder: WebView2 runs one browser per folder.
+/// Starts a window builder that keeps its WebView data in `webview_data_dir` on Windows.
+/// Every window must use the same folder: WebView2 runs one browser per folder.
+/// On macOS/Linux, WKWebView/WebKitGTK manage their own per-app data store; passing
+/// `local_data_dir().join("Stash")` on macOS would collide with the SQLite data directory.
 pub fn stash_window_builder<'a>(
     app: &'a AppHandle,
     label: &str,
     url: WebviewUrl,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let builder = WebviewWindowBuilder::new(app, label, url);
-    match webview_data_dir(app) {
-        Some(dir) => builder.data_directory(dir),
-        None => builder,
+    #[cfg(target_os = "windows")]
+    if let Some(dir) = webview_data_dir(app) {
+        return builder.data_directory(dir);
     }
+    builder
 }
 
 /// Removes the WebView data Tauri kept under the bundle identifier
 /// (`%LOCALAPPDATA%\com.stash.stickynotes`) before `webview_data_dir` took over. Only a
 /// folder holding nothing but that WebView data is removed.
+#[cfg(target_os = "windows")]
 pub fn remove_legacy_webview_dir(app: &AppHandle) {
     let (Ok(legacy), Some(current)) = (app.path().app_local_data_dir(), webview_data_dir(app))
     else {
@@ -176,6 +247,9 @@ pub fn remove_legacy_webview_dir(app: &AppHandle) {
         }
     });
 }
+
+#[cfg(not(target_os = "windows"))]
+pub fn remove_legacy_webview_dir(_app: &AppHandle) {}
 
 // Every note change also refreshes the edge rails (titles, colors, which tabs exist)
 pub fn emit_note_updated(app: &AppHandle, note: &NoteRecord) {
@@ -291,17 +365,20 @@ pub fn tab_position(side: DockSide, monitor: (f64, f64, f64, f64), along: f64) -
     }
 }
 
-/// The monitor a docked note's edge tab sits on, in logical px.
+/// The monitor a docked note's edge tab sits on, in logical px (work area).
+/// Ownership is matched against each monitor's full logical bounds so tabs sitting in a
+/// secondary monitor's menu bar / Dock / taskbar band stay on that monitor.
 fn dock_monitor_rect(app: &AppHandle, note: &NoteRecord) -> (f64, f64, f64, f64) {
     let (tab_w, tab_h) = tab_size(note.window.dock_side.unwrap_or(DockSide::Right));
     let cx = note.window.x + tab_w * 0.5;
     let cy = note.window.y + tab_h * 0.5;
     if let Ok(monitors) = app.available_monitors() {
-        if let Some(m) = monitors.iter().find(|m| {
-            let (mx, my, mw, mh) = monitor_logical_rect(m);
-            cx >= mx && cx < mx + mw && cy >= my && cy < my + mh
-        }) {
-            return monitor_logical_rect(m);
+        let rects: Vec<_> = monitors
+            .iter()
+            .map(|m| (monitor_full_logical_rect(m), monitor_logical_rect(m)))
+            .collect();
+        if let Some(work) = find_monitor_work_area_for_point(&rects, cx, cy, false) {
+            return work;
         }
     }
     app.primary_monitor()
@@ -614,42 +691,96 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) -> bool {
     true
 }
 
-fn monitor_logical_rect(m: &Monitor) -> (f64, f64, f64, f64) {
+/// Full logical bounds of a monitor (including menu bar, Dock, and taskbar) used for
+/// determining which display owns a coordinate.
+fn monitor_full_logical_rect(m: &Monitor) -> (f64, f64, f64, f64) {
     let scale = m.scale_factor();
+    let pos = m.position();
+    let size = m.size();
     (
-        m.position().x as f64 / scale,
-        m.position().y as f64 / scale,
-        m.size().width as f64 / scale,
-        m.size().height as f64 / scale,
+        pos.x as f64 / scale,
+        pos.y as f64 / scale,
+        size.width as f64 / scale,
+        size.height as f64 / scale,
     )
 }
 
-/// Multi-monitor aware clamping: preserves positions on secondary displays and
-/// only pulls windows back to the primary monitor if their previous display was disconnected.
-fn clamp_bounds_to_monitor(app: &AppHandle, x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
+/// Usable logical work area of a monitor (excluding menu bar, Dock, and taskbar) used for
+/// window clamping, placement, and edge docking.
+fn monitor_logical_rect(m: &Monitor) -> (f64, f64, f64, f64) {
+    let scale = m.scale_factor();
+    let work = m.work_area();
+    (
+        work.position.x as f64 / scale,
+        work.position.y as f64 / scale,
+        work.size.width as f64 / scale,
+        work.size.height as f64 / scale,
+    )
+}
+
+/// Finds the work-area rect of the monitor whose full logical bounds contain `(cx, cy)`.
+fn find_monitor_work_area_for_point(
+    monitors: &[((f64, f64, f64, f64), (f64, f64, f64, f64))],
+    cx: f64,
+    cy: f64,
+    inclusive_max: bool,
+) -> Option<(f64, f64, f64, f64)> {
+    monitors.iter().find_map(|&(full, work)| {
+        let (mx, my, mw, mh) = full;
+        let inside = if inclusive_max {
+            cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh
+        } else {
+            cx >= mx && cx < mx + mw && cy >= my && cy < my + mh
+        };
+        inside.then_some(work)
+    })
+}
+
+fn clamp_bounds_with_monitors(
+    monitors: &[((f64, f64, f64, f64), (f64, f64, f64, f64))],
+    primary_work: Option<(f64, f64, f64, f64)>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> (f64, f64) {
     let cx = x + width * 0.5;
     let cy = y + height * 0.5;
+    let target_work =
+        find_monitor_work_area_for_point(monitors, cx, cy, true).or(primary_work);
 
-    let target_monitor = app
-        .available_monitors()
-        .ok()
-        .and_then(|monitors| {
-            monitors.into_iter().find(|m| {
-                let (mx, my, mw, mh) = monitor_logical_rect(m);
-                cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh
-            })
-        })
-        .or_else(|| app.primary_monitor().ok().flatten());
-
-    let Some(monitor) = target_monitor else {
+    let Some((mx, my, mw, mh)) = target_work else {
         return (x.max(0.0), y.max(0.0));
     };
 
-    let (mx, my, mw, mh) = monitor_logical_rect(&monitor);
     let max_x = (mx + mw - width.min(mw)).max(mx);
     let max_y = (my + mh - height.min(mh)).max(my);
 
     (x.clamp(mx, max_x), y.clamp(my, max_y))
+}
+
+/// Multi-monitor aware clamping: preserves positions on secondary displays (even if a window's
+/// saved centre lies in that display's menu bar / Dock / taskbar band) and only pulls windows
+/// back to the primary monitor if their previous display was disconnected.
+fn clamp_bounds_to_monitor(app: &AppHandle, x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
+    let rects: Vec<_> = app
+        .available_monitors()
+        .ok()
+        .map(|monitors| {
+            monitors
+                .iter()
+                .map(|m| (monitor_full_logical_rect(m), monitor_logical_rect(m)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let primary_work = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .as_ref()
+        .map(monitor_logical_rect);
+
+    clamp_bounds_with_monitors(&rects, primary_work, x, y, width, height)
 }
 
 pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String> {
@@ -688,6 +819,8 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             let _ = existing.set_size(Size::Logical(LogicalSize::new(w, h)));
             let _ = existing.set_position(Position::Logical(LogicalPosition::new(x, y)));
             let _ = existing.set_always_on_top(true);
+            #[cfg(target_os = "macos")]
+            let _ = existing.set_visible_on_all_workspaces(true);
             // No glass or shadow beside the edge (they showed as a grey box), and only its
             // own slide out of the tab
             set_window_glass(&existing, false);
@@ -771,6 +904,10 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             state.set_dock_open(&note.id, false);
             format!("Failed to create note window: {e}")
         })?;
+    #[cfg(target_os = "macos")]
+    if note.window.is_pinned || is_docked {
+        let _ = window.set_visible_on_all_workspaces(true);
+    }
     if is_docked {
         rail::request_sync(app);
     }
@@ -887,6 +1024,8 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&tracked_label);
+            #[cfg(target_os = "macos")]
+            vibrancy_guard::remove(&tracked_label);
             // Preserve `is_open = true` during app exit / OS reboot so notes reopen automatically.
             if state.is_exiting.load(Ordering::SeqCst) {
                 return;
@@ -1038,6 +1177,8 @@ pub fn set_note_pinned(app: &AppHandle, note_id: &str, pinned: bool) -> Result<N
     if let Some(win) = app.get_webview_window(&note_window_label(note_id)) {
         let effective_top = pinned || record.window.dock_side.is_some();
         let _ = win.set_always_on_top(effective_top);
+        #[cfg(target_os = "macos")]
+        let _ = win.set_visible_on_all_workspaces(effective_top);
     }
 
     emit_note_updated(app, &record);
@@ -1275,6 +1416,8 @@ pub fn set_note_docked(
                     let _ = win.set_position(Position::Logical(LogicalPosition::new(cx, cy)));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
+                    #[cfg(target_os = "macos")]
+                    let _ = win.set_visible_on_all_workspaces(record.window.is_pinned);
                     // A free note gets its glass and shadow now, while the window is hidden:
                     // it is shown ready and Windows fades it in whole (turning either on once
                     // it shows jolted it or left an empty shadow outline).
@@ -1481,11 +1624,12 @@ fn find_monitor_rect_for_note(app: &AppHandle, note: &NoteRecord, win: Option<&W
     let cx = note.window.x + note.window.width.max(MIN_NOTE_WIDTH) * 0.5;
     let cy = note.window.y + note.window.height.max(MIN_NOTE_HEIGHT) * 0.5;
     if let Ok(monitors) = app.available_monitors() {
-        if let Some(m) = monitors.into_iter().find(|m| {
-            let (mx, my, mw, mh) = monitor_logical_rect(m);
-            cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh
-        }) {
-            return monitor_logical_rect(&m);
+        let rects: Vec<_> = monitors
+            .iter()
+            .map(|m| (monitor_full_logical_rect(m), monitor_logical_rect(m)))
+            .collect();
+        if let Some(work) = find_monitor_work_area_for_point(&rects, cx, cy, true) {
+            return work;
         }
     }
 
@@ -1612,6 +1756,8 @@ pub fn dock_all_open_notes(app: &AppHandle, side: Option<DockSide>) -> Result<us
                     )));
                     let _ = win.set_resizable(true);
                     let _ = win.set_always_on_top(record.window.is_pinned);
+                    #[cfg(target_os = "macos")]
+                    let _ = win.set_visible_on_all_workspaces(record.window.is_pinned);
                     // A free note gets its glass and shadow now, while the window is hidden:
                     // it is shown ready and Windows fades it in whole (turning either on once
                     // it shows jolted it or left an empty shadow outline).
@@ -1819,5 +1965,124 @@ mod reopen_tests {
         let (reopen, close) = pick_notes_to_reopen(&crowded, 1);
         assert_eq!(reopen.len(), 2);
         assert_eq!(close, vec![2]);
+    }
+
+    #[test]
+    fn docking_respects_work_area_insets_for_menu_bar_and_dock() {
+        use super::{tab_position, DOCK_WIDTH};
+
+        // Simulated macOS work area: left Dock = 70pt, top Menu Bar / notch = 38pt
+        let work_area = (70.0, 38.0, 1442.0, 944.0);
+
+        // Top-docked tab sits flush at y = 38 (below the menu bar), never at y = 0
+        let (tx, ty) = tab_position(DockSide::Top, work_area, 300.0);
+        assert_eq!(ty, 38.0);
+        assert_eq!(tx, 300.0);
+
+        // Left-docked tab sits flush at x = 70 (beside the Dock) and stays below top margin
+        let (lx, ly) = tab_position(DockSide::Left, work_area, 0.0);
+        assert_eq!(lx, 70.0);
+        assert_eq!(ly, 38.0 + super::rail::DOCK_EDGE_MARGIN);
+
+        // Right-docked tab sits flush against the right edge of the work area
+        let (rx, _) = tab_position(DockSide::Right, work_area, 400.0);
+        assert_eq!(rx, 70.0 + 1442.0 - DOCK_WIDTH);
+
+        // Opened top note flushes back to y = 38 (work_area top), not y = 0
+        assert_eq!(
+            flush_with_edge(DockSide::Top, (500.0, 90.0, 340.0, 360.0), work_area),
+            (500.0, 38.0)
+        );
+    }
+
+    #[test]
+    fn secondary_monitor_ownership_uses_full_bounds_and_clamps_to_work_area() {
+        use super::{clamp_bounds_with_monitors, find_monitor_work_area_for_point};
+
+        let primary_full = (0.0, 0.0, 1440.0, 900.0);
+        let primary_work = (0.0, 38.0, 1440.0, 812.0);
+        // Secondary display to the right with a 25pt menu bar at top and 60pt Dock/taskbar at bottom
+        let secondary_full = (1440.0, 0.0, 1920.0, 1080.0);
+        let secondary_work = (1440.0, 25.0, 1920.0, 995.0);
+        let monitors = [(primary_full, primary_work), (secondary_full, secondary_work)];
+
+        // Point inside secondary's top menu bar strip (outside secondary_work, inside secondary_full)
+        assert_eq!(
+            find_monitor_work_area_for_point(&monitors, 2000.0, 12.0, false),
+            Some(secondary_work)
+        );
+
+        // Point inside secondary's bottom Dock/taskbar strip (y = 1050 > 25 + 995 = 1020)
+        assert_eq!(
+            find_monitor_work_area_for_point(&monitors, 2000.0, 1050.0, true),
+            Some(secondary_work)
+        );
+
+        // Clamping a collapsed pill whose centre sits in secondary's top menu bar strip
+        // stays on secondary and clamps to secondary_work.y (25.0), never teleporting to primary
+        let (cx, cy) = clamp_bounds_with_monitors(
+            &monitors,
+            Some(primary_work),
+            1800.0,
+            0.0,
+            204.0,
+            40.0,
+        );
+        assert_eq!((cx, cy), (1800.0, 25.0));
+
+        // Clamping a note whose centre sits in secondary's bottom Dock/taskbar strip
+        // stays on secondary and clamps inside secondary_work
+        let (cx, cy) = clamp_bounds_with_monitors(
+            &monitors,
+            Some(primary_work),
+            1800.0,
+            1030.0,
+            340.0,
+            40.0,
+        );
+        assert_eq!((cx, cy), (1800.0, 980.0));
+
+        // Disconnected third monitor falls back to primary's work_area
+        let (cx, cy) = clamp_bounds_with_monitors(
+            &monitors,
+            Some(primary_work),
+            4000.0,
+            200.0,
+            340.0,
+            360.0,
+        );
+        assert_eq!((cx, cy), (1100.0, 200.0));
+    }
+
+    #[test]
+    fn vibrancy_guard_supersedes_older_generations_and_cleans_up_on_remove() {
+        use super::vibrancy_guard;
+
+        let label_a = "note-vibrancy-test-a";
+        let label_b = "note-vibrancy-test-b";
+
+        let g1 = vibrancy_guard::bump(label_a);
+        assert!(vibrancy_guard::is_current(label_a, g1));
+
+        // Bumping another window must not disturb label_a
+        let gb = vibrancy_guard::bump(label_b);
+        assert!(vibrancy_guard::is_current(label_a, g1));
+        assert!(vibrancy_guard::is_current(label_b, gb));
+
+        // A newer request on label_a supersedes g1 so an out-of-order closure skips it
+        let g2 = vibrancy_guard::bump(label_a);
+        assert!(!vibrancy_guard::is_current(label_a, g1));
+        assert!(vibrancy_guard::is_current(label_a, g2));
+
+        // Removing on window destroy invalidates pending closures; recreating gets a fresh gen
+        vibrancy_guard::remove(label_a);
+        assert!(!vibrancy_guard::is_current(label_a, g2));
+        let g3 = vibrancy_guard::bump(label_a);
+        assert!(g3 > g2);
+        assert!(vibrancy_guard::is_current(label_a, g3));
+        assert!(!vibrancy_guard::is_current(label_a, g2));
+
+        vibrancy_guard::remove(label_a);
+        vibrancy_guard::remove(label_b);
     }
 }

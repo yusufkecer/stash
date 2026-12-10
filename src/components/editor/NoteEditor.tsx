@@ -43,6 +43,7 @@ import {
 } from "lucide-react";
 
 import { foldForMatch, getMessages, type AppLocale } from "@/lib/i18n";
+import { isSecondaryClick } from "@/lib/platform";
 import { stashApi } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
 import { FileChipExtension } from "./FileChipExtension";
@@ -751,18 +752,53 @@ export function NoteEditor({
     if (!payload) return;
 
     try {
+      let copiedOk = false;
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(payload);
-      } else {
+        try {
+          await navigator.clipboard.writeText(payload);
+          copiedOk = true;
+        } catch {
+          // WKWebView on macOS may reject navigator.clipboard.writeText; fall back below.
+        }
+      }
+      if (!copiedOk) {
+        const prevActive = document.activeElement as HTMLElement | null;
+        const selection = window.getSelection();
+        const savedRanges: Range[] = [];
+        if (selection) {
+          for (let i = 0; i < selection.rangeCount; i++) {
+            savedRanges.push(selection.getRangeAt(i).cloneRange());
+          }
+        }
         const ta = document.createElement("textarea");
         ta.value = payload;
+        ta.readOnly = true;
         ta.style.position = "fixed";
         ta.style.opacity = "0";
+        ta.style.pointerEvents = "none";
         document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
+        try {
+          ta.focus({ preventScroll: true });
+          ta.select();
+          copiedOk = document.execCommand("copy");
+        } finally {
+          ta.remove();
+          if (prevActive && typeof prevActive.focus === "function") {
+            prevActive.focus({ preventScroll: true });
+          }
+          if (selection && savedRanges.length > 0) {
+            selection.removeAllRanges();
+            for (const range of savedRanges) {
+              try {
+                selection.addRange(range);
+              } catch {
+                // ignore detached range
+              }
+            }
+          }
+        }
       }
+      if (!copiedOk) return;
       setCopied(true);
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopied(false), 1400);
@@ -934,7 +970,10 @@ export function NoteEditor({
             type="button"
             title={copied ? t.copied : t.copyContent}
             onMouseDown={(e) => {
-              e.preventDefault();
+              if (!isSecondaryClick(e)) e.preventDefault();
+            }}
+            onClick={(e) => {
+              if (isSecondaryClick(e)) return;
               void handleCopyContent();
             }}
             className="flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors"
@@ -982,6 +1021,7 @@ export function NoteEditor({
                   type="button"
                   title={t.defaultColor}
                   onMouseDown={(e) => {
+                    if (isSecondaryClick(e)) return;
                     e.preventDefault();
                     applyTextColor(null);
                   }}
@@ -1002,6 +1042,7 @@ export function NoteEditor({
                     type="button"
                     title={swatch.label[locale]}
                     onMouseDown={(e) => {
+                      if (isSecondaryClick(e)) return;
                       e.preventDefault();
                       applyTextColor(swatch.hex);
                     }}
@@ -1042,6 +1083,7 @@ export function NoteEditor({
                   type="button"
                   title={t.removeHighlight}
                   onMouseDown={(e) => {
+                    if (isSecondaryClick(e)) return;
                     e.preventDefault();
                     applyHighlight(null);
                   }}
@@ -1062,6 +1104,7 @@ export function NoteEditor({
                     type="button"
                     title={swatch.label[locale]}
                     onMouseDown={(e) => {
+                      if (isSecondaryClick(e)) return;
                       e.preventDefault();
                       applyHighlight(swatch.hex);
                     }}
@@ -1086,6 +1129,7 @@ export function NoteEditor({
               title={label}
               aria-pressed={active}
               onMouseDown={(e) => {
+                if (isSecondaryClick(e)) return;
                 // Keep editor focus intact when clicking formatting buttons
                 e.preventDefault();
                 run();
@@ -1112,6 +1156,7 @@ export function NoteEditor({
             title={isTitleFocused ? t.titleColor : t.textColor}
             aria-pressed={Boolean(activeTextColor)}
             onMouseDown={(e) => {
+              if (isSecondaryClick(e)) return;
               e.preventDefault();
               setOpenPicker((p) => (p === "color" ? null : "color"));
             }}
@@ -1141,6 +1186,7 @@ export function NoteEditor({
               title={t.highlightColor}
               aria-pressed={Boolean(activeHighlight)}
               onMouseDown={(e) => {
+                if (isSecondaryClick(e)) return;
                 e.preventDefault();
                 setOpenPicker((p) => (p === "highlight" ? null : "highlight"));
               }}
@@ -1167,6 +1213,7 @@ export function NoteEditor({
                 type="button"
                 title={t.addTagTooltip}
                 onMouseDown={(e) => {
+                  if (isSecondaryClick(e)) return;
                   e.preventDefault();
                   setOpenPicker(null);
                   onToggleAddTag();
@@ -1185,7 +1232,10 @@ export function NoteEditor({
               type="button"
               title={copied ? t.copied : t.copyContent}
               onMouseDown={(e) => {
-                e.preventDefault();
+                if (!isSecondaryClick(e)) e.preventDefault();
+              }}
+              onClick={(e) => {
+                if (isSecondaryClick(e)) return;
                 void handleCopyContent();
               }}
               className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md transition-colors"
@@ -1204,6 +1254,7 @@ export function NoteEditor({
               title={t.clearOrDeleteTooltip}
               aria-expanded={openPicker === "clear"}
               onMouseDown={(e) => {
+                if (isSecondaryClick(e)) return;
                 e.preventDefault();
                 setOpenPicker((p) => (p === "clear" ? null : "clear"));
               }}
@@ -1236,6 +1287,7 @@ export function NoteEditor({
                 <button
                   type="button"
                   onMouseDown={(e) => {
+                    if (isSecondaryClick(e)) return;
                     e.preventDefault();
                     handleClearCompletedTasks();
                   }}
@@ -1255,6 +1307,7 @@ export function NoteEditor({
               <button
                 type="button"
                 onMouseDown={(e) => {
+                  if (isSecondaryClick(e)) return;
                   e.preventDefault();
                   handleClearContent();
                 }}
@@ -1274,6 +1327,7 @@ export function NoteEditor({
                 <button
                   type="button"
                   onMouseDown={(e) => {
+                    if (isSecondaryClick(e)) return;
                     e.preventDefault();
                     setOpenPicker(null);
                     onTrashNote();

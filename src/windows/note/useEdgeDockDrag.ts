@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
 import { detectOuterEdge, type EdgeSide, type ScreenRect } from "@/lib/edgeDock";
+import { isMacOS } from "@/lib/platform";
 import { stashApi } from "@/lib/tauri";
 
-/** Pointer travel (physical px) before a press on the header counts as a drag. */
+/** Pointer travel (logical points on macOS; scaled by devicePixelRatio on Windows/Linux) before a press counts as a drag. */
 const DRAG_START_DISTANCE = 4;
 
 interface DragState {
@@ -12,14 +13,15 @@ interface DragState {
   startCursor: { x: number; y: number } | null;
   offset: { x: number; y: number } | null;
   monitors: ScreenRect[];
+  primaryScale: number;
   moved: boolean;
   edge: EdgeSide | null;
 }
 
 /**
- * Drags the note window by its header (following the real cursor in physical pixels, so it
- * also works across monitors with different scaling) and reports when the pointer is pushed
- * against an outer screen edge. Releasing there docks the note to that edge.
+ * Drags the note window by its header (following the real cursor in unified logical points on
+ * macOS or physical pixels on Windows/Linux, so it works across mixed-DPI monitors) and reports
+ * when the pointer is pushed against an outer screen edge. Releasing there docks the note there.
  */
 export function useEdgeDockDrag(onDock: (side: EdgeSide) => void) {
   const dragRef = useRef<DragState | null>(null);
@@ -28,13 +30,16 @@ export function useEdgeDockDrag(onDock: (side: EdgeSide) => void) {
   onDockRef.current = onDock;
 
   const step = useCallback(async (drag: DragState) => {
-    const cursor = await stashApi.getCursorPosition();
+    const cursor = await stashApi.getCursorPosition(drag.primaryScale);
     if (dragRef.current !== drag || !cursor || !drag.offset || !drag.startCursor) return;
 
     if (!drag.moved) {
       const dx = cursor.x - drag.startCursor.x;
       const dy = cursor.y - drag.startCursor.y;
-      if (Math.hypot(dx, dy) < DRAG_START_DISTANCE) return;
+      const minDistance = isMacOS()
+        ? DRAG_START_DISTANCE
+        : DRAG_START_DISTANCE * (window.devicePixelRatio || 1);
+      if (Math.hypot(dx, dy) < minDistance) return;
       drag.moved = true;
     }
 
@@ -64,6 +69,7 @@ export function useEdgeDockDrag(onDock: (side: EdgeSide) => void) {
         startCursor: null,
         offset: null,
         monitors: [],
+        primaryScale: 1,
         moved: false,
         edge: null,
       };
@@ -72,11 +78,13 @@ export function useEdgeDockDrag(onDock: (side: EdgeSide) => void) {
         stashApi.getCursorPosition(),
         stashApi.getWindowPhysicalPosition(),
         stashApi.getMonitorRects(),
-      ]).then(([cursor, pos, monitors]) => {
+        stashApi.getPrimaryMonitorScale(),
+      ]).then(([cursor, pos, monitors, primaryScale]) => {
         if (dragRef.current !== drag || !cursor || !pos) return;
         drag.startCursor = cursor;
         drag.offset = { x: cursor.x - pos.x, y: cursor.y - pos.y };
         drag.monitors = monitors;
+        drag.primaryScale = primaryScale;
         loop(drag);
       });
     },
@@ -93,7 +101,7 @@ export function useEdgeDockDrag(onDock: (side: EdgeSide) => void) {
     setEdgeHint(null);
     if (cancelled || !drag.moved) return;
     // Decide from where the pointer was released, not from the last animation frame
-    void stashApi.getCursorPosition().then((cursor) => {
+    void stashApi.getCursorPosition(drag.primaryScale).then((cursor) => {
       const edge = cursor ? detectOuterEdge(cursor, drag.monitors) : drag.edge;
       if (edge) onDockRef.current(edge);
     });

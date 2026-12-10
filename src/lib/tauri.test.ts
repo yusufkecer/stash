@@ -1,8 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { invokeMock, convertFileSrcMock } = vi.hoisted(() => ({
+const {
+  invokeMock,
+  convertFileSrcMock,
+  availableMonitorsMock,
+  primaryMonitorMock,
+  cursorPositionMock,
+  outerPositionMock,
+  scaleFactorMock,
+  setPositionMock,
+} = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   convertFileSrcMock: vi.fn((path: string) => `asset://localhost/${encodeURIComponent(path)}`),
+  availableMonitorsMock: vi.fn().mockResolvedValue([]),
+  primaryMonitorMock: vi.fn().mockResolvedValue(null),
+  cursorPositionMock: vi.fn().mockResolvedValue({ x: 0, y: 0 }),
+  outerPositionMock: vi.fn().mockResolvedValue({ x: 0, y: 0 }),
+  scaleFactorMock: vi.fn().mockResolvedValue(1),
+  setPositionMock: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -19,17 +34,23 @@ vi.mock("@tauri-apps/api/window", () => ({
     close: vi.fn().mockResolvedValue(undefined),
     minimize: vi.fn().mockResolvedValue(undefined),
     listen: vi.fn().mockResolvedValue(() => {}),
+    outerPosition: outerPositionMock,
+    scaleFactor: scaleFactorMock,
+    setPosition: setPositionMock,
   }),
   currentMonitor: vi.fn().mockResolvedValue(null),
-  availableMonitors: vi.fn().mockResolvedValue([]),
-  cursorPosition: vi.fn().mockResolvedValue({ x: 0, y: 0 }),
-  PhysicalPosition: class {
+  primaryMonitor: primaryMonitorMock,
+  availableMonitors: availableMonitorsMock,
+  cursorPosition: cursorPositionMock,
+  PhysicalPosition: class PhysicalPosition {
+    readonly kind = "physical";
     constructor(
       public x: number,
       public y: number
     ) {}
   },
-  LogicalPosition: class {
+  LogicalPosition: class LogicalPosition {
+    readonly kind = "logical";
     constructor(
       public x: number,
       public y: number
@@ -352,5 +373,180 @@ describe("stashApi — Tauri Rust IPC command contract", () => {
     invokeMock.mockResolvedValueOnce(undefined);
     await stashApi.revealCurrentWindow();
     expect(invokeMock).toHaveBeenLastCalledWith("reveal_window");
+  });
+
+  it("preserves full physical bounds and workArea on Windows/Linux in getMonitorRects", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    availableMonitorsMock.mockResolvedValueOnce([
+      {
+        position: { x: 0, y: 0 },
+        size: { width: 3024, height: 1964 },
+        workArea: {
+          position: { x: 0, y: 74 },
+          size: { width: 3024, height: 1810 },
+        },
+        scaleFactor: 2,
+      },
+      {
+        position: { x: 3024, y: 0 },
+        size: { width: 1920, height: 1080 },
+        scaleFactor: 1,
+      },
+    ]);
+
+    const rects = await stashApi.getMonitorRects();
+    expect(rects).toEqual([
+      {
+        x: 0,
+        y: 0,
+        width: 3024,
+        height: 1964,
+        workArea: { x: 0, y: 74, width: 3024, height: 1810 },
+        scaleFactor: 2,
+      },
+      {
+        x: 3024,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        workArea: { x: 3024, y: 0, width: 1920, height: 1080 },
+        scaleFactor: 1,
+      },
+    ]);
+
+    setPositionMock.mockClear();
+    await stashApi.setWindowPhysicalPosition(100.4, 200.6);
+    expect(setPositionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "physical", x: 100, y: 201 })
+    );
+  });
+
+  it("normalizes mixed-DPI macOS monitors, cursor, and window positions into unified logical points", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      // 2x Retina primary (logical 1512x982) + 1x external (logical 1920x1080 at x=1512)
+      availableMonitorsMock.mockResolvedValueOnce([
+        {
+          position: { x: 0, y: 0 },
+          size: { width: 3024, height: 1964 },
+          workArea: {
+            position: { x: 0, y: 74 },
+            size: { width: 3024, height: 1810 },
+          },
+          scaleFactor: 2,
+        },
+        {
+          position: { x: 1512, y: 0 },
+          size: { width: 1920, height: 1080 },
+          workArea: {
+            position: { x: 1512, y: 0 },
+            size: { width: 1920, height: 1080 },
+          },
+          scaleFactor: 1,
+        },
+      ]);
+
+      const rects = await stashApi.getMonitorRects();
+      expect(rects).toEqual([
+        {
+          x: 0,
+          y: 0,
+          width: 1512,
+          height: 982,
+          workArea: { x: 0, y: 37, width: 1512, height: 905 },
+          scaleFactor: 1,
+        },
+        {
+          x: 1512,
+          y: 0,
+          width: 1920,
+          height: 1080,
+          workArea: { x: 1512, y: 0, width: 1920, height: 1080 },
+          scaleFactor: 1,
+        },
+      ]);
+
+      // tao cursor_position() multiplies global logical coords by primary monitor scaleFactor (2)
+      primaryMonitorMock.mockResolvedValueOnce({ scaleFactor: 2 });
+      cursorPositionMock.mockResolvedValueOnce({ x: 3024, y: 500 });
+      expect(await stashApi.getCursorPosition()).toEqual({ x: 1512, y: 250 });
+
+      // outerPosition() uses the window's own monitor scaleFactor
+      outerPositionMock.mockResolvedValueOnce({ x: 600, y: 400 });
+      scaleFactorMock.mockResolvedValueOnce(2);
+      expect(await stashApi.getWindowPhysicalPosition()).toEqual({ x: 300, y: 200 });
+
+      // setWindowPhysicalPosition uses LogicalPosition on macOS
+      setPositionMock.mockClear();
+      await stashApi.setWindowPhysicalPosition(1512.2, 120.7);
+      expect(setPositionMock).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "logical", x: 1512, y: 121 })
+      );
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it("caches primary monitor scale and avoids per-frame primaryMonitor() IPC on macOS", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    primaryMonitorMock.mockClear();
+    cursorPositionMock.mockClear();
+
+    // Non-macOS returns 1 without calling primaryMonitor()
+    expect(await stashApi.getPrimaryMonitorScale()).toBe(1);
+    expect(primaryMonitorMock).not.toHaveBeenCalled();
+
+    const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const dprSpy = vi.spyOn(window, "devicePixelRatio", "get").mockReturnValue(2);
+    try {
+      primaryMonitorMock.mockResolvedValueOnce({ scaleFactor: 2 });
+      expect(await stashApi.getPrimaryMonitorScale()).toBe(2);
+
+      primaryMonitorMock.mockResolvedValueOnce(null);
+      expect(await stashApi.getPrimaryMonitorScale()).toBe(1);
+
+      // When primaryScale is supplied, getCursorPosition skips primaryMonitor()
+      primaryMonitorMock.mockClear();
+      cursorPositionMock.mockResolvedValueOnce({ x: 3024, y: 500 });
+      expect(await stashApi.getCursorPosition(2)).toEqual({ x: 1512, y: 250 });
+      expect(primaryMonitorMock).not.toHaveBeenCalled();
+
+      // When primaryScale is omitted and primaryMonitor() returns null, fall back to 1 (NOT devicePixelRatio)
+      primaryMonitorMock.mockResolvedValueOnce(null);
+      cursorPositionMock.mockResolvedValueOnce({ x: 800, y: 400 });
+      expect(await stashApi.getCursorPosition()).toEqual({ x: 800, y: 400 });
+      expect(primaryMonitorMock).toHaveBeenCalledTimes(1);
+
+      // getWindowPhysicalPosition fetches outerPosition() and scaleFactor() in parallel on macOS
+      let resolveOuter!: (val: { x: number; y: number }) => void;
+      outerPositionMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOuter = resolve;
+          })
+      );
+      scaleFactorMock.mockClear();
+      scaleFactorMock.mockResolvedValueOnce(2);
+      const posPromise = stashApi.getWindowPhysicalPosition();
+      expect(scaleFactorMock).toHaveBeenCalledTimes(1);
+      resolveOuter({ x: 1000, y: 600 });
+      expect(await posPromise).toEqual({ x: 500, y: 300 });
+    } finally {
+      dprSpy.mockRestore();
+      platformSpy.mockRestore();
+    }
+  });
+
+  it("returns the Stash macOS Application Support backups path in browser preview fallback", async () => {
+    delete window.__TAURI_INTERNALS__;
+    const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    try {
+      expect(await stashApi.openBackupsFolder()).toBe(
+        "~/Library/Application Support/Stash/backups"
+      );
+    } finally {
+      platformSpy.mockRestore();
+    }
   });
 });
