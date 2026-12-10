@@ -150,6 +150,7 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
 
   it("collapse folds the note into its pill first; expand unfolds it after the window grows", async () => {
     const setCollapsed = vi.spyOn(stashApi, "setCollapsed");
+    const setGlass = vi.spyOn(stashApi, "setWindowGlass");
     render(<NoteApp />);
     expect(await screen.findByPlaceholderText("Başlık...")).toBeInTheDocument();
     const shell = screen.getByTestId("note-shell");
@@ -162,6 +163,9 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     // the real pill that takes its place looks the same
     await waitFor(() => expect(shell.className).toContain("note-fold"));
     expect(setCollapsed).not.toHaveBeenCalled();
+    // Glass and shadow go as the fold starts: the window stays note-sized meanwhile, and its
+    // shadow would outline the empty space around the folding note
+    expect(setGlass).toHaveBeenCalledWith(false, { keepShadow: false });
     const replica = screen.getByTestId("pill-replica");
     expect(replica).toHaveAttribute("aria-hidden");
     // Last in the shell, so the note's own title bar stays its first child (the one that
@@ -181,7 +185,9 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     expect(screen.queryByTestId("pill-replica")).not.toBeInTheDocument();
     expect(setCollapsed).toHaveBeenCalledTimes(1);
 
-    // Expanding: held folded while the window grows, then unfolds and settles
+    // Expanding: held folded while the window grows, then unfolds and settles. The pill keeps
+    // its shadow until the window grows (the backend drops it then)
+    setGlass.mockClear();
     fireEvent.mouseEnter(shell);
     fireEvent.click(screen.getByTitle("Genişlet (Ctrl+M)"));
     await waitFor(() => expect(setCollapsed).toHaveBeenCalledWith("welcome-preview", false));
@@ -191,7 +197,11 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
     await waitFor(() => expect(shell.className).not.toMatch(/note-(unfold|folded)/));
     expect(screen.queryByTestId("pill-replica")).not.toBeInTheDocument();
     expect(screen.getByTestId("note-shell")).toBe(shell);
+    expect(setGlass).toHaveBeenNthCalledWith(1, false, { keepShadow: true });
+    // Glass and shadow come back once the note has unfolded
+    await waitFor(() => expect(setGlass).toHaveBeenLastCalledWith(true));
     setCollapsed.mockRestore();
+    setGlass.mockRestore();
   });
 
   it("with reduced motion, collapse and expand skip the animation and the expanded note gets its glass back", async () => {

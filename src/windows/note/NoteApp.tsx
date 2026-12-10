@@ -666,8 +666,10 @@ export function NoteApp() {
   }, [flushPendingSave, mergeServerNote]);
 
   // Collapse folds the note into its title pill before the window shrinks; expand grows the
-  // window first and unfolds the note out of the pill. The glass is off meanwhile: it fills
-  // the whole window, so it would show as a grey box around the folding note.
+  // window first and unfolds the note out of the pill. The glass and the shadow are off
+  // meanwhile: both belong to the whole window, so they would show as a grey box (or a
+  // shadow) around the empty part of it. The backend turns the shadow off as the window
+  // grows and the pill's back on once it has shrunk; `restoreGlass` brings both back.
   const setCollapsedAnimated = useCallback(
     async (collapsed: boolean) => {
       const current = noteRef.current;
@@ -699,8 +701,10 @@ export function NoteApp() {
       } catch {
         return done();
       }
-      // Only the glass goes: the shadow stays, as turning it off and on jolts the window
-      await stashApi.setWindowGlass(false, { keepShadow: true }).catch(() => {});
+      // Folding: the shadow goes with the glass, as both start to change at once (the pill
+      // gets its shadow back from the backend when the window is pill-sized). Unfolding: the
+      // pill has no glass and keeps its shadow until the window grows.
+      await stashApi.setWindowGlass(false, { keepShadow: !collapsed }).catch(() => {});
       const restoreGlass = () => void stashApi.setWindowGlass(true).catch(() => {});
       if (collapsed) {
         // The pill fades in over the folding note, so the real one looks the same

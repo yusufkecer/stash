@@ -1148,17 +1148,24 @@ pub fn set_note_collapsed(
 
     state.db.update_window_state(note_id, &record.window)?;
 
+    // The shadow belongs to the whole window, not to what is drawn in it: while the note
+    // folds into its pill or unfolds out of it, a shadow would outline the empty rest of
+    // the window. The note window turns it off for the fold; the pill gets it back here
+    // once the window is pill-sized, and an unfolded note once its unfold has played.
     if let Some(win) = win {
         if collapsed {
-            // The pill keeps its shadow but no glass
-            set_window_backdrop(&win, false, true);
             let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
                 COLLAPSED_WIDTH,
                 COLLAPSED_HEIGHT,
             ))));
             let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
             let _ = win.set_resizable(false);
+            // The pill has a shadow but no glass
+            set_window_backdrop(&win, false, true);
         } else {
+            // Grown before the note unfolds into it: no shadow until the note window puts
+            // the glass back (`set_note_window_glass`)
+            set_window_backdrop(&win, false, false);
             let _ = win.set_resizable(true);
             let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
                 MIN_NOTE_WIDTH,
