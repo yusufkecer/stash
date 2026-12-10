@@ -649,6 +649,7 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
         // Physical placement is exact on mixed-DPI setups. Only its tabs draw and take
         // clicks: everywhere else along the edge, clicks reach the program underneath.
         place_rail(&window, entry);
+        remove_frame(&window);
         set_click_area(&window, entry);
         // Windows' own show animation zoomed the whole edge-long strip from the screen's
         // middle, so a first tab grew and slid sideways; tabs slide out of the edge instead
@@ -680,6 +681,53 @@ fn bring_to_front(window: &WebviewWindow) {
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                     );
                 }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = win;
+        }
+    });
+}
+
+/// Takes the window frame styles (title bar, borders, system menu) off a rail. tao keeps
+/// them on a window without decorations and only hides the frame from view; but a window
+/// shaped with a region, as a rail is, is drawn by Windows without its modern frame, and each
+/// time a click on a tab activates it, Windows painted the old-style frame: a pale title bar
+/// with its buttons along the whole rail while the whole rail takes clicks, and pale lines
+/// along the tabs' edges and in their rounded corners otherwise. A raw style change, past
+/// tao, like the rest of a rail's handling.
+fn remove_frame(window: &WebviewWindow) {
+    let win = window.clone();
+    super::on_main_thread(window, move || {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION,
+                WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+            };
+            let Ok(hwnd) = win.hwnd() else {
+                return;
+            };
+            let frame = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+            // SAFETY: a live window handle; only its frame styles change, and the frame is
+            // then recomputed in place without moving, resizing or activating it
+            unsafe {
+                let style = GetWindowLongW(hwnd.0 as _, GWL_STYLE) as u32;
+                if style & frame == 0 {
+                    return;
+                }
+                SetWindowLongW(hwnd.0 as _, GWL_STYLE, (style & !frame) as i32);
+                SetWindowPos(
+                    hwnd.0 as _,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
             }
         }
         #[cfg(not(target_os = "windows"))]
