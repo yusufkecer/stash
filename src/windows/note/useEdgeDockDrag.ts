@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
 import { detectOuterEdge, type EdgeSide, type ScreenRect } from "@/lib/edgeDock";
+import { isMacOS } from "@/lib/platform";
 import { stashApi } from "@/lib/tauri";
 
-/** Pointer travel (physical px) before a press on the header counts as a drag. */
+/** Pointer travel (logical points on macOS; scaled by devicePixelRatio on Windows/Linux) before a press counts as a drag. */
 const DRAG_START_DISTANCE = 4;
 
 interface DragState {
@@ -17,9 +18,9 @@ interface DragState {
 }
 
 /**
- * Drags the note window by its header (following the real cursor in physical pixels, so it
- * also works across monitors with different scaling) and reports when the pointer is pushed
- * against an outer screen edge. Releasing there docks the note to that edge.
+ * Drags the note window by its header (following the real cursor in unified logical points on
+ * macOS or physical pixels on Windows/Linux, so it works across mixed-DPI monitors) and reports
+ * when the pointer is pushed against an outer screen edge. Releasing there docks the note there.
  */
 export function useEdgeDockDrag(onDock: (side: EdgeSide) => void) {
   const dragRef = useRef<DragState | null>(null);
@@ -34,7 +35,9 @@ export function useEdgeDockDrag(onDock: (side: EdgeSide) => void) {
     if (!drag.moved) {
       const dx = cursor.x - drag.startCursor.x;
       const dy = cursor.y - drag.startCursor.y;
-      const minDistance = DRAG_START_DISTANCE * (window.devicePixelRatio || 1);
+      const minDistance = isMacOS()
+        ? DRAG_START_DISTANCE
+        : DRAG_START_DISTANCE * (window.devicePixelRatio || 1);
       if (Math.hypot(dx, dy) < minDistance) return;
       drag.moved = true;
     }

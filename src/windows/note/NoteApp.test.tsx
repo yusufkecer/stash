@@ -676,6 +676,34 @@ describe("NoteApp — end-to-end sticky note interactions", () => {
       fireEvent.keyDown(window, { key: "0", metaKey: true });
       expect(await screen.findByText("100%")).toBeInTheDocument();
 
+      // Horizontal Cmd+Scroll (deltaY === 0) must NEVER zoom out
+      fireEvent.wheel(window, { metaKey: true, deltaX: 50, deltaY: 0 });
+      expect(screen.getByText("100%")).toBeInTheDocument();
+
+      // Gentle trackpad pinch ticks (|deltaY| = 0.6 -> +0.003 per tick) accumulate smoothly across ticks
+      // and debounce stashApi.updateStyle instead of flooding IPC per tick
+      const updateStyleSpy = vi.spyOn(stashApi, "updateStyle");
+      updateStyleSpy.mockClear();
+      for (let i = 0; i < 6; i++) {
+        fireEvent.wheel(window, { ctrlKey: true, metaKey: false, deltaY: -0.6 });
+      }
+      // 6 * 0.003 = +0.018 -> 102%
+      expect(await screen.findByText("102%")).toBeInTheDocument();
+      // Debounced: not called synchronously 6 times
+      expect(updateStyleSpy).not.toHaveBeenCalled();
+      await waitFor(() => {
+        expect(updateStyleSpy).toHaveBeenCalledTimes(1);
+        expect(updateStyleSpy).toHaveBeenCalledWith("welcome-preview", {
+          font_scale: 1.02,
+        });
+      });
+      updateStyleSpy.mockRestore();
+
+      // Plain Cmd+M on macOS must NOT collapse (reserved for macOS Minimize); Cmd+Shift+M collapses
+      fireEvent.keyDown(window, { key: "m", metaKey: true, shiftKey: false });
+      expect(screen.getByPlaceholderText("Başlık...")).toBeInTheDocument();
+      expect(screen.queryByTitle("Genişlet (⌘⇧M)")).not.toBeInTheDocument();
+
       // Cmd+Shift+M collapses the note on macOS
       fireEvent.keyDown(window, { key: "M", metaKey: true, shiftKey: true });
       await waitFor(() => {

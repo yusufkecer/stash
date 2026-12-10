@@ -224,7 +224,7 @@ export function HubApp() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!isPrimaryModifier(e) || e.altKey) return;
+      if (!isPrimaryModifier(e) || e.altKey || e.shiftKey) return;
       const k = e.key.toLowerCase();
       if (k === "k") {
         e.preventDefault();
@@ -997,7 +997,7 @@ export function HubApp() {
       {/* Optional Tag Filter Strip (visible when notes have tags) */}
       {allTags.length > 0 && section !== "trash" && (
         <div
-          className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-5 py-2 select-none"
+          className="flex shrink-0 items-center gap-1.5 overflow-x-auto overscroll-x-none border-b px-5 py-2 select-none"
           style={{ borderColor: hubTheme.border }}
         >
           <button

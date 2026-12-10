@@ -71,8 +71,9 @@ export function NoteTabsBar({
       <div
         ref={stripRef}
         data-testid="note-tabs-strip"
-        className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+        className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-x-none"
         onWheel={(e) => {
+          if (e.ctrlKey || e.metaKey) return;
           // A vertical mouse wheel scrolls the tabs sideways without fighting horizontal trackpad swipes
           if (
             Math.abs(e.deltaY) > Math.abs(e.deltaX) &&

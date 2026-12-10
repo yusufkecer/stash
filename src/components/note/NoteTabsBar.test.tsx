@@ -103,6 +103,7 @@ describe("NoteTabsBar", () => {
   it("scrolls sideways with the mouse wheel when the tabs do not fit", () => {
     setup({ tabs: tabs(5) });
     const strip = screen.getByTestId("note-tabs-strip");
+    expect(strip.className).toContain("overscroll-x-none");
     Object.defineProperty(strip, "scrollWidth", { value: 400, configurable: true });
     Object.defineProperty(strip, "clientWidth", { value: 220, configurable: true });
     fireEvent.wheel(strip, { deltaY: 60, deltaX: 0 });
@@ -110,6 +111,11 @@ describe("NoteTabsBar", () => {
 
     // Native horizontal trackpad scroll (|deltaX| >= |deltaY|) is left to the browser
     fireEvent.wheel(strip, { deltaX: 50, deltaY: 5 });
+    expect(strip.scrollLeft).toBe(60);
+
+    // Zoom gestures (Ctrl+Wheel / Cmd+Wheel / trackpad pinch) must not scroll the tab strip
+    fireEvent.wheel(strip, { deltaY: 40, ctrlKey: true });
+    fireEvent.wheel(strip, { deltaY: 40, metaKey: true });
     expect(strip.scrollLeft).toBe(60);
   });
 

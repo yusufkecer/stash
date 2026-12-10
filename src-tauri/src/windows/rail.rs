@@ -18,7 +18,10 @@ use tauri::{LogicalPosition, LogicalSize};
 use tauri::{PhysicalPosition, PhysicalSize};
 use tauri::{AppHandle, Emitter, Manager, Monitor, Position, Size, WebviewUrl};
 
-use super::{monitor_logical_rect, schedule_reveal_fallback, tab_size, DOCK_HEIGHT, DOCK_WIDTH};
+use super::{
+    monitor_full_logical_rect, monitor_logical_rect, schedule_reveal_fallback, tab_size,
+    DOCK_HEIGHT, DOCK_WIDTH,
+};
 use crate::models::{DockSide, DockedTab};
 use crate::state::AppState;
 
@@ -396,17 +399,28 @@ fn rail_label(side: DockSide, monitor: &Monitor) -> String {
     )
 }
 
-/// The monitor a docked tab sits on: the one containing the tab's centre, else the primary.
+/// Finds the index of the monitor whose full logical bounds contain the tab's centre.
+fn monitor_index_for_tab(
+    full_rects: &[(f64, f64, f64, f64)],
+    side: DockSide,
+    x: f64,
+    y: f64,
+) -> Option<usize> {
+    let (tab_w, tab_h) = tab_size(side);
+    let cx = x + tab_w * 0.5;
+    let cy = y + tab_h * 0.5;
+    full_rects.iter().position(|&(mx, my, mw, mh)| {
+        cx >= mx && cx < mx + mw && cy >= my && cy < my + mh
+    })
+}
+
+/// The monitor a docked tab sits on: the one whose full logical bounds contain the tab's centre,
+/// else the primary. Using full bounds avoids teleporting a tab sitting inside a secondary
+/// monitor's menu bar / Dock / taskbar strip onto the primary monitor.
 fn monitor_for_tab(monitors: &[Monitor], primary: Option<&Monitor>, tab: &DockedTab) -> Option<Monitor> {
-    let (tab_w, tab_h) = tab_size(tab.side);
-    let cx = tab.x + tab_w * 0.5;
-    let cy = tab.y + tab_h * 0.5;
-    monitors
-        .iter()
-        .find(|m| {
-            let (mx, my, mw, mh) = monitor_logical_rect(m);
-            cx >= mx && cx < mx + mw && cy >= my && cy < my + mh
-        })
+    let full_rects: Vec<_> = monitors.iter().map(monitor_full_logical_rect).collect();
+    monitor_index_for_tab(&full_rects, tab.side, tab.x, tab.y)
+        .and_then(|idx| monitors.get(idx))
         .or(primary)
         .or_else(|| monitors.first())
         .cloned()
@@ -1051,5 +1065,31 @@ mod tests {
         assert!(top.hit(250.0, 76.0));
         assert!(top.hit(463.0, 135.0));
         assert!(!top.hit(250.0, 136.0));
+    }
+
+    #[test]
+    fn monitor_index_for_tab_preserves_secondary_monitor_in_menu_bar_or_dock_strip() {
+        // Primary: full (0, 0, 1440, 900); Secondary: full (1440, 0, 1920, 1080)
+        // Secondary's work_area would start at y=38 (menu bar) and end at y=1020 (Dock/taskbar).
+        let full_monitors = [(0.0, 0.0, 1440.0, 900.0), (1440.0, 0.0, 1920.0, 1080.0)];
+
+        // Top-docked tab whose legacy y=0 puts its centre at y=15 (inside secondary's menu bar):
+        // MUST still resolve to secondary (index 1), not fall back to primary.
+        assert_eq!(
+            monitor_index_for_tab(&full_monitors, DockSide::Top, 1600.0, 0.0),
+            Some(1)
+        );
+
+        // Right-docked tab whose saved y places its centre in secondary's bottom Dock/taskbar strip:
+        assert_eq!(
+            monitor_index_for_tab(&full_monitors, DockSide::Right, 3330.0, 960.0),
+            Some(1)
+        );
+
+        // Tab from a disconnected third monitor falls back to None (caller falls back to primary)
+        assert_eq!(
+            monitor_index_for_tab(&full_monitors, DockSide::Right, 4000.0, 200.0),
+            None
+        );
     }
 }

@@ -88,15 +88,19 @@ const MAC_MODIFIER_SYMBOLS: Record<string, string> = {
  */
 export function formatShortcut(shortcut: string): string {
   if (!isMacOS()) return shortcut;
-  const normalized = shortcut.trim().toLowerCase();
-  const special = MAC_SPECIAL_SHORTCUTS[normalized];
+  const compact = shortcut.replace(/\s+/g, "");
+  const special = MAC_SPECIAL_SHORTCUTS[compact.toLowerCase()];
   if (special) return special;
 
-  return shortcut
+  // Preserve a trailing literal "+" key (e.g. "Ctrl++" or "Ctrl + +").
+  const endsWithPlusKey = compact === "+" || compact.endsWith("++");
+  const body = endsWithPlusKey ? compact.slice(0, -1) : compact;
+  const parts = body
     .split("+")
-    .map((part) => {
-      const trimmed = part.trim();
-      return MAC_MODIFIER_SYMBOLS[trimmed.toLowerCase()] ?? trimmed;
-    })
-    .join("");
+    .filter((part) => part.length > 0)
+    .map((part) => MAC_MODIFIER_SYMBOLS[part.toLowerCase()] ?? part);
+  if (endsWithPlusKey) {
+    parts.push("+");
+  }
+  return parts.join("");
 }

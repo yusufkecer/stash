@@ -41,9 +41,16 @@ pub fn save_pasted_image(
         "image/jpeg" | "image/jpg" => "jpg",
         "image/webp" => "webp",
         "image/gif" => "gif",
+        #[cfg(target_os = "macos")]
         "image/tiff" => "tiff",
+        #[cfg(target_os = "macos")]
         "image/heic" => "heic",
+        #[cfg(target_os = "macos")]
         "image/heif" => "heif",
+        #[cfg(not(target_os = "macos"))]
+        "image/tiff" | "image/heic" | "image/heif" => {
+            return Err("Unsupported image MIME type".to_string());
+        }
         _ => "png",
     };
 
@@ -54,6 +61,15 @@ pub fn save_pasted_image(
         .map_err(|e| format!("Failed to save image to disk: {e}"))?;
 
     Ok(file_path.to_string_lossy().to_string())
+}
+
+fn is_supported_dropped_image_ext(ext: &str) -> bool {
+    match ext {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" => true,
+        #[cfg(target_os = "macos")]
+        "tiff" | "tif" | "heic" | "heif" => true,
+        _ => false,
+    }
 }
 
 /// Copies a locally dropped image file into `$DATA/Stash/attachments` by writing fresh bytes
@@ -72,12 +88,7 @@ pub fn copy_dropped_image(attachments_dir: &Path, source_path: &str) -> Result<S
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_lowercase())
-        .filter(|e| {
-            matches!(
-                e.as_str(),
-                "png" | "jpg" | "jpeg" | "webp" | "gif" | "tiff" | "tif" | "heic" | "heif"
-            )
-        })
+        .filter(|e| is_supported_dropped_image_ext(e))
         .ok_or_else(|| "Unsupported image extension".to_string())?;
 
     std::fs::create_dir_all(attachments_dir)
@@ -232,6 +243,24 @@ mod tests {
         let webp_path = save_pasted_image(&dir, &b64, "image/webp").expect("should save webp");
         assert!(webp_path.ends_with(".webp"));
 
+        for (mime, ext) in [
+            ("image/tiff", "tiff"),
+            ("image/heic", "heic"),
+            ("image/heif", "heif"),
+        ] {
+            let res = save_pasted_image(&dir, &b64, mime);
+            #[cfg(target_os = "macos")]
+            {
+                let path = res.unwrap_or_else(|e| panic!("should save {mime} on macOS: {e}"));
+                assert!(path.ends_with(&format!(".{ext}")));
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = ext;
+                assert!(res.is_err(), "{mime} should be rejected on non-macOS");
+            }
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -257,14 +286,22 @@ mod tests {
         assert!(copied.starts_with(&dir.to_string_lossy().to_string()));
         assert_eq!(std::fs::read(&copied).unwrap(), b"png-bytes");
 
-        // Accept macOS/iOS image formats (.tiff, .tif, .heic, .heif)
+        // macOS/iOS image formats (.tiff, .tif, .heic, .heif) are only accepted on macOS;
+        // on Windows/Linux they are rejected so the editor falls back to a FileChip.
         for ext in ["tiff", "tif", "heic", "heif"] {
             let src = src_dir.join(format!("photo.{ext}"));
             std::fs::write(&src, b"img-bytes").unwrap();
-            let out = copy_dropped_image(&dir, &src.to_string_lossy())
-                .unwrap_or_else(|e| panic!("should copy .{ext}: {e}"));
-            assert!(out.ends_with(&format!(".{ext}")));
-            assert_eq!(std::fs::read(&out).unwrap(), b"img-bytes");
+            let res = copy_dropped_image(&dir, &src.to_string_lossy());
+            #[cfg(target_os = "macos")]
+            {
+                let out = res.unwrap_or_else(|e| panic!("should copy .{ext} on macOS: {e}"));
+                assert!(out.ends_with(&format!(".{ext}")));
+                assert_eq!(std::fs::read(&out).unwrap(), b"img-bytes");
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                assert!(res.is_err(), ".{ext} should be rejected on non-macOS");
+            }
         }
 
         // Reject non-image extension

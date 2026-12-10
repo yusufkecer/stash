@@ -165,10 +165,7 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
         if let Ok(icon) =
             tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))
         {
-            #[allow(deprecated)]
-            {
-                builder = builder.icon(icon).icon_as_template(true);
-            }
+            builder = builder.icon_templated(icon);
         } else if let Some(icon) = app.default_window_icon() {
             builder = builder.icon(icon.clone());
         }

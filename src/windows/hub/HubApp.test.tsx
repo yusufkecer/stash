@@ -377,8 +377,9 @@ describe("HubApp — notes library, search, archive, trash, autostart and backup
       await user.click(screen.getByTitle("Şablondan veya panodan yeni not oluştur"));
       expect(screen.getByText("⌃⌥V")).toBeInTheDocument();
 
-      // Cmd+K opens Command Palette on macOS, while Ctrl+K does not
+      // Cmd+K opens Command Palette on macOS, while Ctrl+K and Cmd+Shift+K do not
       fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      fireEvent.keyDown(window, { key: "k", metaKey: true, shiftKey: true });
       expect(
         screen.queryByPlaceholderText("Not, #etiket, şablon veya komut ara...")
       ).not.toBeInTheDocument();

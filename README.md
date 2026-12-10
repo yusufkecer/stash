@@ -50,12 +50,12 @@ Requires **macOS 11 (Big Sur)** or later.
 1. Download `Stash_<version>_universal.dmg` from the [latest release](https://github.com/yusufkecer/stash/releases/latest).
 2. Open the DMG and drag **Stash** into **Applications**.
 3. **First launch (unsigned build):** Because the app is not code-signed or notarized with an Apple Developer certificate, macOS Gatekeeper may block the first launch. Either:
-   - Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**, or
+   - Open **System Settings → Privacy & Security** (macOS 13+) or **System Preferences → Security & Privacy** (macOS 11–12), scroll down, and click **Open Anyway**, or
    - Remove the quarantine flag in Terminal:
      ```bash
      xattr -cr /Applications/Stash.app
      ```
-4. Stash runs in the menu bar. Click the menu bar icon to open the Hub, or press `⌃⌥N` (`Ctrl + Option + N`) for a new note.
+4. Stash runs in the menu bar. Open the Hub from the menu bar icon, or press `⌃⌥N` (`Ctrl + Option + N`) for a new note.
 
 **Updating:**
 - **Windows:** quit Stash from the tray icon, then run the new setup over the installed one. Your notes and settings stay, and the notes that were open come back. Coming from a standalone `stash.exe`? Delete the old exe after installing, so *Start automatically with Windows* keeps pointing at the installed app.
@@ -113,7 +113,7 @@ Requires **macOS 11 (Big Sur)** or later.
 | `Ctrl + L` | `⌘L` | Note | Lock / unlock (read-only) |
 | `Ctrl + M` | `⌘⇧M` | Note | Collapse / expand |
 | `Esc` | `Esc` | Note beside an edge | Tuck it back into its tab |
-| `Ctrl + Scroll` / `Ctrl + 0` | `⌘ + Scroll` / `⌘0` | Note | Text size / reset |
+| `Ctrl + Scroll` / `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | `⌘ + Scroll` / `⌘+` / `⌘-` / `⌘0` / Trackpad pinch | Note | Text size / reset |
 | `Ctrl + B` / `Ctrl + I` | `⌘B` / `⌘I` | Editor | Bold / italic |
 
 ### Your data
@@ -134,10 +134,10 @@ Requirements: Node.js 22, Rust (stable), and the [Tauri 2 prerequisites](https:/
 
 ```bash
 npm install
-npm run tauri dev          # run the app
-npm test                   # frontend tests (Vitest)
-(cd src-tauri && cargo test) # backend tests (Rust + SQLite)
-npm run tauri build        # build installer for the current OS (NSIS on Windows, DMG on macOS)
+npm run tauri dev                               # run the app
+npm test                                        # frontend tests (Vitest)
+cargo test --manifest-path src-tauri/Cargo.toml # backend tests (Rust + SQLite)
+npm run tauri build                             # build installer for the current OS (NSIS on Windows, DMG on macOS)
 ```
 
 To build a universal macOS DMG (Apple Silicon + Intel) on macOS:
@@ -181,7 +181,7 @@ Her şey kendi bilgisayarında saklanır; hesap da bulut da yok.
 1. [Son sürümden](https://github.com/yusufkecer/stash/releases/latest) `Stash_<sürüm>_universal.dmg` dosyasını indir.
 2. DMG dosyasını aç ve **Stash** uygulamasını **Uygulamalar** (*Applications*) klasörüne sürükle.
 3. **İlk açılış (imzasız sürüm):** Uygulama Apple Developer sertifikasıyla kod imzalı olmadığı için macOS Gatekeeper ilk açılışı engelleyebilir. Şu iki yoldan birini kullan:
-   - **Sistem Ayarları → Gizlilik ve Güvenlik** (*Privacy & Security*) bölümüne git, aşağı kaydır ve **Yine de Aç** (*Open Anyway*) seçeneğine tıkla, ya da
+   - **Sistem Ayarları → Gizlilik ve Güvenlik** (macOS 13+) veya **Sistem Tercihleri → Güvenlik ve Gizlilik** (macOS 11–12) bölümüne git, aşağı kaydır ve **Yine de Aç** (*Open Anyway*) seçeneğine tıkla, ya da
    - Terminal'de karantina bayrağını kaldır:
      ```bash
      xattr -cr /Applications/Stash.app
@@ -241,7 +241,7 @@ Her şey kendi bilgisayarında saklanır; hesap da bulut da yok.
 | `Ctrl + L` | `⌘L` | Not | Kilitle / kilidi aç (salt okunur) |
 | `Ctrl + M` | `⌘⇧M` | Not | Daralt / genişlet |
 | `Esc` | `Esc` | Kenarın yanındaki not | Sekmesine geri kapat |
-| `Ctrl + Scroll` / `Ctrl + 0` | `⌘ + Scroll` / `⌘0` | Not | Yazı boyutu / sıfırla |
+| `Ctrl + Scroll` / `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | `⌘ + Scroll` / `⌘+` / `⌘-` / `⌘0` / İzleme dörtgeni kıstırma | Not | Yazı boyutu / sıfırla |
 | `Ctrl + B` / `Ctrl + I` | `⌘B` / `⌘I` | Editör | Kalın / italik |
 
 ### Verilerin
@@ -262,10 +262,10 @@ Gerekenler: Node.js 22, Rust (stable) ve işletim sistemin için [Tauri 2 ön ko
 
 ```bash
 npm install
-npm run tauri dev            # uygulamayı çalıştır
-npm test                     # ön uç testleri (Vitest)
-(cd src-tauri && cargo test) # arka uç testleri (Rust + SQLite)
-npm run tauri build          # geçerli işletim sistemi için kurulumu derle (Windows: NSIS, macOS: DMG)
+npm run tauri dev                               # uygulamayı çalıştır
+npm test                                        # ön uç testleri (Vitest)
+cargo test --manifest-path src-tauri/Cargo.toml # arka uç testleri (Rust + SQLite)
+npm run tauri build                             # geçerli işletim sistemi için kurulumu derle (Windows: NSIS, macOS: DMG)
 ```
 
 macOS'ta Apple Silicon ve Intel için evrensel (Universal) DMG derlemek için:

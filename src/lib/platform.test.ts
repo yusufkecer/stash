@@ -113,9 +113,16 @@ describe("platform utilities", () => {
       expect(globalClipboardShortcutLabel()).toBe("⌃⌥V");
       expect(formatShortcut("Ctrl+K")).toBe("⌘K");
       expect(formatShortcut("Ctrl+M")).toBe("⌘⇧M");
+      expect(formatShortcut("Ctrl + M")).toBe("⌘⇧M");
       expect(formatShortcut("Ctrl+Shift+M")).toBe("⌘⇧M");
       expect(formatShortcut("Ctrl+Shift+N")).toBe("⌃⌥N");
+      expect(formatShortcut("Ctrl + Shift + N")).toBe("⌃⌥N");
       expect(formatShortcut("Alt+Shift+V")).toBe("⌃⌥V");
+      expect(formatShortcut("Alt + Shift + V")).toBe("⌃⌥V");
+      expect(formatShortcut("Ctrl++")).toBe("⌘+");
+      expect(formatShortcut("Ctrl + +")).toBe("⌘+");
+      expect(formatShortcut("Ctrl+Shift++")).toBe("⌘⇧+");
+      expect(formatShortcut("Ctrl+-")).toBe("⌘-");
     });
   });
 });

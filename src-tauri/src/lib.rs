@@ -231,28 +231,35 @@ pub(crate) fn quit_app(app: &tauri::AppHandle) {
     app.exit(0);
 }
 
-/// Builds and attaches the native macOS application menu bar.
-///
-/// - **App menu ("Stash")**: standard macOS Hide/About items plus a custom `Cmd+Q` item wired
-///   to `quit_app` so exiting sets `is_exiting = true` and preserves open notes across restarts.
-/// - **Edit menu ("Edit")**: standard predefined items required for `Cmd+C/V/X/A/Z` in WKWebView.
-/// - **Window menu ("Window")**: `Cmd+W` Close Window (deliberately omitting Minimize so `Cmd+M`
-///   is not intercepted by macOS).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn setup_macos_menu(app: &tauri::App) -> tauri::Result<()> {
+fn macos_menu_labels(locale: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    if locale == "en" {
+        ("Stash", "Quit Stash", "Edit", "Window")
+    } else {
+        ("Stash", "Stash'ten Çık", "Düzenle", "Pencere")
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn build_macos_menu<R: tauri::Runtime, M: Manager<R>>(
+    manager: &M,
+    locale: &str,
+) -> tauri::Result<tauri::menu::Menu<R>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 
-    let about = PredefinedMenuItem::about(app, None, None)?;
-    let sep_app_1 = PredefinedMenuItem::separator(app)?;
-    let hide = PredefinedMenuItem::hide(app, None)?;
-    let hide_others = PredefinedMenuItem::hide_others(app, None)?;
-    let show_all = PredefinedMenuItem::show_all(app, None)?;
-    let sep_app_2 = PredefinedMenuItem::separator(app)?;
-    let app_quit = MenuItem::with_id(app, "app_quit", "Quit Stash", true, Some("CmdOrCtrl+Q"))?;
+    let (app_title, quit_title, edit_title, window_title) = macos_menu_labels(locale);
+
+    let about = PredefinedMenuItem::about(manager, None, None)?;
+    let sep_app_1 = PredefinedMenuItem::separator(manager)?;
+    let hide = PredefinedMenuItem::hide(manager, None)?;
+    let hide_others = PredefinedMenuItem::hide_others(manager, None)?;
+    let show_all = PredefinedMenuItem::show_all(manager, None)?;
+    let sep_app_2 = PredefinedMenuItem::separator(manager)?;
+    let app_quit = MenuItem::with_id(manager, "app_quit", quit_title, true, Some("CmdOrCtrl+Q"))?;
 
     let app_submenu = Submenu::with_items(
-        app,
-        "Stash",
+        manager,
+        app_title,
         true,
         &[
             &about,
@@ -265,25 +272,41 @@ fn setup_macos_menu(app: &tauri::App) -> tauri::Result<()> {
         ],
     )?;
 
-    let undo = PredefinedMenuItem::undo(app, None)?;
-    let redo = PredefinedMenuItem::redo(app, None)?;
-    let sep_edit = PredefinedMenuItem::separator(app)?;
-    let cut = PredefinedMenuItem::cut(app, None)?;
-    let copy = PredefinedMenuItem::copy(app, None)?;
-    let paste = PredefinedMenuItem::paste(app, None)?;
-    let select_all = PredefinedMenuItem::select_all(app, None)?;
+    let undo = PredefinedMenuItem::undo(manager, None)?;
+    let redo = PredefinedMenuItem::redo(manager, None)?;
+    let sep_edit = PredefinedMenuItem::separator(manager)?;
+    let cut = PredefinedMenuItem::cut(manager, None)?;
+    let copy = PredefinedMenuItem::copy(manager, None)?;
+    let paste = PredefinedMenuItem::paste(manager, None)?;
+    let select_all = PredefinedMenuItem::select_all(manager, None)?;
 
     let edit_submenu = Submenu::with_items(
-        app,
-        "Edit",
+        manager,
+        edit_title,
         true,
         &[&undo, &redo, &sep_edit, &cut, &copy, &paste, &select_all],
     )?;
 
-    let close_window = PredefinedMenuItem::close_window(app, None)?;
-    let window_submenu = Submenu::with_items(app, "Window", true, &[&close_window])?;
+    let close_window = PredefinedMenuItem::close_window(manager, None)?;
+    let window_submenu = Submenu::with_items(manager, window_title, true, &[&close_window])?;
 
-    let menu = Menu::with_items(app, &[&app_submenu, &edit_submenu, &window_submenu])?;
+    Menu::with_items(manager, &[&app_submenu, &edit_submenu, &window_submenu])
+}
+
+/// Builds and attaches the native macOS application menu bar.
+///
+/// - **App menu ("Stash")**: standard macOS Hide/About items plus a custom `Cmd+Q` item wired
+///   to `quit_app` so exiting sets `is_exiting = true` and preserves open notes across restarts.
+/// - **Edit menu ("Edit" / "Düzenle")**: standard predefined items required for `Cmd+C/V/X/A/Z` in WKWebView.
+/// - **Window menu ("Window" / "Pencere")**: `Cmd+W` Close Window (deliberately omitting Minimize so `Cmd+M`
+///   is not intercepted by macOS).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn setup_macos_menu(app: &tauri::App) -> tauri::Result<()> {
+    let locale = app
+        .try_state::<AppState>()
+        .map(|s| s.db.get_app_locale())
+        .unwrap_or_else(|| "tr".to_string());
+    let menu = build_macos_menu(app, &locale)?;
     app.set_menu(menu)?;
     app.on_menu_event(|app_handle, event| {
         if event.id() == "app_quit" {
@@ -291,6 +314,19 @@ fn setup_macos_menu(app: &tauri::App) -> tauri::Result<()> {
         }
     });
     Ok(())
+}
+
+pub(crate) fn update_macos_menu_locale(app: &tauri::AppHandle, locale: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(menu) = build_macos_menu(app, locale) {
+            let _ = app.set_menu(menu);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, locale);
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -455,6 +491,7 @@ pub fn run() {
         }
         tauri::RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<AppState>() {
+                state.is_exiting.store(true, Ordering::SeqCst);
                 state.flush_all_window_geometry();
             }
         }
@@ -465,6 +502,18 @@ pub fn run() {
 #[cfg(test)]
 mod migration_tests {
     use super::*;
+
+    #[test]
+    fn macos_menu_labels_match_locale() {
+        assert_eq!(
+            macos_menu_labels("en"),
+            ("Stash", "Quit Stash", "Edit", "Window")
+        );
+        assert_eq!(
+            macos_menu_labels("tr"),
+            ("Stash", "Stash'ten Çık", "Düzenle", "Pencere")
+        );
+    }
 
     fn temp_dirs(tag: &str) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("stash-mig-{tag}-{}", uuid::Uuid::new_v4()));

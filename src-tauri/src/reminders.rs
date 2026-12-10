@@ -82,9 +82,13 @@ pub fn start_reminder_loop(app: AppHandle) {
                     .builder()
                     .title(&display_title)
                     .body(body);
-                #[cfg(not(windows))]
+                #[cfg(target_os = "macos")]
                 {
-                    builder = builder.sound("default");
+                    builder = builder.sound("NSUserNotificationDefaultSoundName");
+                }
+                #[cfg(all(unix, not(target_os = "macos")))]
+                {
+                    builder = builder.sound("message-new-instant");
                 }
                 if let Err(err) = builder.show() {
                     eprintln!("Failed to show reminder notification: {err}");

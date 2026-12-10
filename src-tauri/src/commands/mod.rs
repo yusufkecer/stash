@@ -26,7 +26,11 @@ const DANGEROUS_BUNDLE_EXTENSIONS: &[&str] = &[
     "app",
     "mpkg",
     "pkg",
+    "prefpane",
+    "saver",
     "scptd",
+    "service",
+    "sparsebundle",
     "workflow",
 ];
 
@@ -41,17 +45,22 @@ const DANGEROUS_EXECUTABLE_EXTENSIONS: &[&str] = &[
     "appx",
     "bash",
     "bat",
+    "cdr",
     "chm",
     "cmd",
     "com",
     "command",
     "cpl",
+    "csh",
     "diagcab",
     "dmg",
     "dylib",
     "exe",
+    "fileloc",
+    "fish",
     "gadget",
     "hta",
+    "img",
     "inetloc",
     "inf",
     "ins",
@@ -60,8 +69,10 @@ const DANGEROUS_EXECUTABLE_EXTENSIONS: &[&str] = &[
     "jar",
     "js",
     "jse",
+    "ksh",
     "library-ms",
     "lnk",
+    "mobileconfig",
     "mpkg",
     "msc",
     "msh",
@@ -92,6 +103,8 @@ const DANGEROUS_EXECUTABLE_EXTENSIONS: &[&str] = &[
     "sh",
     "shb",
     "shs",
+    "sparseimage",
+    "tcsh",
     "terminal",
     "tool",
     "url",
@@ -140,7 +153,8 @@ fn is_dangerous_executable_path(path: &Path) -> bool {
     let ext = clean_file_extension(path);
 
     // macOS executable/installer bundles (`.app`, `.scptd`, `.workflow`, `.action`, `.pkg`,
-    // `.mpkg`) are directories on disk and must be flagged before ordinary directories are skipped.
+    // `.mpkg`, `.prefpane`, `.saver`, `.service`, `.sparsebundle`) are directories on disk
+    // and must be flagged before ordinary directories are skipped.
     if let Some(ref ext) = ext {
         if DANGEROUS_BUNDLE_EXTENSIONS.contains(&ext.as_str()) {
             return true;
@@ -158,12 +172,16 @@ fn is_dangerous_executable_path(path: &Path) -> bool {
     }
 
     // On Unix/macOS, also catch extensionless Mach-O/ELF binaries and `chmod +x` scripts.
+    // Restrict to extensionless regular files so documents on FAT32/exFAT/NTFS volumes or
+    // extracted ZIPs (where `.pdf`/`.docx`/`.txt` mount with mode 0755) are not falsely flagged.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(path) {
-            if meta.is_file() && (meta.permissions().mode() & 0o111 != 0) {
-                return true;
+        if path.extension().is_none() {
+            if let Ok(meta) = std::fs::metadata(path) {
+                if meta.is_file() && (meta.permissions().mode() & 0o111 != 0) {
+                    return true;
+                }
             }
         }
     }
@@ -203,7 +221,10 @@ fn validate_local_path(path: &str, allow_executable: bool) -> Result<String, Str
     if !allow_executable
         && (is_dangerous_executable_path(p) || is_dangerous_executable_path(&resolved))
     {
-        return Err("Opening an executable file requires user confirmation".to_string());
+        return Err(
+            "EXECUTABLE_CONFIRMATION_REQUIRED: Opening an executable file requires user confirmation"
+                .to_string(),
+        );
     }
     Ok(trimmed.to_string())
 }
@@ -546,6 +567,7 @@ pub fn set_app_locale(
         .db
         .set_setting(APP_LOCALE_SETTING_KEY, &normalized)?;
     tray::update_tray_locale(&app, &normalized);
+    crate::update_macos_menu_locale(&app, &normalized);
     windows::update_hub_title(&app, &normalized);
     let _ = app.emit("settings:locale-changed", &normalized);
     Ok(normalized)
@@ -1020,6 +1042,10 @@ mod tests {
             "Run.action",
             "Installer.pkg",
             "Suite.mpkg",
+            "Settings.prefpane",
+            "Screen.saver",
+            "Quick.service",
+            "Vault.sparsebundle",
         ] {
             let bundle_dir = root.join(bundle_name);
             std::fs::create_dir_all(&bundle_dir).unwrap();
@@ -1027,23 +1053,36 @@ mod tests {
                 is_dangerous_executable_path(&bundle_dir),
                 "{bundle_name} directory bundle must be flagged"
             );
-            assert!(validate_local_path(&bundle_dir.to_string_lossy(), false).is_err());
+            let err = validate_local_path(&bundle_dir.to_string_lossy(), false).unwrap_err();
+            assert!(
+                err.starts_with("EXECUTABLE_CONFIRMATION_REQUIRED:"),
+                "{bundle_name} error must start with EXECUTABLE_CONFIRMATION_REQUIRED:, got: {err}"
+            );
             assert!(validate_local_path(&bundle_dir.to_string_lossy(), true).is_ok());
         }
 
-        // macOS script, installer, disk image, and web-location extensions
+        // macOS script, installer, disk image, profile, and web/file-location extensions
         for file_name in [
             "run.command",
             "deploy.sh",
             "init.bash",
             "env.zsh",
+            "legacy.csh",
+            "legacy.tcsh",
+            "script.ksh",
+            "prompt.fish",
             "disk.dmg",
+            "archive.sparseimage",
+            "master.cdr",
+            "raw.img",
             "macro.scpt",
             "macro.applescript",
             "profile.terminal",
+            "profile.mobileconfig",
             "helper.tool",
             "site.webloc",
             "mail.inetloc",
+            "shortcut.fileloc",
             "libfoo.dylib",
         ] {
             let f = root.join(file_name);
@@ -1052,11 +1091,16 @@ mod tests {
                 is_dangerous_executable_path(&f),
                 "{file_name} must be flagged as dangerous"
             );
-            assert!(validate_local_path(&f.to_string_lossy(), false).is_err());
+            let err = validate_local_path(&f.to_string_lossy(), false).unwrap_err();
+            assert!(
+                err.starts_with("EXECUTABLE_CONFIRMATION_REQUIRED:"),
+                "{file_name} error must start with EXECUTABLE_CONFIRMATION_REQUIRED:, got: {err}"
+            );
             assert!(validate_local_path(&f.to_string_lossy(), true).is_ok());
         }
 
-        // Unix executable bit (+x) catches extensionless binaries & scripts
+        // Unix executable bit (+x) catches extensionless binaries & scripts without
+        // falsely flagging regular documents (.pdf, .docx, .txt) mounted with 0755 on FAT/exFAT/NTFS
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1067,8 +1111,22 @@ mod tests {
             perms.set_mode(0o755);
             std::fs::set_permissions(&exec_bin, perms).unwrap();
             assert!(is_dangerous_executable_path(&exec_bin));
-            assert!(validate_local_path(&exec_bin.to_string_lossy(), false).is_err());
+            let err = validate_local_path(&exec_bin.to_string_lossy(), false).unwrap_err();
+            assert!(
+                err.starts_with("EXECUTABLE_CONFIRMATION_REQUIRED:"),
+                "extensionless +x error must start with EXECUTABLE_CONFIRMATION_REQUIRED:, got: {err}"
+            );
             assert!(validate_local_path(&exec_bin.to_string_lossy(), true).is_ok());
+
+            // A .pdf with mode 0755 (common on FAT32/exFAT/NTFS USB drives & extracted ZIPs)
+            // MUST be allowed without confirmation
+            let exec_pdf = root.join("report.pdf");
+            std::fs::write(&exec_pdf, b"%PDF-1.7\n").unwrap();
+            let mut perms = std::fs::metadata(&exec_pdf).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&exec_pdf, perms).unwrap();
+            assert!(!is_dangerous_executable_path(&exec_pdf));
+            assert!(validate_local_path(&exec_pdf.to_string_lossy(), false).is_ok());
 
             let non_exec = root.join("plain-readme");
             std::fs::write(&non_exec, b"hello").unwrap();
@@ -1086,7 +1144,8 @@ mod tests {
             // A POSIX filename with `:` AND a dangerous extension is still caught
             let colon_sh = root.join("foo:bar.sh");
             std::fs::write(&colon_sh, b"echo hi").unwrap();
-            assert!(validate_local_path(&colon_sh.to_string_lossy(), false).is_err());
+            let err = validate_local_path(&colon_sh.to_string_lossy(), false).unwrap_err();
+            assert!(err.starts_with("EXECUTABLE_CONFIRMATION_REQUIRED:"));
             assert!(validate_local_path(&colon_sh.to_string_lossy(), true).is_ok());
         }
 

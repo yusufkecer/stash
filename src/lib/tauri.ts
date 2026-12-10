@@ -4,7 +4,9 @@ import {
   availableMonitors,
   cursorPosition,
   getCurrentWindow,
+  LogicalPosition,
   PhysicalPosition,
+  primaryMonitor,
 } from "@tauri-apps/api/window";
 
 import { countNoteChecklistProgress } from "./checklist";
@@ -918,7 +920,7 @@ export const stashApi = {
   async openBackupsFolder(): Promise<string> {
     if (!isTauriRuntime()) {
       return isMacOS()
-        ? "~/Library/Application Support/com.stash.notes/backups"
+        ? "~/Library/Application Support/Stash/backups"
         : "%APPDATA%/Stash/backups";
     }
     return invoke<string>("open_backups_folder");
@@ -947,37 +949,92 @@ export const stashApi = {
     await getCurrentWindow().startResizeDragging(direction);
   },
 
-  /** Cursor position in physical pixels (global desktop space). */
+  /**
+   * Cursor position in global desktop coordinates:
+   * - macOS: logical points (dividing tao's cursorPosition() by the primary monitor's scaleFactor).
+   * - Windows/Linux: physical pixels.
+   */
   async getCursorPosition(): Promise<{ x: number; y: number } | null> {
     if (!isTauriRuntime()) return null;
     const p = await cursorPosition();
+    if (isMacOS()) {
+      const primary = await primaryMonitor().catch(() => null);
+      const scale =
+        primary?.scaleFactor && primary.scaleFactor > 0
+          ? primary.scaleFactor
+          : window.devicePixelRatio || 1;
+      return { x: p.x / scale, y: p.y / scale };
+    }
     return { x: p.x, y: p.y };
   },
 
-  /** This window's outer top-left corner in physical pixels. */
+  /**
+   * This window's outer top-left corner in global desktop coordinates
+   * (logical points on macOS; physical pixels on Windows/Linux).
+   */
   async getWindowPhysicalPosition(): Promise<{ x: number; y: number } | null> {
     if (!isTauriRuntime()) return null;
-    const p = await getCurrentWindow().outerPosition();
+    const win = getCurrentWindow();
+    const p = await win.outerPosition();
+    if (isMacOS()) {
+      const rawScale = await win
+        .scaleFactor()
+        .catch(() => window.devicePixelRatio || 1);
+      const scale = rawScale > 0 ? rawScale : 1;
+      return { x: p.x / scale, y: p.y / scale };
+    }
     return { x: p.x, y: p.y };
   },
 
   async setWindowPhysicalPosition(x: number, y: number): Promise<void> {
     if (!isTauriRuntime()) return;
-    await getCurrentWindow().setPosition(new PhysicalPosition(Math.round(x), Math.round(y)));
+    const win = getCurrentWindow();
+    if (isMacOS()) {
+      await win.setPosition(new LogicalPosition(Math.round(x), Math.round(y)));
+      return;
+    }
+    await win.setPosition(new PhysicalPosition(Math.round(x), Math.round(y)));
   },
 
-  /** Every monitor's bounds in physical pixels (preferring workArea to exclude menu bar/dock/taskbar). */
+  /**
+   * Every monitor's full bounds and usable workArea in global desktop coordinates:
+   * - macOS: unified AppKit logical points (`scaleFactor: 1`) so mixed-DPI monitors align seamlessly.
+   * - Windows/Linux: physical pixels with each monitor's `scaleFactor`.
+   */
   async getMonitorRects(): Promise<ScreenRect[]> {
     if (!isTauriRuntime()) return [];
     const monitors = await availableMonitors();
+    const mac = isMacOS();
     return monitors.map((m) => {
+      const rawScale = m.scaleFactor && m.scaleFactor > 0 ? m.scaleFactor : 1;
       const area = m.workArea ?? { position: m.position, size: m.size };
+      if (mac) {
+        return {
+          x: m.position.x / rawScale,
+          y: m.position.y / rawScale,
+          width: m.size.width / rawScale,
+          height: m.size.height / rawScale,
+          workArea: {
+            x: area.position.x / rawScale,
+            y: area.position.y / rawScale,
+            width: area.size.width / rawScale,
+            height: area.size.height / rawScale,
+          },
+          scaleFactor: 1,
+        };
+      }
       return {
-        x: area.position.x,
-        y: area.position.y,
-        width: area.size.width,
-        height: area.size.height,
-        scaleFactor: m.scaleFactor ?? 1,
+        x: m.position.x,
+        y: m.position.y,
+        width: m.size.width,
+        height: m.size.height,
+        workArea: {
+          x: area.position.x,
+          y: area.position.y,
+          width: area.size.width,
+          height: area.size.height,
+        },
+        scaleFactor: rawScale,
       };
     });
   },

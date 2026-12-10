@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Hash, X } from "lucide-react";
 
 import { foldForMatch, getMessages, type AppLocale } from "@/lib/i18n";
+import { isSecondaryClick } from "@/lib/platform";
 import { normalizeTagClient } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
 
@@ -158,6 +159,7 @@ export function NoteTagsBar({
                   key={sug}
                   type="button"
                   onMouseDown={(e) => {
+                    if (isSecondaryClick(e)) return;
                     e.preventDefault();
                     addTag(sug);
                   }}

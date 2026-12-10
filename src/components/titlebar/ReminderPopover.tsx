@@ -81,7 +81,7 @@ export function ReminderPopover({
   return (
     <div
       ref={ref}
-      className={`absolute right-2.5 z-50 w-64 min-w-[15rem] max-w-[calc(100%-1.25rem)] rounded-xl p-3 shadow-xl select-none ${
+      className={`absolute right-2.5 z-50 w-64 max-w-[calc(100%-1.25rem)] rounded-xl p-3 shadow-xl select-none ${
         docked ? "top-2" : "top-10"
       }`}
       style={{

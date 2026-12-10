@@ -154,6 +154,9 @@ export function NoteApp() {
   const revealedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const opacityTimerRef = useRef<number | null>(null);
+  const fontScaleTimerRef = useRef<number | null>(null);
+  const pendingFontScaleRef = useRef<number | null>(null);
+  const fontScaleRef = useRef(1.0);
   const zoomToastTimerRef = useRef<number | null>(null);
   const pendingSaveRef = useRef<PendingSave | null>(null);
   const pendingTabSwitchRef = useRef<string | null>(null);
@@ -176,6 +179,15 @@ export function NoteApp() {
     const recentLocalEdit = Date.now() - lastLocalEditRef.current < 800;
     const latestBody = latestBodyRef.current;
     const lockedTabId = pendingTabSwitchRef.current;
+
+    if (
+      fontScaleTimerRef.current === null &&
+      Math.abs(
+        incoming.window.font_scale - Number(fontScaleRef.current.toFixed(2))
+      ) > 0.001
+    ) {
+      fontScaleRef.current = incoming.window.font_scale;
+    }
 
     const effectiveActiveTabId =
       lockedTabId && incoming.tabs.some((tab) => tab.id === lockedTabId)
@@ -243,7 +255,19 @@ export function NoteApp() {
     });
   }, []);
 
+  const flushPendingFontScale = useCallback(() => {
+    if (fontScaleTimerRef.current) {
+      window.clearTimeout(fontScaleTimerRef.current);
+      fontScaleTimerRef.current = null;
+    }
+    const scaleToSave = pendingFontScaleRef.current;
+    if (scaleToSave === null) return;
+    pendingFontScaleRef.current = null;
+    void stashApi.updateStyle(noteIdRef.current, { font_scale: scaleToSave });
+  }, []);
+
   const flushPendingSave = useCallback(async () => {
+    flushPendingFontScale();
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -262,7 +286,7 @@ export function NoteApp() {
     } catch (err) {
       console.error("Kaydetme hatası:", err);
     }
-  }, []);
+  }, [flushPendingFontScale]);
 
   // Load initial note & subscribe to backend updates
   useEffect(() => {
@@ -274,6 +298,7 @@ export function NoteApp() {
       .then((loaded) => {
         if (!active) return;
         noteIdRef.current = loaded.id;
+        fontScaleRef.current = loaded.window.font_scale;
         const firstActive =
           loaded.tabs.find((tab) => tab.id === loaded.active_tab_id) ??
           loaded.tabs[0];
@@ -405,34 +430,51 @@ export function NoteApp() {
 
   const handleFontScaleChange = useCallback(
     (nextScale: number) => {
-      const clamped = Math.min(1.75, Math.max(0.75, +nextScale.toFixed(2)));
+      const rawClamped = Math.min(1.75, Math.max(0.75, nextScale));
+      fontScaleRef.current = rawClamped;
+      const clamped = +rawClamped.toFixed(2);
       setNote((prev) =>
-        prev
+        prev && prev.window.font_scale !== clamped
           ? { ...prev, window: { ...prev.window, font_scale: clamped } }
           : prev
       );
       showZoomFeedback(clamped);
-      void stashApi.updateStyle(noteIdRef.current, { font_scale: clamped });
+      pendingFontScaleRef.current = clamped;
+      if (fontScaleTimerRef.current) {
+        window.clearTimeout(fontScaleTimerRef.current);
+      }
+      fontScaleTimerRef.current = window.setTimeout(() => {
+        fontScaleTimerRef.current = null;
+        const scaleToSave = pendingFontScaleRef.current;
+        pendingFontScaleRef.current = null;
+        if (scaleToSave !== null) {
+          void stashApi.updateStyle(noteIdRef.current, {
+            font_scale: scaleToSave,
+          });
+        }
+      }, 120);
     },
     [showZoomFeedback]
   );
 
-  // Non-passive wheel listener for smooth Ctrl+Scroll zoom without triggering WebView2 zoom
-  const fontScaleRef = useRef(1.0);
-  fontScaleRef.current = note?.window.font_scale ?? 1.0;
-
+  // Non-passive wheel listener for smooth Ctrl/Cmd+Scroll & trackpad pinch zoom without WebView zoom
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0) return;
       const mac = isMacOS();
       if (!e.ctrlKey && !(mac && e.metaKey)) return;
       e.preventDefault();
-      // macOS trackpad pinch-to-zoom sends wheel events with ctrlKey=true and small deltaY values
-      const delta =
-        mac && e.ctrlKey && !e.metaKey
-          ? Math.max(-0.06, Math.min(0.06, -e.deltaY * 0.005))
-          : e.deltaY < 0
-            ? 0.08
-            : -0.08;
+      // macOS trackpad pinch-to-zoom sends wheel events with ctrlKey=true and small deltaY values;
+      // macOS trackpad Cmd+Scroll also sends pixel-mode events with small deltaY values.
+      const isSmoothTrackpad =
+        mac &&
+        ((e.ctrlKey && !e.metaKey) ||
+          (e.metaKey && e.deltaMode === 0 && Math.abs(e.deltaY) < 40));
+      const delta = isSmoothTrackpad
+        ? Math.max(-0.06, Math.min(0.06, -e.deltaY * 0.005))
+        : e.deltaY < 0
+          ? 0.08
+          : -0.08;
       if (delta === 0) return;
       handleFontScaleChange(fontScaleRef.current + delta);
     };
@@ -729,19 +771,24 @@ export function NoteApp() {
       } else if (primary && !e.shiftKey && !e.altKey && k === "n") {
         e.preventDefault();
         void stashApi.createNote();
-      } else if (primary && !e.altKey && k === "l") {
+      } else if (primary && !e.shiftKey && !e.altKey && k === "l") {
         e.preventDefault();
         void stashApi
           .setLocked(current.id, !current.window.is_locked)
           .then(mergeServerNote);
-      } else if (primary && !e.altKey && k === "m") {
+      } else if (
+        primary &&
+        !e.altKey &&
+        k === "m" &&
+        (isMacOS() ? e.shiftKey : !e.shiftKey)
+      ) {
         e.preventDefault();
         if (current.window.dock_side) {
           tuckToEdge();
           return;
         }
         void setCollapsedAnimated(!current.window.is_collapsed);
-      } else if (primary && !e.altKey && e.key === "0") {
+      } else if (primary && !e.shiftKey && !e.altKey && e.key === "0") {
         e.preventDefault();
         handleFontScaleChange(1.0);
       } else if (primary && !e.altKey && (e.key === "+" || e.key === "=")) {

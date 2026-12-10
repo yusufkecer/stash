@@ -75,24 +75,37 @@ const EXECUTABLE_EXTENSIONS = new Set([
   "wsc",
   "wsf",
   "wsh",
-  // macOS executables, app bundles, installers & scripts
+  // macOS executables, app bundles, installers, disk images & scripts
   "app",
   "command",
   "sh",
   "zsh",
   "bash",
+  "csh",
+  "tcsh",
+  "ksh",
+  "fish",
   "pkg",
   "mpkg",
   "dmg",
+  "sparseimage",
+  "sparsebundle",
+  "cdr",
+  "img",
   "scpt",
   "scptd",
   "applescript",
   "workflow",
   "action",
+  "prefpane",
+  "saver",
+  "service",
   "terminal",
   "tool",
   "webloc",
   "inetloc",
+  "fileloc",
+  "mobileconfig",
   "dylib",
 ]);
 
@@ -104,6 +117,10 @@ const BUNDLE_EXECUTABLE_EXTENSIONS = new Set([
   "action",
   "pkg",
   "mpkg",
+  "prefpane",
+  "saver",
+  "service",
+  "sparsebundle",
 ]);
 
 /**
@@ -117,25 +134,28 @@ export function deriveDisplayNameFromPath(rawPath: string): string {
   return segments[segments.length - 1] || cleaned;
 }
 
-export function isExecutablePath(path: string, isDir = false): boolean {
-  const trimmed = path.trim();
-  const base = deriveDisplayNameFromPath(trimmed);
-  // Only strip NTFS alternate data stream suffixes (e.g. `payload.exe::$DATA`) on
-  // Windows-style paths so a POSIX/macOS filename containing `:` (e.g. `foo:bar.sh`)
-  // cannot bypass extension checks.
-  const isWindowsStylePath =
-    /^[a-zA-Z]:[\\/]/.test(trimmed) ||
-    trimmed.startsWith("\\\\") ||
-    trimmed.includes("\\");
-  const withoutAds = isWindowsStylePath ? (base.split(":")[0] ?? base) : base;
-  const cleaned = withoutAds.replace(/[. ]+$/, "");
+function hasDangerousExtension(name: string, isDir: boolean): boolean {
+  const cleaned = name.replace(/[. ]+$/, "");
   const dotIdx = cleaned.lastIndexOf(".");
   if (dotIdx < 0) return false;
   const ext = cleaned.slice(dotIdx + 1).toLowerCase();
-  if (isDir) {
-    return BUNDLE_EXECUTABLE_EXTENSIONS.has(ext);
+  return isDir
+    ? BUNDLE_EXECUTABLE_EXTENSIONS.has(ext)
+    : EXECUTABLE_EXTENSIONS.has(ext);
+}
+
+export function isExecutablePath(path: string, isDir = false): boolean {
+  const trimmed = path.trim();
+  const base = deriveDisplayNameFromPath(trimmed);
+  if (hasDangerousExtension(base, isDir)) return true;
+  // Strip NTFS alternate data stream suffixes (e.g. `payload.exe::$DATA`) only when
+  // the path is not POSIX-absolute (`/...`) so paths like `/tmp/a\b:evil.sh` never
+  // get truncated while relative Windows ADS (`payload.exe::$DATA`) are still caught.
+  if (!trimmed.startsWith("/") && base.includes(":")) {
+    const withoutAds = base.split(":")[0] ?? base;
+    if (hasDangerousExtension(withoutAds, isDir)) return true;
   }
-  return EXECUTABLE_EXTENSIONS.has(ext);
+  return false;
 }
 
 function getFileIcon(name: string, isDir: boolean) {
@@ -196,14 +216,31 @@ function FileChipView({ node }: NodeViewProps) {
     e.preventDefault();
     e.stopPropagation();
     if (!path.trim()) return;
+    const confirmOpen = () => {
+      const loc = document.documentElement.lang === "en" ? "en" : "tr";
+      return window.confirm(getMessages(loc).confirmExecutable(path));
+    };
     let allowExecutable = false;
     if (isExecutablePath(path, isDir)) {
-      const loc = document.documentElement.lang === "en" ? "en" : "tr";
-      const ok = window.confirm(getMessages(loc).confirmExecutable(path));
-      if (!ok) return;
+      if (!confirmOpen()) return;
       allowExecutable = true;
     }
-    void stashApi.openExternalPath(path, allowExecutable);
+    void stashApi.openExternalPath(path, allowExecutable).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err ?? "");
+      if (
+        !allowExecutable &&
+        (msg.includes("EXECUTABLE_CONFIRMATION_REQUIRED") ||
+          msg.toLowerCase().includes("requires user confirmation"))
+      ) {
+        if (confirmOpen()) {
+          void stashApi.openExternalPath(path, true).catch((retryErr) => {
+            console.error("Dosya açılamadı:", retryErr);
+          });
+        }
+        return;
+      }
+      console.error("Dosya açılamadı:", err);
+    });
   };
 
   return (

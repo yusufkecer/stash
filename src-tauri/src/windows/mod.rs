@@ -43,12 +43,16 @@ pub fn apply_window_vibrancy(window: &WebviewWindow) {
 
     #[cfg(target_os = "macos")]
     {
-        let _ = window_vibrancy::apply_vibrancy(
-            window,
-            window_vibrancy::NSVisualEffectMaterial::HudWindow,
-            None,
-            Some(10.0),
-        );
+        let win = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            while matches!(window_vibrancy::clear_vibrancy(&win), Ok(true)) {}
+            let _ = window_vibrancy::apply_vibrancy(
+                &win,
+                window_vibrancy::NSVisualEffectMaterial::HudWindow,
+                Some(window_vibrancy::NSVisualEffectState::Active),
+                Some(8.0),
+            );
+        });
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -109,7 +113,10 @@ pub fn set_window_backdrop(window: &WebviewWindow, glass: bool, shadow: bool) {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = window_vibrancy::clear_vibrancy(window);
+        let win = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            while matches!(window_vibrancy::clear_vibrancy(&win), Ok(true)) {}
+        });
     }
 }
 
@@ -314,17 +321,20 @@ pub fn tab_position(side: DockSide, monitor: (f64, f64, f64, f64), along: f64) -
     }
 }
 
-/// The monitor a docked note's edge tab sits on, in logical px.
+/// The monitor a docked note's edge tab sits on, in logical px (work area).
+/// Ownership is matched against each monitor's full logical bounds so tabs sitting in a
+/// secondary monitor's menu bar / Dock / taskbar band stay on that monitor.
 fn dock_monitor_rect(app: &AppHandle, note: &NoteRecord) -> (f64, f64, f64, f64) {
     let (tab_w, tab_h) = tab_size(note.window.dock_side.unwrap_or(DockSide::Right));
     let cx = note.window.x + tab_w * 0.5;
     let cy = note.window.y + tab_h * 0.5;
     if let Ok(monitors) = app.available_monitors() {
-        if let Some(m) = monitors.iter().find(|m| {
-            let (mx, my, mw, mh) = monitor_logical_rect(m);
-            cx >= mx && cx < mx + mw && cy >= my && cy < my + mh
-        }) {
-            return monitor_logical_rect(m);
+        let rects: Vec<_> = monitors
+            .iter()
+            .map(|m| (monitor_full_logical_rect(m), monitor_logical_rect(m)))
+            .collect();
+        if let Some(work) = find_monitor_work_area_for_point(&rects, cx, cy, false) {
+            return work;
         }
     }
     app.primary_monitor()
@@ -637,6 +647,22 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) -> bool {
     true
 }
 
+/// Full logical bounds of a monitor (including menu bar, Dock, and taskbar) used for
+/// determining which display owns a coordinate.
+fn monitor_full_logical_rect(m: &Monitor) -> (f64, f64, f64, f64) {
+    let scale = m.scale_factor();
+    let pos = m.position();
+    let size = m.size();
+    (
+        pos.x as f64 / scale,
+        pos.y as f64 / scale,
+        size.width as f64 / scale,
+        size.height as f64 / scale,
+    )
+}
+
+/// Usable logical work area of a monitor (excluding menu bar, Dock, and taskbar) used for
+/// window clamping, placement, and edge docking.
 fn monitor_logical_rect(m: &Monitor) -> (f64, f64, f64, f64) {
     let scale = m.scale_factor();
     let work = m.work_area();
@@ -648,32 +674,69 @@ fn monitor_logical_rect(m: &Monitor) -> (f64, f64, f64, f64) {
     )
 }
 
-/// Multi-monitor aware clamping: preserves positions on secondary displays and
-/// only pulls windows back to the primary monitor if their previous display was disconnected.
-fn clamp_bounds_to_monitor(app: &AppHandle, x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
+/// Finds the work-area rect of the monitor whose full logical bounds contain `(cx, cy)`.
+fn find_monitor_work_area_for_point(
+    monitors: &[((f64, f64, f64, f64), (f64, f64, f64, f64))],
+    cx: f64,
+    cy: f64,
+    inclusive_max: bool,
+) -> Option<(f64, f64, f64, f64)> {
+    monitors.iter().find_map(|&(full, work)| {
+        let (mx, my, mw, mh) = full;
+        let inside = if inclusive_max {
+            cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh
+        } else {
+            cx >= mx && cx < mx + mw && cy >= my && cy < my + mh
+        };
+        inside.then_some(work)
+    })
+}
+
+fn clamp_bounds_with_monitors(
+    monitors: &[((f64, f64, f64, f64), (f64, f64, f64, f64))],
+    primary_work: Option<(f64, f64, f64, f64)>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> (f64, f64) {
     let cx = x + width * 0.5;
     let cy = y + height * 0.5;
+    let target_work =
+        find_monitor_work_area_for_point(monitors, cx, cy, true).or(primary_work);
 
-    let target_monitor = app
-        .available_monitors()
-        .ok()
-        .and_then(|monitors| {
-            monitors.into_iter().find(|m| {
-                let (mx, my, mw, mh) = monitor_logical_rect(m);
-                cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh
-            })
-        })
-        .or_else(|| app.primary_monitor().ok().flatten());
-
-    let Some(monitor) = target_monitor else {
+    let Some((mx, my, mw, mh)) = target_work else {
         return (x.max(0.0), y.max(0.0));
     };
 
-    let (mx, my, mw, mh) = monitor_logical_rect(&monitor);
     let max_x = (mx + mw - width.min(mw)).max(mx);
     let max_y = (my + mh - height.min(mh)).max(my);
 
     (x.clamp(mx, max_x), y.clamp(my, max_y))
+}
+
+/// Multi-monitor aware clamping: preserves positions on secondary displays (even if a window's
+/// saved centre lies in that display's menu bar / Dock / taskbar band) and only pulls windows
+/// back to the primary monitor if their previous display was disconnected.
+fn clamp_bounds_to_monitor(app: &AppHandle, x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
+    let rects: Vec<_> = app
+        .available_monitors()
+        .ok()
+        .map(|monitors| {
+            monitors
+                .iter()
+                .map(|m| (monitor_full_logical_rect(m), monitor_logical_rect(m)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let primary_work = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .as_ref()
+        .map(monitor_logical_rect);
+
+    clamp_bounds_with_monitors(&rects, primary_work, x, y, width, height)
 }
 
 pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String> {
@@ -1515,11 +1578,12 @@ fn find_monitor_rect_for_note(app: &AppHandle, note: &NoteRecord, win: Option<&W
     let cx = note.window.x + note.window.width.max(MIN_NOTE_WIDTH) * 0.5;
     let cy = note.window.y + note.window.height.max(MIN_NOTE_HEIGHT) * 0.5;
     if let Ok(monitors) = app.available_monitors() {
-        if let Some(m) = monitors.into_iter().find(|m| {
-            let (mx, my, mw, mh) = monitor_logical_rect(m);
-            cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh
-        }) {
-            return monitor_logical_rect(&m);
+        let rects: Vec<_> = monitors
+            .iter()
+            .map(|m| (monitor_full_logical_rect(m), monitor_logical_rect(m)))
+            .collect();
+        if let Some(work) = find_monitor_work_area_for_point(&rects, cx, cy, true) {
+            return work;
         }
     }
 
@@ -1883,5 +1947,64 @@ mod reopen_tests {
             flush_with_edge(DockSide::Top, (500.0, 90.0, 340.0, 360.0), work_area),
             (500.0, 38.0)
         );
+    }
+
+    #[test]
+    fn secondary_monitor_ownership_uses_full_bounds_and_clamps_to_work_area() {
+        use super::{clamp_bounds_with_monitors, find_monitor_work_area_for_point};
+
+        let primary_full = (0.0, 0.0, 1440.0, 900.0);
+        let primary_work = (0.0, 38.0, 1440.0, 812.0);
+        // Secondary display to the right with a 25pt menu bar at top and 60pt Dock/taskbar at bottom
+        let secondary_full = (1440.0, 0.0, 1920.0, 1080.0);
+        let secondary_work = (1440.0, 25.0, 1920.0, 995.0);
+        let monitors = [(primary_full, primary_work), (secondary_full, secondary_work)];
+
+        // Point inside secondary's top menu bar strip (outside secondary_work, inside secondary_full)
+        assert_eq!(
+            find_monitor_work_area_for_point(&monitors, 2000.0, 12.0, false),
+            Some(secondary_work)
+        );
+
+        // Point inside secondary's bottom Dock/taskbar strip (y = 1050 > 25 + 995 = 1020)
+        assert_eq!(
+            find_monitor_work_area_for_point(&monitors, 2000.0, 1050.0, true),
+            Some(secondary_work)
+        );
+
+        // Clamping a collapsed pill whose centre sits in secondary's top menu bar strip
+        // stays on secondary and clamps to secondary_work.y (25.0), never teleporting to primary
+        let (cx, cy) = clamp_bounds_with_monitors(
+            &monitors,
+            Some(primary_work),
+            1800.0,
+            0.0,
+            204.0,
+            40.0,
+        );
+        assert_eq!((cx, cy), (1800.0, 25.0));
+
+        // Clamping a note whose centre sits in secondary's bottom Dock/taskbar strip
+        // stays on secondary and clamps inside secondary_work
+        let (cx, cy) = clamp_bounds_with_monitors(
+            &monitors,
+            Some(primary_work),
+            1800.0,
+            1030.0,
+            340.0,
+            40.0,
+        );
+        assert_eq!((cx, cy), (1800.0, 980.0));
+
+        // Disconnected third monitor falls back to primary's work_area
+        let (cx, cy) = clamp_bounds_with_monitors(
+            &monitors,
+            Some(primary_work),
+            4000.0,
+            200.0,
+            340.0,
+            360.0,
+        );
+        assert_eq!((cx, cy), (1100.0, 200.0));
     }
 }
