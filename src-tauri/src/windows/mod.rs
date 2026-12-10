@@ -87,87 +87,6 @@ pub fn set_window_transitions(window: &WebviewWindow, enabled: bool) {
 /// The glass (acrylic) and the system shadow behind a window, each on or off.
 pub fn set_window_backdrop(window: &WebviewWindow, glass: bool, shadow: bool) {
     let _ = window.set_shadow(shadow);
-    set_window_glass_only(window, glass);
-}
-
-/// Like `set_window_backdrop`, but what the window shows stays exactly where it was (see
-/// `set_shadow_keeping_page`). Call it on the main thread.
-pub fn set_window_backdrop_in_place(window: &WebviewWindow, glass: bool, shadow: bool) {
-    set_shadow_keeping_page(window, shadow);
-    set_window_glass_only(window, glass);
-}
-
-/// Turns the system shadow on or off, leaving the window's page exactly where it was on
-/// screen. On Windows the shadow comes with the window's invisible resize frame: switched on
-/// its own, the window kept its outer edges and its page grew or shrank by that frame (a
-/// folding note jumped wider for a moment, and a pill sized before its shadow came back
-/// ended up a frame smaller, its title and buttons off-centre). The window is moved and
-/// sized around the page again right after. On the main thread both steps happen before
-/// the window is next drawn.
-fn set_shadow_keeping_page(window: &WebviewWindow, shadow: bool) {
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
-        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetClientRect, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-            SWP_NOZORDER,
-        };
-
-        /// The page's rectangle on screen, unless it has no size (a minimized window).
-        fn page_rect(hwnd: HWND) -> Option<RECT> {
-            let mut size = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            let mut origin = POINT { x: 0, y: 0 };
-            // SAFETY: a live window handle, and out-pointers to locals
-            let ok = unsafe {
-                GetClientRect(hwnd, &mut size) != 0 && ClientToScreen(hwnd, &mut origin) != 0
-            };
-            (ok && size.right > 0 && size.bottom > 0).then(|| RECT {
-                left: origin.x,
-                top: origin.y,
-                right: origin.x + size.right,
-                bottom: origin.y + size.bottom,
-            })
-        }
-
-        if let Ok(handle) = window.hwnd() {
-            let hwnd = handle.0 as HWND;
-            let before = page_rect(hwnd);
-            let _ = window.set_shadow(shadow);
-            let (Some(before), Some(after)) = (before, page_rect(hwnd)) else {
-                return;
-            };
-            let unchanged = before.left == after.left
-                && before.top == after.top
-                && before.right == after.right
-                && before.bottom == after.bottom;
-            let mut outer = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            // SAFETY: a live window handle, and an out-pointer to a local
-            if unchanged || unsafe { GetWindowRect(hwnd, &mut outer) } == 0 {
-                return;
-            }
-            // The frame around the page now, put back around the page as it was
-            let (left, top) = (after.left - outer.left, after.top - outer.top);
-            let (right, bottom) = (outer.right - after.right, outer.bottom - after.bottom);
-            // SAFETY: a live window handle; no other window is referred to (no z-order change)
-            let _ = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    std::ptr::null_mut(),
-                    before.left - left,
-                    before.top - top,
-                    before.right - before.left + left + right,
-                    before.bottom - before.top + top + bottom,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-                )
-            };
-            return;
-        }
-    }
-    let _ = window.set_shadow(shadow);
-}
-
-fn set_window_glass_only(window: &WebviewWindow, glass: bool) {
     if glass {
         apply_window_vibrancy(window);
         return;
@@ -191,10 +110,9 @@ pub fn window_wants_shadow(window: &NoteWindowState) -> bool {
 }
 
 /// Turns a note window's glass and shadow on as far as its note may have them (see
-/// `window_wants_glass`), or off; with `keep_shadow` only the glass goes. The note stays
-/// exactly where it is as its shadow comes or goes (`set_shadow_keeping_page`; called on
-/// the main thread). A note that cannot be read gets no glass, so a pill never gets its pale
-/// corners back.
+/// `window_wants_glass`), or off; with `keep_shadow` only the glass goes (turning the
+/// shadow off and on shifts the window's content by a pixel for a moment). A note that cannot
+/// be read gets no glass, so a pill never gets its pale corners back.
 pub fn set_note_window_glass(
     app: &AppHandle,
     window: &WebviewWindow,
@@ -202,7 +120,7 @@ pub fn set_note_window_glass(
     keep_shadow: bool,
 ) {
     let Some(id) = window.label().strip_prefix("note-") else {
-        set_window_backdrop_in_place(window, enabled, enabled || keep_shadow);
+        set_window_backdrop(window, enabled, enabled || keep_shadow);
         return;
     };
     let note = app
@@ -212,7 +130,7 @@ pub fn set_note_window_glass(
         Some(note) => (window_wants_glass(&note.window), window_wants_shadow(&note.window)),
         None => (false, true),
     };
-    set_window_backdrop_in_place(window, enabled && glass, (enabled || keep_shadow) && shadow);
+    set_window_backdrop(window, enabled && glass, (enabled || keep_shadow) && shadow);
 }
 
 /// Where every window's WebView keeps its browser data: `%LOCALAPPDATA%\Stash`, under the
@@ -1230,50 +1148,42 @@ pub fn set_note_collapsed(
 
     state.db.update_window_state(note_id, &record.window)?;
 
-    // The shadow belongs to the whole window, not to what is drawn in it: while the note
-    // folds into its pill or unfolds out of it, a shadow would outline the empty rest of
-    // the window. The note window turns it off for the fold; the pill gets it back here
-    // once the window is pill-sized, and an unfolded note once its unfold has played.
-    // All on the main thread, in one go: the shadow changes in place (see
-    // `set_shadow_keeping_page`) and nothing else gets drawn in between.
+    // A note on screen is hidden while its window changes shape and shown again once its
+    // page has drawn the pill (or the note): Windows fades it out and back in whole, glass,
+    // shadow, rounded corners and note together, as when it docks or detaches. A fold played
+    // inside the window left the shadow outlining the empty rest of the window, and turning
+    // the shadow off for it made the window jump (the shadow comes with the window's frame).
     if let Some(win) = win {
-        let main = win.clone();
-        let _ = main.run_on_main_thread(move || {
-            resize_for_collapse(&win, collapsed, target_width, target_height)
-        });
+        let shown = win.is_visible().unwrap_or(false);
+        if shown {
+            let _ = win.hide();
+        }
+        if collapsed {
+            let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
+                COLLAPSED_WIDTH,
+                COLLAPSED_HEIGHT,
+            ))));
+            let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
+            let _ = win.set_resizable(false);
+        } else {
+            let _ = win.set_resizable(true);
+            let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
+                MIN_NOTE_WIDTH,
+                MIN_NOTE_HEIGHT,
+            ))));
+            let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
+        }
+        // While hidden: the pill has a shadow but no glass, the note both
+        set_window_backdrop(&win, window_wants_glass(&record.window), true);
+        if shown {
+            set_window_transitions(&win, true);
+            // The page shows it (`reveal_window`) once it has drawn its new shape
+            schedule_reveal_fallback(app, label, true);
+        }
     }
 
     emit_note_updated(app, &record);
     Ok(record)
-}
-
-/// Sizes a note's window for its pill or back for the note (see `set_note_collapsed`).
-fn resize_for_collapse(
-    win: &WebviewWindow,
-    collapsed: bool,
-    target_width: f64,
-    target_height: f64,
-) {
-    if collapsed {
-        let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
-            COLLAPSED_WIDTH,
-            COLLAPSED_HEIGHT,
-        ))));
-        let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
-        let _ = win.set_resizable(false);
-        // The pill has a shadow but no glass
-        set_window_backdrop_in_place(win, false, true);
-    } else {
-        // Grown before the note unfolds into it: no shadow until the note window puts
-        // the glass back (`set_note_window_glass`)
-        set_window_backdrop_in_place(win, false, false);
-        let _ = win.set_resizable(true);
-        let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(
-            MIN_NOTE_WIDTH,
-            MIN_NOTE_HEIGHT,
-        ))));
-        let _ = win.set_size(Size::Logical(LogicalSize::new(target_width, target_height)));
-    }
 }
 
 pub fn set_note_docked(
