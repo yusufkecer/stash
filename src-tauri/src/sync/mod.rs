@@ -270,7 +270,7 @@ impl LocalStore for DbLocal<'_> {
         if current.as_deref() != expected {
             return Ok(false);
         }
-        let mut record = note.to_record(existing.as_ref(), dir);
+        let mut record = note.to_record(existing.as_ref(), dir, &crate::models::utc_now_iso());
         // Tab ids are unique across all notes: one already used by another note here (a
         // note copied by hand in the repo) gets a fresh id instead of failing the write
         for tab in &mut record.tabs {

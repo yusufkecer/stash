@@ -122,8 +122,14 @@ impl SyncNote {
 
     /// This note as a local record. `existing` is the note as this computer has it, if it
     /// has it: its window, the tab it shows and whether its reminder already went off are
-    /// this computer's own and are kept. A note new here arrives closed.
-    pub fn to_record(&self, existing: Option<&NoteRecord>, attachments_dir: &Path) -> NoteRecord {
+    /// this computer's own and are kept. A note new here arrives closed, and a reminder whose
+    /// time had passed by `now` arrives as gone off (see `reminder_already_due`).
+    pub fn to_record(
+        &self,
+        existing: Option<&NoteRecord>,
+        attachments_dir: &Path,
+        now: &str,
+    ) -> NoteRecord {
         let mut window = existing
             .map(|note| note.window.clone())
             .unwrap_or_else(|| default_window(false));
@@ -161,10 +167,15 @@ impl SyncNote {
             .filter(|id| tabs.iter().any(|tab| &tab.id == id))
             .or_else(|| tabs.first().map(|tab| tab.id.clone()))
             .unwrap_or_default();
+        // The same reminder this computer already has: whether it went off here is kept.
+        // Otherwise (a note new here, a conflict copy, a reminder moved elsewhere) one whose
+        // time has already passed counts as gone off: it was due while this computer did
+        // not have it, so it is not played now (a computer syncing for the first time would
+        // otherwise play every past reminder at once)
         let reminder_notified = existing
             .filter(|note| note.reminder_at == self.reminder_at)
             .map(|note| note.reminder_notified)
-            .unwrap_or(false);
+            .unwrap_or_else(|| reminder_already_due(self.reminder_at.as_deref(), now));
 
         NoteRecord {
             id: self.id.clone(),
@@ -182,6 +193,21 @@ impl SyncNote {
             updated_at: self.updated_at.clone(),
             window,
         }
+    }
+}
+
+/// Whether a reminder's time is at or before `now` (both RFC 3339). Times that do not read
+/// as dates are compared as text, the way the reminder loop compares them.
+fn reminder_already_due(reminder_at: Option<&str>, now: &str) -> bool {
+    let Some(at) = reminder_at else {
+        return false;
+    };
+    match (
+        chrono::DateTime::parse_from_rfc3339(at),
+        chrono::DateTime::parse_from_rfc3339(now),
+    ) {
+        (Ok(at), Ok(now)) => at <= now,
+        _ => at <= now,
     }
 }
 
@@ -344,6 +370,9 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// Before `record()`'s reminder (2026-12-11 09:00).
+    const NOW: &str = "2026-12-10T10:00:00.000Z";
+
     fn dir() -> PathBuf {
         PathBuf::from("C:\\Users\\me\\AppData\\Roaming\\Stash\\attachments")
     }
@@ -426,7 +455,7 @@ mod tests {
         assert_eq!(synced.attachment_names(), vec!["a1b2.png".to_string()]);
 
         let other = PathBuf::from("D:\\Data\\Stash\\attachments");
-        let local = synced.to_record(None, &other);
+        let local = synced.to_record(None, &other, NOW);
         let tab = local.tabs.iter().find(|tab| tab.id == "t2").unwrap();
         assert_eq!(
             tab.content,
@@ -450,16 +479,49 @@ mod tests {
     }
 
     #[test]
+    fn a_reminder_that_was_due_before_it_arrived_does_not_go_off_here() {
+        let synced = SyncNote::from_record(&record(), &dir());
+        let later = "2026-12-11T12:00:00.000Z";
+
+        // New here, its time already past (a computer's first sync, or a conflict copy)
+        assert!(synced.to_record(None, &dir(), later).reminder_notified);
+        // Due exactly now counts as past; another offset is compared as the same instant
+        assert!(synced.to_record(None, &dir(), "2026-12-11T09:00:00.000Z").reminder_notified);
+        assert!(synced.to_record(None, &dir(), "2026-12-11T11:00:00.000+02:00").reminder_notified);
+        // Still to come: it goes off here when its time comes
+        assert!(!synced.to_record(None, &dir(), NOW).reminder_notified);
+        // No reminder at all
+        let mut none = synced.clone();
+        none.reminder_at = None;
+        assert!(!none.to_record(None, &dir(), later).reminder_notified);
+
+        // Moved elsewhere to a time that has passed since: not played here either
+        let mut existing = record();
+        existing.reminder_at = Some("2026-12-12T09:00:00.000Z".to_string());
+        existing.reminder_notified = false;
+        assert!(synced.to_record(Some(&existing), &dir(), later).reminder_notified);
+        // Moved to a time still to come: goes off here
+        let mut moved = synced.clone();
+        moved.reminder_at = Some("2026-12-13T09:00:00.000Z".to_string());
+        assert!(!moved.to_record(Some(&existing), &dir(), later).reminder_notified);
+        // The same reminder this computer has not played yet stays unplayed (its own loop
+        // plays it), even though its time has passed
+        let mut pending = record();
+        pending.reminder_notified = false;
+        assert!(!synced.to_record(Some(&pending), &dir(), later).reminder_notified);
+    }
+
+    #[test]
     fn a_note_new_here_arrives_closed_and_an_existing_one_keeps_its_window() {
         let synced = SyncNote::from_record(&record(), &dir());
-        let fresh = synced.to_record(None, &dir());
+        let fresh = synced.to_record(None, &dir(), NOW);
         assert!(!fresh.window.is_open);
         assert!(fresh.window.is_locked);
         assert!(!fresh.reminder_notified);
         assert_eq!(fresh.active_tab_id, "t1");
 
         let existing = record();
-        let kept = synced.to_record(Some(&existing), &dir());
+        let kept = synced.to_record(Some(&existing), &dir(), NOW);
         assert_eq!(kept.window.x, 640.0);
         assert_eq!(kept.window.dock_side, existing.window.dock_side);
         assert_eq!(kept.active_tab_id, "t2");
@@ -468,7 +530,7 @@ mod tests {
 
         let mut trashed = synced.clone();
         trashed.deleted_at = Some("2026-12-10T11:00:00.000Z".to_string());
-        assert!(!trashed.to_record(Some(&existing), &dir()).window.is_open);
+        assert!(!trashed.to_record(Some(&existing), &dir(), NOW).window.is_open);
     }
 
     #[test]
