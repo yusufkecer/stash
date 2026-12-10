@@ -38,7 +38,7 @@ describe("DockedNoteHeader", () => {
 
     expect(screen.getByText("Sürüm listesi")).toBeInTheDocument();
     fireEvent.click(screen.getByTitle("Kenara geri kapat (Esc)"));
-    fireEvent.click(screen.getByTitle("Yeni Not (Alt+Shift+N)"));
+    fireEvent.click(screen.getByTitle("Yeni Not (Ctrl+N)"));
     fireEvent.click(screen.getByTitle("İçeriği gizle"));
     fireEvent.click(screen.getByTitle("Düzenlemeyi Kilitle (Ctrl+L)"));
     fireEvent.click(screen.getByTitle("Kenardan ayır"));

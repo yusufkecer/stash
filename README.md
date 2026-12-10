@@ -39,7 +39,7 @@ Everything is stored on your own computer; there is no account and no cloud.
 2. Run it. It installs for your user only and needs no administrator rights.
    Windows may show *"Windows protected your PC"* because the setup is not code-signed:
    choose **More info → Run anyway**.
-3. Stash starts in the system tray. Open the Hub from the tray icon, or press `Alt + Shift + N` for a new note.
+3. Stash starts in the system tray. Open the Hub or a new note from the tray icon.
 
 **Updating:** quit Stash from the tray icon, then run the new setup over the installed one.
 Your notes and settings stay, and the notes that were open come back.
@@ -84,14 +84,12 @@ so *Start automatically with Windows* keeps pointing at the installed app.
 **Speed**
 - A command palette (`Ctrl + K`) to jump to any note, filter by tag, create from a template, or run window actions.
 - Templates: daily plan, meeting notes, code snippet, quick checklist.
-- Capture the clipboard (text, code or a screenshot) as a new note from anywhere with `Alt + Shift + V`.
+- Turn the clipboard (text, code or a screenshot) into a new note from the tray menu, the Hub or the command palette.
 
 ### Keyboard shortcuts
 
 | Shortcut | Where | What it does |
 | :--- | :--- | :--- |
-| `Alt + Shift + N` | Anywhere in Windows | New note |
-| `Alt + Shift + V` | Anywhere in Windows | New note from the clipboard |
 | `Ctrl + K` | Note, Hub | Command palette |
 | `Ctrl + F` | Note, Hub | Search in the note / search the Hub |
 | `Ctrl + N` | Note, Hub | New note |
@@ -214,7 +212,7 @@ Her şey kendi bilgisayarında saklanır; hesap da bulut da yok.
 2. Çalıştır. Sadece senin kullanıcın için kurulur, yönetici izni istemez.
    Kurulum kod imzalı olmadığı için Windows *"Windows bilgisayarınızı korudu"* diyebilir:
    **Ek bilgi → Yine de çalıştır**'ı seç.
-3. Stash sistem tepsisinde açılır. Hub'ı tepsi simgesinden aç ya da yeni not için `Alt + Shift + N`'ye bas.
+3. Stash sistem tepsisinde açılır. Hub'ı ya da yeni bir notu tepsi simgesinden aç.
 
 **Güncelleme:** Stash'i tepsi simgesinden kapat, sonra yeni kurulumu kurulu olanın üstüne çalıştır.
 Notların ve ayarların kalır, açık bıraktığın notlar geri gelir.
@@ -256,14 +254,12 @@ böylece *Windows ile otomatik başlat* kurulu uygulamayı göstermeye devam ede
 **Hız**
 - Komut paleti (`Ctrl + K`): herhangi bir nota git, etikete göre süz, şablondan not oluştur, pencere işlemleri yap.
 - Şablonlar: günlük plan, toplantı notu, kod parçası, hızlı liste.
-- Her yerden `Alt + Shift + V` ile panodaki metni, kodu veya ekran görüntüsünü yeni nota dönüştür.
+- Panodaki metni, kodu veya ekran görüntüsünü tepsi menüsünden, Hub'dan ya da komut paletinden yeni nota dönüştür.
 
 ### Kısayollar
 
 | Kısayol | Nerede | Ne yapar |
 | :--- | :--- | :--- |
-| `Alt + Shift + N` | Windows'un her yerinde | Yeni not |
-| `Alt + Shift + V` | Windows'un her yerinde | Panodan yeni not |
 | `Ctrl + K` | Not, Hub | Komut paleti |
 | `Ctrl + F` | Not, Hub | Not içinde ara / Hub'da ara |
 | `Ctrl + N` | Not, Hub | Yeni not |

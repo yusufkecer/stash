@@ -9,7 +9,6 @@ mod models;
 mod note_ops;
 mod notify_identity;
 mod reminders;
-mod shortcuts;
 mod state;
 mod sync;
 mod tray;
@@ -242,7 +241,6 @@ pub fn run() {
                 let _ = windows::open_hub_window(&handle);
             });
         }))
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--autostart"]),
@@ -343,7 +341,6 @@ pub fn run() {
             mcp::bridge::start_server(app.handle().clone());
 
             tray::setup_tray(app)?;
-            shortcuts::setup_shortcuts(app);
             windows::start_geometry_flush_loop(app.handle().clone());
             windows::rail::start_rail_loop(app.handle().clone());
             reminders::start_reminder_loop(app.handle().clone());

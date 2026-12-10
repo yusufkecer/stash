@@ -299,7 +299,7 @@ const MESSAGES: Record<AppLocale, Messages> = {
     closeEsc: "Kapat (Esc)",
     languageLabel: "Dil",
 
-    newNoteShortcut: "Yeni Not (Alt+Shift+N)",
+    newNoteShortcut: "Yeni Not (Ctrl+N)",
     openHub: "Not Yöneticisi (Hub)",
     pinOnTop: "Her Zaman Üstte Tut",
     unpin: "Üstte Sabitlemeyi Kaldır",
@@ -438,7 +438,7 @@ const MESSAGES: Record<AppLocale, Messages> = {
     emptyTrashText: "Çöp kutusu boş",
     emptyActive: "Henüz aktif not yok",
     emptyActiveHint:
-      "Her yerden Alt+Shift+N ile yeni bir yapışkan not açabilirsin.",
+      "Ctrl+N ile ya da tepsi simgesinden yeni bir yapışkan not açabilirsin.",
     emptyNotePreview: "Boş not...",
     tasksTooltip: (done, total) => `Görevler: ${done}/${total}`,
     tabsTooltip: (count) => `${count} sekme`,
@@ -528,7 +528,7 @@ const MESSAGES: Record<AppLocale, Messages> = {
     closeEsc: "Close (Esc)",
     languageLabel: "Language",
 
-    newNoteShortcut: "New Note (Alt+Shift+N)",
+    newNoteShortcut: "New Note (Ctrl+N)",
     openHub: "Notes Manager (Hub)",
     pinOnTop: "Always on Top",
     unpin: "Unpin from Top",
@@ -666,7 +666,7 @@ const MESSAGES: Record<AppLocale, Messages> = {
     emptyTrashText: "Trash is empty",
     emptyActive: "No active notes yet",
     emptyActiveHint:
-      "Press Alt+Shift+N anywhere to open a fresh sticky note.",
+      "Press Ctrl+N or use the tray icon to open a fresh sticky note.",
     emptyNotePreview: "Empty note...",
     tasksTooltip: (done, total) => `Tasks: ${done}/${total}`,
     tabsTooltip: (count) => `${count} tabs`,

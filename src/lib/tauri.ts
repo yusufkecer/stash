@@ -192,7 +192,7 @@ function loadMockNotes(): NoteRecord[] {
           title: "Kısayollar",
           content:
             "<p>Tek not içinde <strong>5 sekmeye kadar</strong> sayfa tutabilirsin.</p>" +
-            '<pre><code class="language-typescript">Alt + Shift + N // Yeni not\nCtrl + L // Kilitle\nCtrl + M // Daralt</code></pre>',
+            '<pre><code class="language-typescript">Ctrl + N // Yeni not\nCtrl + L // Kilitle\nCtrl + M // Daralt</code></pre>',
           plain_text: "Tek not içinde 5 sekmeye kadar sayfa tutabilirsin.",
           position: 1,
           updated_at: now,

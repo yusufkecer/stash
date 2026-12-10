@@ -977,7 +977,7 @@ export function HubApp() {
                       .captureClipboardNote()
                       .then(() => refreshNotes());
                   }}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition-colors"
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium transition-colors"
                   onMouseEnter={(e) => {
                     e.currentTarget.style.backgroundColor = hubTheme.hoverBg;
                   }}
@@ -985,16 +985,8 @@ export function HubApp() {
                     e.currentTarget.style.backgroundColor = "transparent";
                   }}
                 >
-                  <span className="flex items-center gap-2">
-                    <ClipboardPaste size={13} style={{ color: hubTheme.accent }} />
-                    {t.actClipboardNote}
-                  </span>
-                  <span
-                    className="text-[10px]"
-                    style={{ color: hubTheme.muted }}
-                  >
-                    Alt+Shift+V
-                  </span>
+                  <ClipboardPaste size={13} style={{ color: hubTheme.accent }} />
+                  {t.actClipboardNote}
                 </button>
               </div>
             )}
