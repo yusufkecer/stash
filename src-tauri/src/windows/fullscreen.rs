@@ -2,8 +2,8 @@
 //! front of their screen: an always-on-top window over it shows over the picture, and over a
 //! fullscreen game it keeps Windows from handing the game the screen directly, which costs
 //! the game frames and adds lag. They are put back on top once that program is no longer in
-//! front. A note opened beside its edge needs none of this: it goes back into its tab as soon
-//! as another program takes the focus.
+//! front. A note opened beside its edge needs none of this: unless the user pinned it, it
+//! steps behind any other program as soon as that program takes the focus.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -75,8 +75,7 @@ fn apply(app: &AppHandle, fullscreen: Option<Fullscreen>) {
         match behind {
             Some(f) => {
                 if stepped.get(&label) != Some(&f.window) {
-                    let _ = window.set_always_on_top(false);
-                    place_behind(&window, f.window);
+                    super::step_behind(&window, f.window);
                     stepped.insert(label, f.window);
                 }
             }
@@ -103,32 +102,6 @@ fn is_on(window: &WebviewWindow, monitor: (i32, i32, i32, i32)) -> bool {
 fn covers(window: (i32, i32, i32, i32), monitor: (i32, i32, i32, i32)) -> bool {
     window.0 <= monitor.0 && window.1 <= monitor.1 && window.2 >= monitor.2 && window.3 >= monitor.3
 }
-
-/// Puts `window` right behind the window `front`, without activating anything.
-#[cfg(target_os = "windows")]
-fn place_behind(window: &WebviewWindow, front: usize) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    };
-    if let Ok(hwnd) = window.hwnd() {
-        // SAFETY: a live window handle; `front` was the window in front a moment ago, and a
-        // handle that is gone by now makes the call fail harmlessly
-        unsafe {
-            SetWindowPos(
-                hwnd.0 as _,
-                front as _,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn place_behind(_window: &WebviewWindow, _front: usize) {}
 
 /// The program in front, if it runs fullscreen: its window covers its whole monitor, has no
 /// title bar and is not maximized (with the taskbar set to hide itself, a maximized window

@@ -50,8 +50,9 @@ fn show_reminder_toast(_app: &AppHandle, _title: &str, _body: &str) -> bool {
 
 /// The first check comes a little after start-up, once the app's windows are up.
 const FIRST_CHECK: Duration = Duration::from_secs(15);
-/// The longest wait between two checks: covers changes made where no wake-up is sent (an
-/// edit through the MCP server, a sync, a clock change, the computer waking from sleep).
+/// The longest wait between two checks. Changes made in Stash, through the MCP server or by a
+/// sync wake the loop at once (they all end in `windows::emit_*`); this covers what sends no
+/// wake-up: a clock change, or the computer waking from sleep.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// The shortest one: a reminder whose time has come by the clock but not yet by the
 /// database's text comparison is checked again a second later, never in a busy loop.

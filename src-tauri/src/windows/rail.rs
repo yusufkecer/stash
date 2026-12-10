@@ -4,7 +4,8 @@
 //! Tucked tabs live on a rail: a transparent strip along the whole edge (as tall as the
 //! monitor on the sides, as wide as it on top). It stacks like any other window, not on top
 //! of them all: a window moved or opened over the edge covers its tabs (as it would a
-//! desktop icon), and so does a fullscreen program.
+//! desktop icon), and so does a fullscreen program. A rail comes to the front (without the
+//! focus) only when it gains a tab, so a note just docked or left behind never vanishes.
 //! The rail's window is shaped to its tabs (a window region): Windows itself sends every
 //! click outside them to whatever is underneath, with no cursor polling and no switching of
 //! the window's styles. Rails are shown without ever taking the focus.
@@ -394,10 +395,14 @@ fn sync_rails(app: &AppHandle) {
         .filter(|tab| !hidden.contains(&tab.id))
         .map(|tab| {
             // Opened out only once its window is actually showing: until then the tab stays,
-            // so opening a note never leaves a moment with neither tab nor note
+            // so opening a note never leaves a moment with neither tab nor note. A note the
+            // user moved on from is behind other programs: its tab shows again, to bring it
+            // back even where that program covers it.
+            let label = super::note_window_label(&tab.id);
             let open = state.is_dock_open(&tab.id)
+                && !super::is_behind(&label)
                 && app
-                    .get_webview_window(&super::note_window_label(&tab.id))
+                    .get_webview_window(&label)
                     .and_then(|win| win.is_visible().ok())
                     .unwrap_or(false);
             (tab, open)
@@ -547,6 +552,18 @@ fn sync_rails(app: &AppHandle) {
                 if tabs_changed {
                     let _ = app.emit_to(label.clone(), "rail:updated", entry.snapshot());
                 }
+                // A tab that just arrived (a note docked, tucked, or left behind another
+                // program) must be in sight: the rail, which other windows may cover, comes
+                // to the front once, without taking the focus
+                let gained_tab = old.map_or(false, |o| {
+                    entry
+                        .tabs
+                        .iter()
+                        .any(|tab| !o.tabs.iter().any(|before| before.id == tab.id))
+                });
+                if gained_tab {
+                    bring_to_front(&window);
+                }
             }
             None => create_rail(app, label, entry),
         }
@@ -628,6 +645,37 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
     }
 }
 
+
+/// Puts a rail on top of the other (not always-on-top) windows, without activating it.
+fn bring_to_front(window: &WebviewWindow) {
+    let win = window.clone();
+    super::on_main_thread(window, move || {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            };
+            if let Ok(hwnd) = win.hwnd() {
+                // SAFETY: a live window handle; only its place in the z-order changes
+                unsafe {
+                    SetWindowPos(
+                        hwnd.0 as _,
+                        HWND_TOP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = win;
+        }
+    });
+}
 
 /// Shapes a rail window to its click area (`RailEntry::click_area`): outside it the rail
 /// neither draws nor takes the mouse, so Windows itself passes those clicks through.

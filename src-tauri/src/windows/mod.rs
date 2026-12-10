@@ -254,15 +254,120 @@ pub fn raise_without_focus(window: &WebviewWindow) {
             .app_handle()
             .webview_windows()
             .into_values()
-            .find(|other| other.label() != window.label() && other.is_focused().unwrap_or(false));
+            .find(|other| {
+                other.label() != window.label()
+                    // A rail has the focus only for a moment, after a click on its tab
+                    && !other.label().starts_with(rail::RAIL_LABEL_PREFIX)
+                    && other.is_focused().unwrap_or(false)
+            });
         let _ = window.show();
         if let Some(other) = in_front {
             focus_window(&other);
         }
     }
-    let keep_on_top = window.is_always_on_top().unwrap_or(false);
+    // A note beside its edge is on top of everything only while the user is in it: brought
+    // up without the focus, it comes to the front once as an ordinary window, which the
+    // program the user goes on with covers again (it never had the focus, so it would never
+    // step back on its own). It goes on top again once the user clicks it.
+    let edge_note = is_unpinned_edge_note(window);
+    if edge_note {
+        let _ = window.set_always_on_top(false);
+        set_behind(window, true);
+    }
+    let keep_on_top = !edge_note && window.is_always_on_top().unwrap_or(false);
     let win = window.clone();
     on_main_thread(window, move || set_z_to_top_without_focus(&win, keep_on_top));
+}
+
+/// Whether `window` is a note opened out beside its edge that the user did not pin: on top
+/// of other programs only while the user is in it.
+fn is_unpinned_edge_note(window: &WebviewWindow) -> bool {
+    let Some(id) = window.label().strip_prefix("note-") else {
+        return false;
+    };
+    let Some(state) = window.app_handle().try_state::<AppState>() else {
+        return false;
+    };
+    state.is_dock_open(id)
+        && !state
+            .db
+            .get_note(id)
+            .ok()
+            .flatten()
+            .is_some_and(|note| note.window.is_pinned)
+}
+
+/// Notes opened beside their edge that are not on top right now (the user moved on to another
+/// program): their tab shows on the rail again, so the note can be brought back even when
+/// that program covers it. By window label.
+fn behind_labels() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static BEHIND: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    BEHIND.get_or_init(Default::default)
+}
+
+/// Marks a note beside its edge as behind other programs (or back on top), and lets the rail
+/// show or hide its tab accordingly.
+fn set_behind(window: &WebviewWindow, behind: bool) {
+    let label = window.label().to_string();
+    let changed = {
+        let mut set = behind_labels().lock().unwrap_or_else(|p| p.into_inner());
+        if behind {
+            set.insert(label)
+        } else {
+            set.remove(&label)
+        }
+    };
+    if changed {
+        rail::request_sync(window.app_handle());
+    }
+}
+
+/// Whether the note window `label` beside its edge is behind other programs right now.
+pub fn is_behind(label: &str) -> bool {
+    behind_labels()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(label)
+}
+
+/// Sends an always-on-top window behind the window `front` of another program: no longer
+/// on top of everything, and right below that program, without activating anything. The
+/// window keeps showing wherever that program does not cover it. Both steps go through the
+/// main thread's queue, in this order, so the second one always comes last.
+pub fn step_behind(window: &WebviewWindow, front: usize) {
+    let _ = window.set_always_on_top(false);
+    let win = window.clone();
+    on_main_thread(window, move || place_behind(&win, front));
+}
+
+/// Puts `window` right behind the window `front`, without activating anything.
+fn place_behind(window: &WebviewWindow, front: usize) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        if let Ok(hwnd) = window.hwnd() {
+            // SAFETY: a live window handle; `front` was the window in front a moment ago,
+            // and a handle that is gone by now makes the call fail harmlessly
+            unsafe {
+                SetWindowPos(
+                    hwnd.0 as _,
+                    front as _,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, front);
+    }
 }
 
 /// Shows a window without activating it (an edge rail): `show()` activates the window it
@@ -288,12 +393,12 @@ pub fn show_without_focus(window: &WebviewWindow) {
     });
 }
 
-/// How long after a note beside its edge lost the focus it goes back into its tab, if
-/// another program is in front by then (a quick Alt+Tab there and back leaves it open).
-const TUCK_AFTER_LEAVING_MS: u64 = 250;
+/// How long after a note beside its edge lost the focus it steps behind the program in front,
+/// if another program is in front by then (a quick Alt+Tab there and back changes nothing).
+const STEP_BEHIND_AFTER_MS: u64 = 250;
 
-/// Whether the window in front belongs to another program (not to Stash, and not nothing).
-pub fn another_program_in_front() -> bool {
+/// The window in front, if it belongs to another program (not to Stash, and not nothing).
+pub fn other_program_in_front() -> Option<usize> {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -304,16 +409,16 @@ pub fn another_program_in_front() -> bool {
         unsafe {
             let front = GetForegroundWindow();
             if front as usize == 0 {
-                return false;
+                return None;
             }
             let mut pid = 0u32;
             GetWindowThreadProcessId(front, &mut pid);
-            pid != 0 && pid != GetCurrentProcessId()
+            (pid != 0 && pid != GetCurrentProcessId()).then_some(front as usize)
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
-        false
+        None
     }
 }
 
@@ -1101,10 +1206,12 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         } else {
             let _ = existing.show();
             focus_window(&existing);
+            // Opened by the user: on top, its tab gone, even if Windows kept the focus away
+            set_behind(&existing, false);
         }
         if note.window.dock_side.is_some() {
-            // Back on top of the always-on-top band, above its edge's rail
-            let _ = existing.set_always_on_top(true);
+            // On top already (set with its place above), unless a reminder brought it up
+            // without the focus: then it stacks like any window until the user clicks it.
             // The page kept its tucked (invisible) frame while hidden: now that it shows
             // again, it plays the opening; its tab goes away once the window is visible
             let _ = app.emit_to(label.as_str(), "note:dock-shown", ());
@@ -1238,25 +1345,32 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
                 state.schedule_window_size(&tracked_id, lw, lh);
             }
         }
-        WindowEvent::Focused(false) => {
-            // A note opened beside its edge stays on top of everything while it is open: once
-            // the user moves on to another program it goes back into its tab, like a drawer,
-            // instead of staying over that program. Not for Stash's own windows (the Hub, a
-            // menu or dialog of this note), and only if the user really stayed away.
-            let state = app_handle.state::<AppState>();
-            if !state.is_dock_open(&tracked_id) {
+        WindowEvent::Focused(focused) => {
+            // A note opened beside its edge is on top of everything only while the user is
+            // in it. Once the user moves on to another program it steps behind that program
+            // and stacks like any window: still in sight wherever that program does not cover
+            // it, so files and text can still be dragged into it. Clicked again, it is on top
+            // again. Stash's own windows (the Hub, a menu or dialog of this note) do not count,
+            // and neither does a quick Alt+Tab there and back. A note the user pinned stays.
+            let Some(win) = app_handle.get_webview_window(&tracked_label) else {
+                return;
+            };
+            if !is_unpinned_edge_note(&win) {
                 return;
             }
-            let handle = app_handle.clone();
-            let id = tracked_id.clone();
-            let label = tracked_label.clone();
+            if *focused {
+                let _ = win.set_always_on_top(true);
+                set_behind(&win, false);
+                return;
+            }
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(TUCK_AFTER_LEAVING_MS));
-                let still_open = handle
-                    .try_state::<AppState>()
-                    .is_some_and(|state| state.is_dock_open(&id));
-                if still_open && another_program_in_front() {
-                    let _ = handle.emit_to(label.as_str(), "note:tuck", ());
+                std::thread::sleep(std::time::Duration::from_millis(STEP_BEHIND_AFTER_MS));
+                if !is_unpinned_edge_note(&win) || win.is_focused().unwrap_or(false) {
+                    return;
+                }
+                if let Some(front) = other_program_in_front() {
+                    step_behind(&win, front);
+                    set_behind(&win, true);
                 }
             });
         }
@@ -1314,6 +1428,10 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             // this note later must not count as cloaked
             forget_cloak(&tracked_label);
             take_quiet(&tracked_label);
+            behind_labels()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&tracked_label);
             state
                 .window_open_generation
                 .lock()
