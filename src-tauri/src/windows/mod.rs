@@ -36,10 +36,17 @@ pub fn note_window_label(note_id: &str) -> String {
 #[cfg(target_os = "windows")]
 const SYSTEM_BACKDROP_BUILD: u32 = 22621;
 
-/// The running Windows build number (0 if it cannot be read).
+/// Whether this Windows draws acrylic the old, laggy way (before 11 22H2). An unknown build
+/// counts as a new one: blur lags there, as acrylic does on the old ones.
 #[cfg(target_os = "windows")]
-fn windows_build() -> u32 {
-    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+fn has_old_acrylic() -> bool {
+    windows_build().is_some_and(|build| build < SYSTEM_BACKDROP_BUILD)
+}
+
+/// The running Windows build number, if it can be read.
+#[cfg(target_os = "windows")]
+fn windows_build() -> Option<u32> {
+    static BUILD: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     *BUILD.get_or_init(|| {
         use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
         use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
@@ -47,11 +54,7 @@ fn windows_build() -> u32 {
         unsafe {
             let mut info: OSVERSIONINFOW = std::mem::zeroed();
             info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
-            if RtlGetVersion(&mut info) == 0 {
-                info.dwBuildNumber
-            } else {
-                0
-            }
+            (RtlGetVersion(&mut info) == 0 && info.dwBuildNumber != 0).then_some(info.dwBuildNumber)
         }
     })
 }
@@ -62,7 +65,7 @@ pub fn apply_window_vibrancy(window: &WebviewWindow) {
         // Before Windows 11 22H2 acrylic is drawn the old way, which makes the window lag
         // while it is dragged or resized (and with it the screen around it): there the
         // glass is a plain blur, which those versions draw smoothly
-        if windows_build() < SYSTEM_BACKDROP_BUILD {
+        if has_old_acrylic() {
             let _ = window_vibrancy::apply_blur(window, Some((18, 18, 24, 140)));
         } else if window_vibrancy::apply_acrylic(window, Some((18, 18, 24, 140))).is_err() {
             let _ = window_vibrancy::apply_mica(window, Some(true));
@@ -204,38 +207,57 @@ pub fn uncloak_window(window: &WebviewWindow) -> Option<bool> {
     cloak.map(|cloak| cloak.was_focused)
 }
 
-/// Note windows to show without taking the focus when they next appear: brought up by a
-/// reminder, not by the user, who may be typing in another program meanwhile.
-fn quiet_labels() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static QUIET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
+/// How long after a reminder its note still comes up without the focus: past this (its
+/// window was tucked, hidden by "hide all" or failed to open) the note is opened by the
+/// user, and takes the focus like any window they open.
+const QUIET_SHOW_MS: u64 = 8000;
+
+type QuietWindows = std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>;
+
+/// Note windows to show without taking the focus when they next appear (soon): brought up
+/// by a reminder, not by the user, who may be typing in another program meanwhile.
+fn quiet_labels() -> &'static QuietWindows {
+    static QUIET: std::sync::OnceLock<QuietWindows> = std::sync::OnceLock::new();
     QUIET.get_or_init(Default::default)
 }
 
-/// The window `label` is shown without the focus the next time it appears.
+/// The window `label` is shown without the focus if it appears within `QUIET_SHOW_MS`.
 pub fn show_next_quietly(label: &str) {
     quiet_labels()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .insert(label.to_string());
+        .insert(label.to_string(), std::time::Instant::now());
 }
 
-/// Whether the window `label` was to appear without the focus (and forgets it).
+/// Whether the window `label` was to appear without the focus just now (and forgets it).
 fn take_quiet(label: &str) -> bool {
     quiet_labels()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(label)
+        .is_some_and(|since| since.elapsed() < std::time::Duration::from_millis(QUIET_SHOW_MS))
 }
 
 /// Brings a note window to the front without the focus (a reminder came due). Focusing it
 /// would take the keyboard from the program the user is typing in, and when Windows refuses
 /// a background program the focus, tao forces it with a simulated Alt key press, which
 /// reaches that program (its menu opens, the next keys become menu commands). A window put
-/// on top of the others and back to its own band never takes the focus.
+/// on top of the others and back to its own band does not take the focus.
 pub fn raise_without_focus(window: &WebviewWindow) {
     if !window.is_visible().unwrap_or(true) {
+        // tao shows a hidden window activated. Behind another program Windows keeps the
+        // keyboard where it is, but with a Stash window in front (the user in the Hub or
+        // another note) the new note took it: it goes straight back. That window is in
+        // front, so it gets it back directly, without tao's simulated Alt press.
+        let in_front = window
+            .app_handle()
+            .webview_windows()
+            .into_values()
+            .find(|other| other.label() != window.label() && other.is_focused().unwrap_or(false));
         let _ = window.show();
+        if let Some(other) = in_front {
+            let _ = other.set_focus();
+        }
     }
     let keep_on_top = window.is_always_on_top().unwrap_or(false);
     let win = window.clone();
@@ -349,7 +371,7 @@ pub fn set_window_backdrop(window: &WebviewWindow, glass: bool, shadow: bool) {
     }
     #[cfg(target_os = "windows")]
     {
-        if windows_build() < SYSTEM_BACKDROP_BUILD {
+        if has_old_acrylic() {
             let _ = window_vibrancy::clear_blur(window);
         } else {
             let _ = window_vibrancy::clear_acrylic(window);
@@ -863,6 +885,9 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) -> bool {
         show_without_focus(window);
         return true;
     }
+    // Taken before any early return: a note that does not appear now must not come up
+    // without the focus later, when the user opens it
+    let quiet = take_quiet(label);
     if label.starts_with("note-") {
         if let Some(state) = app.try_state::<AppState>() {
             let current_gen = state.hide_generation.load(Ordering::SeqCst);
@@ -899,7 +924,6 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) -> bool {
     // focus through the windows around it, whose shadow and glass blinked with it. A note a
     // reminder brought up is shown without the focus (`raise_without_focus`).
     let cloak = uncloak_window(window);
-    let quiet = take_quiet(label);
     let reshaped_in_place = cloak.is_some() && window.is_visible().unwrap_or(false);
     if reshaped_in_place {
         if cloak == Some(true) && !window.is_focused().unwrap_or(true) {

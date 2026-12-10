@@ -26,6 +26,9 @@ fn show_reminder_toast(app: &AppHandle, title: &str, body: &str) -> bool {
     let app_id = if from_build_dir {
         Toast::POWERSHELL_APP_ID.to_string()
     } else {
+        // Its identity may have been removed since start-up (another copy of Stash was
+        // uninstalled): checked, and written again if need be, right before it is used
+        crate::notify_identity::refresh_notification_identity();
         app.config().identifier.clone()
     };
 

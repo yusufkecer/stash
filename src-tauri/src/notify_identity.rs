@@ -14,6 +14,10 @@ use std::sync::OnceLock;
 #[cfg(windows)]
 static ICON_PATH: OnceLock<PathBuf> = OnceLock::new();
 
+/// The identity registered at start-up (key and values), to check again before a toast.
+#[cfg(windows)]
+static IDENTITY: OnceLock<(String, Vec<(&'static str, String)>)> = OnceLock::new();
+
 /// The Stash logo for a toast's top-left image, once it is on disk.
 #[cfg(windows)]
 pub fn notification_icon() -> Option<&'static Path> {
@@ -34,9 +38,27 @@ pub fn register_notification_identity(identifier: &str, display_name: &str, data
     // Written straight through the registry API, and only when a value differs: no reg.exe
     // processes at every start. The uninstaller removes the key again.
     let key = format!(r"Software\Classes\AppUserModelId\{identifier}");
-    let icon = icon_path.to_string_lossy().to_string();
-    for (name, value) in [("DisplayName", display_name), ("IconUri", icon.as_str())] {
-        set_user_string(&key, name, value);
+    let values = vec![
+        ("DisplayName", display_name.to_string()),
+        ("IconUri", icon_path.to_string_lossy().to_string()),
+    ];
+    let identity = IDENTITY.get_or_init(|| (key, values));
+    write_identity(identity);
+}
+
+/// Writes the identity registered at start-up again if it is gone or changed: uninstalling
+/// one copy of Stash removes the key that a portable copy still running relies on.
+#[cfg(windows)]
+pub fn refresh_notification_identity() {
+    if let Some(identity) = IDENTITY.get() {
+        write_identity(identity);
+    }
+}
+
+#[cfg(windows)]
+fn write_identity((key, values): &(String, Vec<(&'static str, String)>)) {
+    for (name, value) in values {
+        set_user_string(key, name, value);
     }
 }
 

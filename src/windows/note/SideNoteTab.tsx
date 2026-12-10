@@ -18,6 +18,10 @@ interface SideNoteTabProps {
   onOpen: () => void;
   /** Right-click: the tab's menu (open, detach). */
   onMenu?: () => void;
+  /** The tab is pressed (it may become a click or a drag). */
+  onPress?: () => void;
+  /** A press ended without becoming a drag (released, cancelled or abandoned). */
+  onRelease?: () => void;
   /** Dragging the tab slides it along its edge; the rail clamps and saves the place. */
   onDragStart?: () => void;
   onDragMove?: (delta: number) => void;
@@ -37,6 +41,8 @@ export function SideNoteTab({
   hasReminder = false,
   onOpen,
   onMenu,
+  onPress,
+  onRelease,
   onDragStart,
   onDragMove,
   onDragEnd,
@@ -47,6 +53,13 @@ export function SideNoteTab({
   const pressRef = useRef<{ pointerId: number; start: number; dragging: boolean } | null>(null);
   const onDragEndRef = useRef(onDragEnd);
   onDragEndRef.current = onDragEnd;
+  const onReleaseRef = useRef(onRelease);
+  onReleaseRef.current = onRelease;
+  /** A press is over: a drag ends, a plain press is released. */
+  const endPress = (dragging: boolean) => {
+    if (dragging) onDragEndRef.current?.();
+    else onReleaseRef.current?.();
+  };
 
   const along = (e: React.PointerEvent) => (isTop ? e.screenX : e.screenY);
 
@@ -62,7 +75,7 @@ export function SideNoteTab({
     const abandon = () => {
       const press = pressRef.current;
       pressRef.current = null;
-      if (press?.dragging) onDragEndRef.current?.();
+      if (press) endPress(press.dragging);
     };
     window.addEventListener("blur", abandon);
     return () => {
@@ -86,6 +99,7 @@ export function SideNoteTab({
         if (e.button !== 0) return;
         e.currentTarget.setPointerCapture?.(e.pointerId);
         pressRef.current = { pointerId: e.pointerId, start: along(e), dragging: false };
+        onPress?.();
       }}
       onPointerMove={(e) => {
         const press = pressRef.current;
@@ -104,19 +118,22 @@ export function SideNoteTab({
         pressRef.current = null;
         release(e);
         if (press.dragging) onDragEnd?.();
-        else onOpen();
+        else {
+          onOpen();
+          onRelease?.();
+        }
       }}
       onPointerCancel={(e) => {
         const press = pressRef.current;
         if (!press || press.pointerId !== e.pointerId) return;
         pressRef.current = null;
-        if (press.dragging) onDragEnd?.();
+        endPress(press.dragging);
       }}
       onLostPointerCapture={(e) => {
         const press = pressRef.current;
         if (!press || press.pointerId !== e.pointerId) return;
         pressRef.current = null;
-        if (press.dragging) onDragEnd?.();
+        endPress(press.dragging);
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {

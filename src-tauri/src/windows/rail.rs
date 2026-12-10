@@ -68,7 +68,7 @@ struct RailEntry {
     phys_h: u32,
     scale: f64,
     tabs: Vec<RailTab>,
-    /// A tab is being dragged: the whole rail takes the mouse, not only its tabs.
+    /// A tab is pressed or dragged: the whole rail takes the mouse, not only its tabs.
     interacting: bool,
     /// Taken off the screen (cloaked) while a fullscreen program is in front on its monitor.
     stepped_aside: bool,
@@ -142,7 +142,7 @@ impl RailEntry {
     }
 
     /// The parts of the rail window that draw and take clicks, in px from its top-left
-    /// corner: its tabs, or None (all of it) while a tab is dragged along it.
+    /// corner: its tabs, or None (all of it) while a tab is pressed or dragged along it.
     fn click_area(&self) -> Option<Vec<(i32, i32, i32, i32)>> {
         if self.interacting {
             return None;
@@ -625,7 +625,11 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
         .resizable(false)
         .focused(false)
         // Hidden until its page has painted: a fresh WebView is white for a moment, which
-        // would flash a white strip down the screen edge
+        // would flash a white strip down the screen edge. It is then shown without the focus
+        // (`show_without_focus`), past tao, which keeps taking it for hidden: never call
+        // tao's show/hide or style setters on a rail (always-on-top, resizable, focusable,
+        // ignore-cursor...), they would rewrite its styles without WS_VISIBLE and it would
+        // vanish. Rails are only placed, shaped, cloaked and destroyed.
         .visible(false)
         .build();
     if let Ok(window) = built {
@@ -737,8 +741,9 @@ fn covers(win: (i32, i32, i32, i32), monitor: (i32, i32, i32, i32)) -> bool {
 }
 
 /// The monitor (physical px) on which the program in front runs fullscreen: its window
-/// covers the whole monitor and has no title bar (a maximized window keeps its title bar,
-/// even where the taskbar hides itself). Stash's own windows and the desktop do not count.
+/// covers the whole monitor, has no title bar and is not maximized (with the taskbar set to
+/// hide itself, a maximized window covers the monitor too, and frameless programs have no
+/// title bar). Stash's own windows and the desktop do not count.
 #[cfg(target_os = "windows")]
 fn fullscreen_monitor() -> Option<(i32, i32, i32, i32)> {
     use windows_sys::Win32::Foundation::RECT;
@@ -748,7 +753,7 @@ fn fullscreen_monitor() -> Option<(i32, i32, i32, i32)> {
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
-        GetWindowThreadProcessId, GWL_STYLE, WS_CAPTION,
+        GetWindowThreadProcessId, IsZoomed, GWL_STYLE, WS_CAPTION,
     };
     // SAFETY: reads of another window's state; every handle is checked before use and the
     // out-parameters are plain structs sized as Windows expects
@@ -768,7 +773,9 @@ fn fullscreen_monitor() -> Option<(i32, i32, i32, i32)> {
         if class == "Progman" || class == "WorkerW" {
             return None;
         }
-        if (GetWindowLongW(front, GWL_STYLE) as u32) & WS_CAPTION == WS_CAPTION {
+        if (GetWindowLongW(front, GWL_STYLE) as u32) & WS_CAPTION == WS_CAPTION
+            || IsZoomed(front) != 0
+        {
             return None;
         }
         let mut rect: RECT = std::mem::zeroed();
@@ -802,8 +809,8 @@ pub fn rail_snapshot(app: &AppHandle, label: &str) -> Option<RailSnapshot> {
     registry.get(label).map(RailEntry::snapshot)
 }
 
-/// While a tab is dragged its rail takes the mouse along the whole edge, so the dragged tab
-/// is neither cut off nor loses the pointer once it leaves its old place.
+/// While a tab is pressed or dragged its rail takes the mouse along the whole edge, so a tab
+/// that starts sliding is neither cut off nor loses the pointer once it leaves its old place.
 pub fn set_rail_interacting(app: &AppHandle, label: &str, active: bool) {
     let Some(rails) = app.try_state::<RailState>() else {
         return;
