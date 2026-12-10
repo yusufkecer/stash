@@ -16,7 +16,7 @@ fn tray_labels(locale: &str) -> (&'static str, &'static str, &'static str, &'sta
     if locale == "en" {
         (
             "Stash — Sticky Notes",
-            "New Note (Ctrl+Shift+N)",
+            "New Note (Alt+Shift+N)",
             "Note from Clipboard (Alt+Shift+V)",
             "Notes Manager (Hub)",
             "Show Hidden Notes",
@@ -26,7 +26,7 @@ fn tray_labels(locale: &str) -> (&'static str, &'static str, &'static str, &'sta
     } else {
         (
             "Stash — Yapışkan Notlar",
-            "Yeni Not (Ctrl+Shift+N)",
+            "Yeni Not (Alt+Shift+N)",
             "Panodan Not Oluştur (Alt+Shift+V)",
             "Not Yöneticisi (Hub)",
             "Gizlenen Notları Göster",

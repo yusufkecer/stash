@@ -809,6 +809,12 @@ pub fn reveal_window(app: AppHandle, window: tauri::WebviewWindow) -> bool {
     windows::reveal_window(&app, &window)
 }
 
+/// A reminder came due: this note comes to the front without taking the focus.
+#[tauri::command]
+pub fn raise_window_for_attention(window: tauri::WebviewWindow) {
+    windows::raise_without_focus(&window);
+}
+
 #[tauri::command]
 pub async fn capture_clipboard_note(app: AppHandle) -> Result<NoteRecord, String> {
     clipboard::capture_clipboard_to_note(&app)

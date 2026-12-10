@@ -87,6 +87,8 @@ pub fn start_reminder_loop(app: AppHandle) {
             if let Ok(Some(mut note)) = state.db.get_note(&note_id) {
                 note.window.is_open = true;
                 let _ = state.db.set_window_open(&note_id, true);
+                // In front, but without the focus: the user may be typing in another program
+                windows::show_next_quietly(&windows::note_window_label(&note_id));
                 let _ = windows::open_note_window(&app, &note);
                 windows::emit_note_updated(&app, &note);
             }

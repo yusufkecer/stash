@@ -498,7 +498,17 @@ pub fn start_sync_loop(app: AppHandle) {
                     }
                     Some(trigger)
                 } else {
-                    let _ = cvar.wait_timeout(wake, Duration::from_secs(1));
+                    // Asleep until the next thing due (every change and "sync now" wakes it
+                    // early): checking every second kept a thread waking for nothing all day,
+                    // with sync off too
+                    let mut due = next_timer;
+                    if let Some(at) = wake.changed_at {
+                        due = due.min(at + AFTER_CHANGE);
+                    }
+                    if let (true, Some(at)) = (change_held, retry_after) {
+                        due = due.min(at);
+                    }
+                    let _ = cvar.wait_timeout(wake, due.saturating_duration_since(now));
                     None
                 }
             };

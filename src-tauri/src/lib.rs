@@ -300,6 +300,7 @@ pub fn run() {
             commands::hide_all_notes,
             commands::open_hub,
             commands::reveal_window,
+            commands::raise_window_for_attention,
             commands::capture_clipboard_note,
             commands::open_backups_folder,
             commands::create_backup_now,

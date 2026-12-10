@@ -192,7 +192,7 @@ function loadMockNotes(): NoteRecord[] {
           title: "Kısayollar",
           content:
             "<p>Tek not içinde <strong>5 sekmeye kadar</strong> sayfa tutabilirsin.</p>" +
-            '<pre><code class="language-typescript">Ctrl + Shift + N // Yeni not\nCtrl + L // Kilitle\nCtrl + M // Daralt</code></pre>',
+            '<pre><code class="language-typescript">Alt + Shift + N // Yeni not\nCtrl + L // Kilitle\nCtrl + M // Daralt</code></pre>',
           plain_text: "Tek not içinde 5 sekmeye kadar sayfa tutabilirsin.",
           position: 1,
           updated_at: now,
@@ -1291,12 +1291,11 @@ export const stashApi = {
     return getCurrentWindow().listen("note:reminder-due", () => handler());
   },
 
-  /** Shows this window and brings it to the front once, without changing its stacking. */
+  /** Shows this window in front of the others once, without taking the focus: the user
+   * may be typing in another program when a reminder comes due. */
   async raiseCurrentWindowForAttention(): Promise<void> {
     if (!isTauriRuntime()) return;
-    const win = getCurrentWindow();
-    await win.show();
-    await win.setFocus();
+    await invoke("raise_window_for_attention");
   },
 
   async onNotesChanged(handler: () => void): Promise<UnlistenFn> {

@@ -32,10 +32,39 @@ pub fn note_window_label(note_id: &str) -> String {
     format!("note-{note_id}")
 }
 
+/// Windows 11 22H2: from this build on acrylic is drawn by Windows' own system backdrop.
+#[cfg(target_os = "windows")]
+const SYSTEM_BACKDROP_BUILD: u32 = 22621;
+
+/// The running Windows build number (0 if it cannot be read).
+#[cfg(target_os = "windows")]
+fn windows_build() -> u32 {
+    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+        use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+        // SAFETY: a zeroed struct with its size set, as RtlGetVersion expects
+        unsafe {
+            let mut info: OSVERSIONINFOW = std::mem::zeroed();
+            info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+            if RtlGetVersion(&mut info) == 0 {
+                info.dwBuildNumber
+            } else {
+                0
+            }
+        }
+    })
+}
+
 pub fn apply_window_vibrancy(window: &WebviewWindow) {
     #[cfg(target_os = "windows")]
     {
-        if window_vibrancy::apply_acrylic(window, Some((18, 18, 24, 140))).is_err() {
+        // Before Windows 11 22H2 acrylic is drawn the old way, which makes the window lag
+        // while it is dragged or resized (and with it the screen around it): there the
+        // glass is a plain blur, which those versions draw smoothly
+        if windows_build() < SYSTEM_BACKDROP_BUILD {
+            let _ = window_vibrancy::apply_blur(window, Some((18, 18, 24, 140)));
+        } else if window_vibrancy::apply_acrylic(window, Some((18, 18, 24, 140))).is_err() {
             let _ = window_vibrancy::apply_mica(window, Some(true));
         }
     }
@@ -84,9 +113,16 @@ pub fn set_window_transitions(window: &WebviewWindow, enabled: bool) {
     }
 }
 
-/// Windows taken off the screen with `cloak_window` and not yet put back, by label, with
-/// since when (a late fallback must not uncover a window cloaked again just now).
-type CloakedWindows = std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>;
+/// A window taken off the screen with `cloak_window`: since when (a late fallback must not
+/// uncover a window cloaked again just now), and whether it had the focus then.
+#[derive(Clone, Copy)]
+struct Cloak {
+    since: std::time::Instant,
+    was_focused: bool,
+}
+
+/// Windows taken off the screen with `cloak_window` and not yet put back, by label.
+type CloakedWindows = std::sync::Mutex<std::collections::HashMap<String, Cloak>>;
 
 fn cloaked_labels() -> &'static CloakedWindows {
     static CLOAKED: std::sync::OnceLock<CloakedWindows> = std::sync::OnceLock::new();
@@ -133,10 +169,16 @@ fn set_dwm_cloak(window: &WebviewWindow, cloaked: bool) {
 /// Windows' own show/hide fade is off while it is cloaked (a cloaked window that is only
 /// changing shape must never fade), and comes back with `uncloak_window`.
 pub fn cloak_window(window: &WebviewWindow) {
+    let cloak = Cloak {
+        since: std::time::Instant::now(),
+        // A hidden window reshaped and shown at once is being opened by the user (detached
+        // from its tab): it gets the focus like any window opened
+        was_focused: window.is_focused().unwrap_or(false) || !window.is_visible().unwrap_or(true),
+    };
     cloaked_labels()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .insert(window.label().to_string(), std::time::Instant::now());
+        .insert(window.label().to_string(), cloak);
     let win = window.clone();
     on_main_thread(window, move || {
         set_window_transitions(&win, false);
@@ -145,21 +187,105 @@ pub fn cloak_window(window: &WebviewWindow) {
 }
 
 /// Puts a window taken off the screen by `cloak_window` back, with Windows' fade for its
-/// later showing and hiding (only free notes are cloaked). Returns whether it was cloaked.
-pub fn uncloak_window(window: &WebviewWindow) -> bool {
-    let was_cloaked = cloaked_labels()
+/// later showing and hiding (only free notes are cloaked). `Some(had the focus when it was
+/// cloaked)` if it was cloaked.
+pub fn uncloak_window(window: &WebviewWindow) -> Option<bool> {
+    let cloak = cloaked_labels()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .remove(window.label())
-        .is_some();
-    if was_cloaked {
+        .remove(window.label());
+    if cloak.is_some() {
         let win = window.clone();
         on_main_thread(window, move || {
             set_dwm_cloak(&win, false);
             set_window_transitions(&win, true);
         });
     }
-    was_cloaked
+    cloak.map(|cloak| cloak.was_focused)
+}
+
+/// Note windows to show without taking the focus when they next appear: brought up by a
+/// reminder, not by the user, who may be typing in another program meanwhile.
+fn quiet_labels() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static QUIET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    QUIET.get_or_init(Default::default)
+}
+
+/// The window `label` is shown without the focus the next time it appears.
+pub fn show_next_quietly(label: &str) {
+    quiet_labels()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(label.to_string());
+}
+
+/// Whether the window `label` was to appear without the focus (and forgets it).
+fn take_quiet(label: &str) -> bool {
+    quiet_labels()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(label)
+}
+
+/// Brings a note window to the front without the focus (a reminder came due). Focusing it
+/// would take the keyboard from the program the user is typing in, and when Windows refuses
+/// a background program the focus, tao forces it with a simulated Alt key press, which
+/// reaches that program (its menu opens, the next keys become menu commands). A window put
+/// on top of the others and back to its own band never takes the focus.
+pub fn raise_without_focus(window: &WebviewWindow) {
+    if !window.is_visible().unwrap_or(true) {
+        let _ = window.show();
+    }
+    let keep_on_top = window.is_always_on_top().unwrap_or(false);
+    let win = window.clone();
+    on_main_thread(window, move || set_z_to_top_without_focus(&win, keep_on_top));
+}
+
+/// Shows a window without activating it (an edge rail): `show()` activates the window it
+/// shows, which took the focus from whatever the user was typing in. Rails are never hidden
+/// again (they are destroyed), so tao not knowing it is shown does no harm.
+pub fn show_without_focus(window: &WebviewWindow) {
+    let win = window.clone();
+    on_main_thread(window, move || {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+            if let Ok(hwnd) = win.hwnd() {
+                // SAFETY: a live window handle
+                unsafe {
+                    ShowWindow(hwnd.0 as _, SW_SHOWNOACTIVATE);
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = win.show();
+        }
+    });
+}
+
+fn set_z_to_top_without_focus(window: &WebviewWindow, keep_on_top: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        if let Ok(hwnd) = window.hwnd() {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            // SAFETY: a live window handle; only its place in the z-order changes
+            unsafe {
+                SetWindowPos(hwnd.0 as _, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                if !keep_on_top {
+                    SetWindowPos(hwnd.0 as _, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, keep_on_top);
+    }
 }
 
 /// Runs `task` on the main thread: at once when called there, otherwise queued behind the
@@ -202,7 +328,7 @@ fn cloaked_for(window: &WebviewWindow) -> Option<std::time::Duration> {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .get(window.label())
-        .map(std::time::Instant::elapsed)
+        .map(|cloak| cloak.since.elapsed())
 }
 
 /// Hides a window, and if it was cloaked puts it back in the ordinary hidden state (a
@@ -223,8 +349,12 @@ pub fn set_window_backdrop(window: &WebviewWindow, glass: bool, shadow: bool) {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = window_vibrancy::clear_acrylic(window);
-        let _ = window_vibrancy::clear_mica(window);
+        if windows_build() < SYSTEM_BACKDROP_BUILD {
+            let _ = window_vibrancy::clear_blur(window);
+        } else {
+            let _ = window_vibrancy::clear_acrylic(window);
+            let _ = window_vibrancy::clear_mica(window);
+        }
     }
 }
 
@@ -679,11 +809,20 @@ fn schedule_reveal_fallback(app: &AppHandle, label: String, should_focus: bool) 
             let stale_cloak = cloaked_for(&win).map_or(false, |since| {
                 since >= std::time::Duration::from_millis(REVEAL_FALLBACK_MS - 200)
             });
-            let was_cloaked = stale_cloak && uncloak_window(&win);
+            // Put back in place, as it is: it stayed visible, so it is neither shown nor
+            // focused again (that would take the focus from whatever the user is in now)
+            let was_cloaked = stale_cloak && uncloak_window(&win).is_some();
+            let quiet = take_quiet(&label);
             if was_cloaked || !win.is_visible().unwrap_or(true) {
-                let _ = win.show();
-                if should_focus {
-                    let _ = win.set_focus();
+                if !was_cloaked {
+                    if label.starts_with(rail::RAIL_LABEL_PREFIX) {
+                        show_without_focus(&win);
+                    } else if quiet || !should_focus {
+                        raise_without_focus(&win);
+                    } else {
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
                 }
                 // A free note shown this late (its page never revealed it) gets its glass
                 // and shadow here
@@ -721,7 +860,7 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) -> bool {
     let label = window.label();
     if label.starts_with(rail::RAIL_LABEL_PREFIX) {
         // Rails never take the focus away from what the user is doing
-        let _ = window.show();
+        show_without_focus(window);
         return true;
     }
     if label.starts_with("note-") {
@@ -757,12 +896,19 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) -> bool {
     // Reshaped off the screen (`cloak_window`): its page has drawn the new shape, which goes
     // on screen in one go. It never stopped being visible, so it is not shown again, and
     // focused only if it lost the focus meanwhile: showing and focusing it anew moved the
-    // focus through the windows around it, whose shadow and glass blinked with it.
-    let reshaped_in_place = uncloak_window(window) && window.is_visible().unwrap_or(false);
-    if !reshaped_in_place {
+    // focus through the windows around it, whose shadow and glass blinked with it. A note a
+    // reminder brought up is shown without the focus (`raise_without_focus`).
+    let cloak = uncloak_window(window);
+    let quiet = take_quiet(label);
+    let reshaped_in_place = cloak.is_some() && window.is_visible().unwrap_or(false);
+    if reshaped_in_place {
+        if cloak == Some(true) && !window.is_focused().unwrap_or(true) {
+            let _ = window.set_focus();
+        }
+    } else if quiet {
+        raise_without_focus(window);
+    } else {
         let _ = window.show();
-        let _ = window.set_focus();
-    } else if !window.is_focused().unwrap_or(true) {
         let _ = window.set_focus();
     }
     if label.starts_with("note-") {
@@ -863,8 +1009,13 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             set_window_transitions(&existing, false);
         }
         let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
+        if take_quiet(&label) {
+            // Brought up by a reminder: in front, but the focus stays where the user is
+            raise_without_focus(&existing);
+        } else {
+            let _ = existing.show();
+            let _ = existing.set_focus();
+        }
         if note.window.dock_side.is_some() {
             // Back on top of the always-on-top band, above its edge's rail
             let _ = existing.set_always_on_top(true);
@@ -1054,6 +1205,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             // Closed while off the screen (folded and closed at once): a window opened for
             // this note later must not count as cloaked
             forget_cloak(&tracked_label);
+            take_quiet(&tracked_label);
             state
                 .window_open_generation
                 .lock()

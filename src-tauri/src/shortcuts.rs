@@ -5,7 +5,10 @@ use crate::clipboard;
 use crate::windows;
 
 pub fn setup_shortcuts(app: &App) {
-    let new_note_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyN);
+    // A global shortcut is taken from every other program while Stash runs. Alt+Shift+N
+    // (like Alt+Shift+V below) is left alone by common programs, where Ctrl+Shift+N was
+    // their new private window (browsers), new folder (Explorer) or new window (VS Code).
+    let new_note_shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyN);
     if let Err(err) = app
         .global_shortcut()
         .on_shortcut(new_note_shortcut, |app_handle, _shortcut, event| {
@@ -17,7 +20,7 @@ pub fn setup_shortcuts(app: &App) {
             }
         })
     {
-        eprintln!("Failed to register global shortcut (Ctrl+Shift+N): {err}");
+        eprintln!("Failed to register global shortcut (Alt+Shift+N): {err}");
     }
 
     // Alt+Shift+V: no Ctrl+Alt in the chord, because Windows reports AltGr as Ctrl+Alt and any
