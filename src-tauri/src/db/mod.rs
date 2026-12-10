@@ -1258,6 +1258,24 @@ impl Database {
         Ok(list)
     }
 
+    /// When the next reminder comes due (the earliest one not yet shown), if any.
+    pub fn next_reminder_at(&self) -> Result<Option<String>, String> {
+        let conn = self.lock();
+        conn.query_row(
+            "
+            SELECT MIN(reminder_at)
+            FROM notes
+            WHERE reminder_at IS NOT NULL
+              AND reminder_notified = 0
+              AND is_archived = 0
+              AND deleted_at IS NULL
+            ",
+            [],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .map_err(|e| e.to_string())
+    }
+
     pub fn mark_reminder_notified(&self, note_id: &str) -> Result<(), String> {
         let conn = self.lock();
         conn.execute(
@@ -1730,9 +1748,19 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].0, "due");
 
+        // The next one to come due: the earliest still waiting, archived and trashed aside
+        assert_eq!(
+            db.next_reminder_at().unwrap().as_deref(),
+            Some("2026-12-08T12:00:00.000Z")
+        );
+
         db.mark_reminder_notified("due").unwrap();
         let after = db.due_reminders("2026-12-08T15:00:00.000Z").unwrap();
         assert!(after.is_empty());
+        assert_eq!(
+            db.next_reminder_at().unwrap().as_deref(),
+            Some("2026-12-08T22:00:00.000Z")
+        );
 
         let _ = std::fs::remove_file(&path);
     }

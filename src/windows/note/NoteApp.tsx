@@ -550,6 +550,25 @@ export function NoteApp() {
     );
   }, [flushPendingSave]);
 
+  // Opened beside its edge, the note stays on top of every window: once the user moves on
+  // to another program the backend asks it back into its tab
+  const tuckToEdgeRef = useRef(tuckToEdge);
+  tuckToEdgeRef.current = tuckToEdge;
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let active = true;
+    void stashApi
+      .onTuckRequested(() => tuckToEdgeRef.current())
+      .then((fn) => {
+        if (!active) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
   const bringReminderToAttention = useCallback(async () => {
     const current = noteRef.current;
     if (!current) return;

@@ -236,7 +236,9 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let handle = app.clone();
             // Starting Stash again only brings up the Hub (like a tray click): notes are
-            // opened from there one by one, never all at once by accident
+            // opened from there one by one, never all at once by accident. The new copy
+            // handed this one the right to come to the front before it quit (the plugin
+            // calls AllowSetForegroundWindow), so the Hub gets it without forcing anything.
             std::thread::spawn(move || {
                 let _ = windows::open_hub_window(&handle);
             });
@@ -343,6 +345,7 @@ pub fn run() {
             tray::setup_tray(app)?;
             windows::start_geometry_flush_loop(app.handle().clone());
             windows::rail::start_rail_loop(app.handle().clone());
+            windows::fullscreen::start_fullscreen_watch(app.handle().clone());
             reminders::start_reminder_loop(app.handle().clone());
             backups::start_backup_loop(app.handle().clone());
             sync::start_sync_loop(app.handle().clone());

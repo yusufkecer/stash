@@ -1,3 +1,4 @@
+pub mod fullscreen;
 pub mod rail;
 
 use std::path::PathBuf;
@@ -256,7 +257,7 @@ pub fn raise_without_focus(window: &WebviewWindow) {
             .find(|other| other.label() != window.label() && other.is_focused().unwrap_or(false));
         let _ = window.show();
         if let Some(other) = in_front {
-            let _ = other.set_focus();
+            focus_window(&other);
         }
     }
     let keep_on_top = window.is_always_on_top().unwrap_or(false);
@@ -283,6 +284,64 @@ pub fn show_without_focus(window: &WebviewWindow) {
         #[cfg(not(target_os = "windows"))]
         {
             let _ = win.show();
+        }
+    });
+}
+
+/// How long after a note beside its edge lost the focus it goes back into its tab, if
+/// another program is in front by then (a quick Alt+Tab there and back leaves it open).
+const TUCK_AFTER_LEAVING_MS: u64 = 250;
+
+/// Whether the window in front belongs to another program (not to Stash, and not nothing).
+pub fn another_program_in_front() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        // SAFETY: reads of the foreground window's owner; the handle is checked first
+        unsafe {
+            let front = GetForegroundWindow();
+            if front as usize == 0 {
+                return false;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(front, &mut pid);
+            pid != 0 && pid != GetCurrentProcessId()
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Brings a window to the front with the keyboard, if Windows allows it. Used instead of
+/// tao's `set_focus`, which, when Windows refuses (another program is in front and the user
+/// did not just act in Stash), presses and releases a simulated Alt key into that program to
+/// force it, opening its menu or key tips. Refused here, the window simply stays where it is
+/// (Windows flashes it in the taskbar if it has a button).
+pub fn focus_window(window: &WebviewWindow) {
+    let win = window.clone();
+    on_main_thread(window, move || {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetForegroundWindow, SetForegroundWindow,
+            };
+            if let Ok(hwnd) = win.hwnd() {
+                // SAFETY: a live window handle
+                unsafe {
+                    if GetForegroundWindow() as usize != hwnd.0 as usize {
+                        SetForegroundWindow(hwnd.0 as _);
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = win.set_focus();
         }
     });
 }
@@ -465,18 +524,21 @@ pub fn emit_note_updated(app: &AppHandle, note: &NoteRecord) {
     let _ = app.emit("notes:changed", ());
     rail::request_sync(app);
     crate::sync::notes_changed(app);
+    crate::reminders::notes_changed();
 }
 
 pub fn emit_note_updated_only(app: &AppHandle, note: &NoteRecord) {
     let _ = app.emit_to(note_window_label(&note.id), "note:updated", note);
     rail::request_sync(app);
     crate::sync::notes_changed(app);
+    crate::reminders::notes_changed();
 }
 
 pub fn emit_notes_changed(app: &AppHandle) {
     let _ = app.emit("notes:changed", ());
     rail::request_sync(app);
     crate::sync::notes_changed(app);
+    crate::reminders::notes_changed();
 }
 
 /// How long a hidden note window lingers before it is closed, so the note can save
@@ -843,7 +905,7 @@ fn schedule_reveal_fallback(app: &AppHandle, label: String, should_focus: bool) 
                         raise_without_focus(&win);
                     } else {
                         let _ = win.show();
-                        let _ = win.set_focus();
+                        focus_window(&win);
                     }
                 }
                 // A free note shown this late (its page never revealed it) gets its glass
@@ -927,13 +989,13 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) -> bool {
     let reshaped_in_place = cloak.is_some() && window.is_visible().unwrap_or(false);
     if reshaped_in_place {
         if cloak == Some(true) && !window.is_focused().unwrap_or(true) {
-            let _ = window.set_focus();
+            focus_window(window);
         }
     } else if quiet {
         raise_without_focus(window);
     } else {
         let _ = window.show();
-        let _ = window.set_focus();
+        focus_window(window);
     }
     if label.starts_with("note-") {
         let mut opened_beside_edge = false;
@@ -1038,7 +1100,7 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             raise_without_focus(&existing);
         } else {
             let _ = existing.show();
-            let _ = existing.set_focus();
+            focus_window(&existing);
         }
         if note.window.dock_side.is_some() {
             // Back on top of the always-on-top band, above its edge's rail
@@ -1175,6 +1237,28 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
                 }
                 state.schedule_window_size(&tracked_id, lw, lh);
             }
+        }
+        WindowEvent::Focused(false) => {
+            // A note opened beside its edge stays on top of everything while it is open: once
+            // the user moves on to another program it goes back into its tab, like a drawer,
+            // instead of staying over that program. Not for Stash's own windows (the Hub, a
+            // menu or dialog of this note), and only if the user really stayed away.
+            let state = app_handle.state::<AppState>();
+            if !state.is_dock_open(&tracked_id) {
+                return;
+            }
+            let handle = app_handle.clone();
+            let id = tracked_id.clone();
+            let label = tracked_label.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(TUCK_AFTER_LEAVING_MS));
+                let still_open = handle
+                    .try_state::<AppState>()
+                    .is_some_and(|state| state.is_dock_open(&id));
+                if still_open && another_program_in_front() {
+                    let _ = handle.emit_to(label.as_str(), "note:tuck", ());
+                }
+            });
         }
         WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
             if let Some(win) = app_handle.get_webview_window(&tracked_label) {
@@ -2024,7 +2108,7 @@ pub fn open_hub_window(app: &AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("hub") {
         let _ = win.unminimize();
         let _ = win.show();
-        let _ = win.set_focus();
+        focus_window(&win);
         return Ok(());
     }
 

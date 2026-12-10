@@ -1286,6 +1286,13 @@ export const stashApi = {
     return getCurrentWindow().listen("note:dock-shown", () => handler());
   },
 
+  /** The user moved on to another program while this note was open beside its edge: it goes
+   * back into its tab. */
+  async onTuckRequested(handler: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return getCurrentWindow().listen("note:tuck", () => handler());
+  },
+
   async onReminderDue(handler: () => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return getCurrentWindow().listen("note:reminder-due", () => handler());
