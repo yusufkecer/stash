@@ -4,12 +4,6 @@ import { describe, expect, it } from "vitest";
 
 const css = readFileSync(resolve(__dirname, "globals.css"), "utf8");
 
-function ruleFor(selector: string): string {
-  const start = css.indexOf(`${selector} {`);
-  expect(start, `${selector} is missing`).toBeGreaterThanOrEqual(0);
-  return css.slice(start, css.indexOf("}", start));
-}
-
 describe("note window animations", () => {
   it("never ease past their end: a note growing past its window has its edges cut off", () => {
     // cubic-bezier(x1, y1, x2, y2) overshoots when y1 or y2 is above 1
@@ -29,11 +23,9 @@ describe("note window animations", () => {
     expect(css).not.toMatch(/\.undock-|\.dock-away-|@keyframes (undock|dock-away)/);
   });
 
-  it("slides an edge tab out of its edge, without overshoot", () => {
-    for (const side of ["right", "left", "top"]) {
-      expect(ruleFor(`.rail-tab-in-${side}`)).toContain("cubic-bezier(0.16, 1, 0.3, 1)");
-    }
-    expect(css).toContain(".rail-tab-in-right, .rail-tab-in-left, .rail-tab-in-top { animation: none; }");
+  it("gives an edge tab no motion of its own when it appears", () => {
+    // A sliding tab's first frame was filled with a pale box where it had not slid in yet
+    expect(css).not.toMatch(/\.rail-tab-in-|@keyframes rail-tab-in/);
   });
 
   it("leaves collapsing and expanding a free note to Windows: no motion inside its window", () => {
