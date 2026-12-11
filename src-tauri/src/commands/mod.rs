@@ -794,6 +794,12 @@ pub fn set_rail_interacting(app: AppHandle, window: tauri::WebviewWindow, active
     windows::rail::set_rail_interacting(&app, window.label(), active);
 }
 
+/// The edge rail page has drawn these tabs (id and offset) at their place.
+#[tauri::command]
+pub fn rail_painted(app: AppHandle, window: tauri::WebviewWindow, drawn: Vec<(String, f64)>) {
+    windows::rail::rail_painted(&app, window.label(), drawn);
+}
+
 #[tauri::command]
 pub fn move_rail_tab(
     app: AppHandle,

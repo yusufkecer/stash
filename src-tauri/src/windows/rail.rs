@@ -69,6 +69,9 @@ struct RailEntry {
     tabs: Vec<RailTab>,
     /// A tab is pressed or dragged: the whole rail takes the mouse, not only its tabs.
     interacting: bool,
+    /// Tabs at a new place (just arrived, or moved) that the page may not have drawn yet:
+    /// left out of the click area until it has (see `rail_painted`).
+    unpainted: HashSet<String>,
 }
 
 impl RailEntry {
@@ -151,6 +154,7 @@ impl RailEntry {
         let rects = self
             .tabs
             .iter()
+            .filter(|tab| !self.unpainted.contains(&tab.id))
             .map(|tab| {
                 let start = (tab.offset * self.scale).floor() as i32;
                 let end = ((tab.offset + DOCK_HEIGHT) * self.scale).ceil() as i32;
@@ -216,6 +220,9 @@ pub struct RailState {
     /// Tabs of free notes just docked, held back while their window fades out (see
     /// `hold_tab`), with when the hold ends.
     held_tabs: Mutex<HashMap<String, Instant>>,
+    /// Rails just created, still shown whole until their page has been on screen once (see
+    /// `create_rail`), by label.
+    unprimed: Mutex<HashSet<String>>,
     /// The tabs the rails were last built from (and whether each note was opened out):
     /// an unchanged list skips the rebuild.
     last_tabs: Mutex<Option<Vec<(DockedTab, bool)>>>,
@@ -526,6 +533,7 @@ fn sync_rails(app: &AppHandle) {
                     scale,
                     tabs: Vec::new(),
                     interacting: false,
+                    unpainted: HashSet::new(),
                 }
             });
             if opened_out {
@@ -568,6 +576,21 @@ fn sync_rails(app: &AppHandle) {
         for (label, entry) in wanted.iter_mut() {
             if let Some(old) = registry.get(label) {
                 entry.interacting = old.interacting;
+                // A tab at a place it did not have before is not yet drawn there: until the
+                // page has drawn it, that part of the rail stays out of its click area.
+                // Shown at once, Windows filled it with a pale blue box for a frame.
+                entry.unpainted = entry
+                    .tabs
+                    .iter()
+                    .filter(|tab| {
+                        old.unpainted.contains(&tab.id)
+                            || !old
+                                .tabs
+                                .iter()
+                                .any(|before| before.id == tab.id && before.offset == tab.offset)
+                    })
+                    .map(|tab| tab.id.clone())
+                    .collect();
             }
         }
         std::mem::replace(&mut *registry, wanted.clone())
@@ -597,6 +620,9 @@ fn sync_rails(app: &AppHandle) {
                 }
                 if tabs_changed {
                     let _ = app.emit_to(label.clone(), "rail:updated", entry.snapshot());
+                }
+                if !entry.unpainted.is_empty() {
+                    reveal_painted_tabs_later(app, label);
                 }
                 // A tab that just arrived while the user is in Stash (a note docked or tucked)
                 // must be in sight: the rail, which other windows may cover, comes to the
@@ -686,7 +712,23 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
         // clicks: everywhere else along the edge, clicks reach the program underneath.
         place_rail(&window, entry);
         remove_frame(&window);
-        set_click_area(&window, entry);
+        // Shown whole the first time, its transparent page drawn over all of it, and shaped
+        // to its tabs only after that: a part of the rail never once on screen showed as a
+        // pale blue box the first time it was uncovered (all of it, on the first press of a
+        // tab after the app started)
+        if let Some(rails) = app.try_state::<RailState>() {
+            rails
+                .unprimed
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(label.to_string());
+        }
+        let handle = app.clone();
+        let rail = label.to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(PRIME_WAIT_MS));
+            prime(&handle, &rail);
+        });
         // Windows' own show animation zoomed the whole edge-long strip from the screen's
         // middle, so a first tab grew and slid sideways; tabs slide out of the edge instead
         super::set_window_transitions(&window, false);
@@ -773,9 +815,48 @@ fn remove_frame(window: &WebviewWindow) {
     });
 }
 
+/// How long a new rail waits for its page to say it is on screen before it is shaped to its
+/// tabs anyway.
+const PRIME_WAIT_MS: u64 = 1000;
+
+/// A new rail's page has been on screen whole: from now on it shows only its tabs.
+fn prime(app: &AppHandle, label: &str) {
+    let Some(rails) = app.try_state::<RailState>() else {
+        return;
+    };
+    let was_unprimed = rails
+        .unprimed
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(label);
+    if !was_unprimed {
+        return;
+    }
+    let entry = rails
+        .rails
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(label)
+        .cloned();
+    if let (Some(entry), Some(window)) = (entry, app.get_webview_window(label)) {
+        set_click_area(&window, &entry);
+    }
+}
+
 /// Shapes a rail window to its click area (`RailEntry::click_area`): outside it the rail
-/// neither draws nor takes the mouse, so Windows itself passes those clicks through.
+/// neither draws nor takes the mouse, so Windows itself passes those clicks through. A new
+/// rail keeps its whole shape until it is primed (see `create_rail`).
 fn set_click_area(window: &WebviewWindow, entry: &RailEntry) {
+    let unprimed = window.app_handle().try_state::<RailState>().is_some_and(|rails| {
+        rails
+            .unprimed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(window.label())
+    });
+    if unprimed {
+        return;
+    }
     let area = entry.click_area();
     let win = window.clone();
     super::on_main_thread(window, move || set_window_region(&win, area.as_deref()));
@@ -825,6 +906,63 @@ pub fn rail_snapshot(app: &AppHandle, label: &str) -> Option<RailSnapshot> {
 
 /// While a tab is pressed or dragged its rail takes the mouse along the whole edge, so a tab
 /// that starts sliding is neither cut off nor loses the pointer once it leaves its old place.
+/// How long a tab waits for its page to say it is drawn before it is shown anyway (a page
+/// that gets no animation frames never says so).
+const PAINT_WAIT_MS: u64 = 250;
+
+/// Shows the tabs still waiting to be drawn on rail `label` after `PAINT_WAIT_MS`, if the
+/// page has not said by then that it drew them.
+fn reveal_painted_tabs_later(app: &AppHandle, label: &str) {
+    let handle = app.clone();
+    let label = label.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(PAINT_WAIT_MS));
+        reveal_tabs(&handle, &label, None);
+    });
+}
+
+/// The rail page has drawn these tabs (id and offset) at their place: they join the
+/// click area. A tab moved again since then waits for its next drawing.
+pub fn rail_painted(app: &AppHandle, label: &str, drawn: Vec<(String, f64)>) {
+    prime(app, label);
+    reveal_tabs(app, label, Some(drawn.as_slice()));
+}
+
+/// Takes the drawn tabs (all of them with `None`) off rail `label`'s unpainted list and
+/// reshapes its click area if any was waiting.
+fn reveal_tabs(app: &AppHandle, label: &str, drawn: Option<&[(String, f64)]>) {
+    let Some(rails) = app.try_state::<RailState>() else {
+        return;
+    };
+    let entry = {
+        let mut registry = rails.rails.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = registry.get_mut(label) else {
+            return;
+        };
+        if entry.unpainted.is_empty() {
+            return;
+        }
+        let before = entry.unpainted.len();
+        let tabs = entry.tabs.clone();
+        entry.unpainted.retain(|id| match drawn {
+            None => false,
+            Some(drawn) => !tabs.iter().any(|tab| {
+                &tab.id == id
+                    && drawn
+                        .iter()
+                        .any(|(drawn_id, offset)| drawn_id == id && *offset == tab.offset)
+            }),
+        });
+        if entry.unpainted.len() == before {
+            return;
+        }
+        entry.clone()
+    };
+    if let Some(window) = app.get_webview_window(label) {
+        set_click_area(&window, &entry);
+    }
+}
+
 pub fn set_rail_interacting(app: &AppHandle, label: &str, active: bool) {
     let Some(rails) = app.try_state::<RailState>() else {
         return;
@@ -901,6 +1039,7 @@ mod tests {
             scale: 1.0,
             tabs: Vec::new(),
             interacting: false,
+            unpainted: HashSet::new(),
         };
         // A note opened at the right edge from y 100 to 500
         let note = PhysRect { x: 1600.0, y: 100.0, w: 320.0, h: 400.0 };
@@ -919,6 +1058,7 @@ mod tests {
             scale: 1.0,
             tabs: Vec::new(),
             interacting: false,
+            unpainted: HashSet::new(),
         };
         // The same note reaches the top-right corner region only below the top rail
         assert!(!note.overlaps(&top.tab_rect(1700.0)));
@@ -978,6 +1118,7 @@ mod tests {
                 })
                 .collect(),
             interacting: false,
+            unpainted: HashSet::new(),
         }
     }
 
@@ -992,6 +1133,11 @@ mod tests {
         let mut dragging = entry(DockSide::Right, vec![100.0]);
         dragging.interacting = true;
         assert_eq!(dragging.click_area(), None);
+        // A tab the page has not drawn yet at its place stays out until it has
+        let mut arriving = entry(DockSide::Right, vec![100.0, 400.0]);
+        let first = arriving.tabs[0].id.clone();
+        arriving.unpainted.insert(first);
+        assert_eq!(arriving.click_area(), Some(vec![(0, 600, 45, 798)]));
     }
 
     #[test]

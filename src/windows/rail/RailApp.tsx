@@ -48,6 +48,19 @@ export function RailApp() {
     }
   }, [snapshot]);
 
+  // A tab at a new place shows only once it is drawn there: the backend keeps that part of
+  // the rail out of sight until told (shown at once, it was a pale blue box for a frame).
+  // Told only once the rail is on screen: a new rail is shown whole until then, so all of
+  // it has been drawn once before it is shaped to its tabs.
+  useEffect(() => {
+    if (!shown || !snapshot) return;
+    const drawn = snapshot.tabs.map((tab): [string, number] => [tab.id, tab.offset]);
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => void stashApi.railPainted(drawn).catch(() => {}));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [shown, snapshot]);
+
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | undefined;

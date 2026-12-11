@@ -1235,6 +1235,13 @@ export const stashApi = {
     await invoke("set_rail_interacting", { active });
   },
 
+  /** Tells the backend the rail has drawn these tabs (id and offset): their part of the
+   *  rail takes clicks and shows from now on. */
+  async railPainted(drawn: Array<[string, number]>): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("rail_painted", { drawn });
+  },
+
   /** Saves a tab's place along its edge (`offset` from the rail start, logical px). */
   async moveRailTab(id: string, offset: number): Promise<void> {
     if (!isTauriRuntime()) return;
