@@ -981,6 +981,7 @@ fn schedule_reveal_fallback(app: &AppHandle, label: String, should_focus: bool) 
                 if !was_cloaked {
                     if label.starts_with(rail::RAIL_LABEL_PREFIX) {
                         show_without_focus(&win);
+                        rail::rail_shown(&handle, &label);
                     } else if quiet || !should_focus {
                         raise_without_focus(&win);
                     } else {
@@ -1025,6 +1026,7 @@ pub fn reveal_window(app: &AppHandle, window: &WebviewWindow) -> bool {
     if label.starts_with(rail::RAIL_LABEL_PREFIX) {
         // Rails never take the focus away from what the user is doing
         show_without_focus(window);
+        rail::rail_shown(app, label);
         return true;
     }
     // Taken before any early return: a note that does not appear now must not come up

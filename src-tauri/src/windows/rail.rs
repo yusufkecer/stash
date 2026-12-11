@@ -209,6 +209,9 @@ fn monitor_layout(monitors: &[Monitor]) -> Vec<(i32, i32, u32, u32, u64)> {
 #[derive(Default)]
 pub struct RailState {
     rails: Mutex<HashMap<String, RailEntry>>,
+    /// Rails just created, shown whole until they have been on screen once (see
+    /// `create_rail`), by label.
+    unprimed: Mutex<HashSet<String>>,
     /// Notes whose window the app is closing without closing the note (it stays `is_open`).
     parked: Mutex<HashSet<String>>,
     /// Tabs hidden by "hide all notes" until "show all" (or until that note is used again).
@@ -677,7 +680,17 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
         place_rail(&window, entry);
         remove_frame(&window);
         keep_frame_unpainted(&window);
-        set_click_area(&window, entry);
+        // Shown whole the first time and shaped to its tabs only once it has been on screen
+        // (`rail_shown`): a rail shaped from the start never drew the rest of its strip, and
+        // the first press on a tab, which uncovers the whole rail, showed whatever that
+        // undrawn part held (a blue strip along the whole edge)
+        if let Some(rails) = app.try_state::<RailState>() {
+            rails
+                .unprimed
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(label.to_string());
+        }
         // Windows' own show animation zoomed the whole edge-long strip from the screen's
         // middle, so a first tab grew and slid sideways; tabs slide out of the edge instead
         super::set_window_transitions(&window, false);
@@ -827,9 +840,94 @@ fn keep_frame_unpainted(window: &WebviewWindow) {
     });
 }
 
+/// How long a new rail stays whole after it is shown, so its page is on screen over all of
+/// it at least once.
+const PRIME_AFTER_SHOW_MS: u64 = 300;
+
+/// A rail window was just shown: shortly after, the whole of it is redrawn and it is shaped
+/// to its tabs (a new rail is shown whole until then, see `create_rail`).
+pub fn rail_shown(app: &AppHandle, label: &str) {
+    let handle = app.clone();
+    let label = label.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(PRIME_AFTER_SHOW_MS));
+        prime(&handle, &label);
+    });
+}
+
+/// Redraws a new rail over all of its strip, then shapes it to its tabs. Drawing is clipped
+/// to a window's shape, so this is the one time the parts of the rail between its tabs are
+/// drawn: from then on they hold its transparent page, whenever a press uncovers them.
+fn prime(app: &AppHandle, label: &str) {
+    let Some(rails) = app.try_state::<RailState>() else {
+        return;
+    };
+    let was_unprimed = rails
+        .unprimed
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(label);
+    if !was_unprimed {
+        return;
+    }
+    let Some(window) = app.get_webview_window(label) else {
+        return;
+    };
+    redraw_whole(&window);
+    let entry = rails
+        .rails
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(label)
+        .cloned();
+    if let Some(entry) = entry {
+        set_click_area(&window, &entry);
+    }
+}
+
+/// Repaints a window and every window inside it, frame included, at once.
+fn redraw_whole(window: &WebviewWindow) {
+    let win = window.clone();
+    super::on_main_thread(window, move || {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::Graphics::Gdi::{
+                RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
+                RDW_UPDATENOW,
+            };
+            if let Ok(hwnd) = win.hwnd() {
+                // SAFETY: a live window handle; it is only repainted
+                unsafe {
+                    RedrawWindow(
+                        hwnd.0 as _,
+                        std::ptr::null(),
+                        std::ptr::null_mut(),
+                        RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                    );
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = win;
+        }
+    });
+}
+
 /// Shapes a rail window to its click area (`RailEntry::click_area`): outside it the rail
-/// neither draws nor takes the mouse, so Windows itself passes those clicks through.
+/// neither draws nor takes the mouse, so Windows itself passes those clicks through. A new
+/// rail stays whole until it has been on screen (`rail_shown`).
 fn set_click_area(window: &WebviewWindow, entry: &RailEntry) {
+    let unprimed = window.app_handle().try_state::<RailState>().is_some_and(|rails| {
+        rails
+            .unprimed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(window.label())
+    });
+    if unprimed {
+        return;
+    }
     let area = entry.click_area();
     let win = window.clone();
     super::on_main_thread(window, move || set_window_region(&win, area.as_deref()));
