@@ -391,6 +391,15 @@
 .dock-out-left { animation: dock-out-left 170ms cubic-bezier(0.4, 0, 0.6, 1) both; }
 .dock-out-top { animation: dock-out-top 170ms cubic-bezier(0.4, 0, 0.6, 1) both; }
 
+/* An edge tab slides out of its edge each time it appears (its rail window has no
+   animation of its own) */
+@keyframes rail-tab-in-right { from { transform: translateX(100%); } }
+@keyframes rail-tab-in-left { from { transform: translateX(-100%); } }
+@keyframes rail-tab-in-top { from { transform: translateY(-100%); } }
+.rail-tab-in-right { animation: rail-tab-in-right 180ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.rail-tab-in-left { animation: rail-tab-in-left 180ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.rail-tab-in-top { animation: rail-tab-in-top 180ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+
 /* A free note docking to an edge, or one detached from it, gets no motion of its own. A
    docking note's window is hidden as it is and Windows fades it out, glass, shadow, rounded
    corners and note together; a detached note's window is reshaped off the screen (cloaked)
@@ -432,7 +441,8 @@
 @media (prefers-reduced-motion: reduce) {
   .dock-in-right, .dock-in-left, .dock-in-top,
   .dock-out-right, .dock-out-left, .dock-out-top,
-  .dock-lift-right, .dock-lift-left, .dock-lift-top { animation: none; }
+  .dock-lift-right, .dock-lift-left, .dock-lift-top,
+  .rail-tab-in-right, .rail-tab-in-left, .rail-tab-in-top { animation: none; }
   .obscure-cover { animation: none; }
 }
 

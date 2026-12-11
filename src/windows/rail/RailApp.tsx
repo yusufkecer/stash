@@ -29,6 +29,9 @@ export function RailApp() {
   const { locale, t } = useAppLocale();
   const [snapshot, setSnapshot] = useState<RailSnapshot | null>(null);
   const [drag, setDrag] = useState<{ id: string; start: number; offset: number } | null>(null);
+  // The rail window is on screen: tabs slide out of the edge only from then on (the slide
+  // is mostly over within its first frames, so played while hidden it was never seen)
+  const [shown, setShown] = useState(false);
   const dragRef = useRef(drag);
   dragRef.current = drag;
   // When each tab last appeared on this rail, and when it was last clicked open
@@ -70,7 +73,12 @@ export function RailApp() {
     const reveal = () => {
       if (revealed) return;
       revealed = true;
-      void stashApi.revealCurrentWindow().catch(() => {});
+      void stashApi
+        .revealCurrentWindow()
+        .catch(() => {})
+        .finally(() => {
+          if (active) setShown(true);
+        });
     };
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(reveal);
@@ -143,9 +151,7 @@ export function RailApp() {
           <div
             key={tab.id}
             data-testid={`rail-tab-${tab.id}`}
-            // No motion of its own when it appears: Chromium filled a sliding tab's first frame
-            // with a pale box where the tab had not slid in yet
-            className="absolute"
+            className={shown ? `absolute rail-tab-in-${side}` : "absolute"}
             style={
               isTop
                 ? { left: offset, top: 0, width: RAIL_TAB_LENGTH, height: "100%" }
