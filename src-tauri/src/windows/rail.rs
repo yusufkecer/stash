@@ -676,6 +676,7 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
         // clicks: everywhere else along the edge, clicks reach the program underneath.
         place_rail(&window, entry);
         remove_frame(&window);
+        keep_frame_unpainted(&window);
         set_click_area(&window, entry);
         // Windows' own show animation zoomed the whole edge-long strip from the screen's
         // middle, so a first tab grew and slid sideways; tabs slide out of the edge instead
@@ -753,6 +754,69 @@ fn remove_frame(window: &WebviewWindow) {
                     0,
                     0,
                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = win;
+        }
+    });
+}
+
+/// Subclass id of `keep_frame_unpainted` on a rail window.
+#[cfg(target_os = "windows")]
+const UNPAINTED_FRAME_SUBCLASS: usize = 0x5241_494c;
+
+/// Keeps Windows from painting a title bar over a rail when the rail becomes active or
+/// inactive. A rail is activated when it is clicked and when the note that had the focus is
+/// tucked away (Windows passes the activation on to the next window, the rail). On each
+/// change Windows painted an old-style title bar ("Stash", in the system's title bar
+/// colors) across the top of the rail, under its page: wherever the page drew nothing for
+/// a moment, such as a tab just added or just removed, it showed as a pale box. The
+/// activation still happens, only its repaint is skipped (`WM_NCACTIVATE` with an lParam
+/// of -1 tells Windows not to redraw the frame); a rail has no frame to show anyway.
+fn keep_frame_unpainted(window: &WebviewWindow) {
+    let win = window.clone();
+    super::on_main_thread(window, move || {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+            use windows_sys::Win32::UI::Shell::{
+                DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass,
+            };
+            use windows_sys::Win32::UI::WindowsAndMessaging::{WM_NCACTIVATE, WM_NCDESTROY};
+
+            unsafe extern "system" fn frame_unpainted(
+                hwnd: HWND,
+                msg: u32,
+                wparam: WPARAM,
+                lparam: LPARAM,
+                id: usize,
+                _data: usize,
+            ) -> LRESULT {
+                match msg {
+                    WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wparam, -1),
+                    WM_NCDESTROY => {
+                        RemoveWindowSubclass(hwnd, Some(frame_unpainted), id);
+                        DefSubclassProc(hwnd, msg, wparam, lparam)
+                    }
+                    _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+                }
+            }
+
+            let Ok(hwnd) = win.hwnd() else {
+                return;
+            };
+            // SAFETY: a live window handle, subclassed on its own (the main) thread; the
+            // subclass only changes how its activation repaints and removes itself when the
+            // window goes away
+            unsafe {
+                SetWindowSubclass(
+                    hwnd.0 as _,
+                    Some(frame_unpainted),
+                    UNPAINTED_FRAME_SUBCLASS,
+                    0,
                 );
             }
         }
