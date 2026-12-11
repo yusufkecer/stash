@@ -224,6 +224,12 @@ fn is_update(previous: Option<&str>, current: &str, has_notes: bool) -> bool {
     }
 }
 
+/// Windows started Stash at sign-in: the autostart entry passes `--autostart`, a double
+/// click on stash.exe does not.
+pub(crate) fn started_at_sign_in() -> bool {
+    std::env::args().any(|arg| arg == "--autostart")
+}
+
 /// `stash.exe mcp`: serves the Model Context Protocol over stdio for AI clients, without
 /// starting the app (see `mcp`). Returns the process exit code.
 pub fn run_mcp() -> i32 {
@@ -361,10 +367,9 @@ pub fn run() {
                 }
             }
 
-            // The autostart entry passes --autostart; a double click on stash.exe does not.
             // The first start of a new version (the setup's "run Stash" at the end, or the
             // new stash.exe) brings the open notes back like a sign-in does.
-            let launched_by_hand = !std::env::args().any(|arg| arg == "--autostart");
+            let launched_by_hand = !started_at_sign_in();
             let just_updated = first_start_after_update(app);
             let _ = windows::restore_open_windows(app.handle(), launched_by_hand && !just_updated);
 

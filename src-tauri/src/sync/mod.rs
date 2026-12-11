@@ -46,6 +46,9 @@ const DEFAULT_INTERVAL_MIN: u64 = 5;
 /// A sync follows a change to the notes once they have been still this long.
 const AFTER_CHANGE: Duration = Duration::from_secs(20);
 const FIRST_SYNC: Duration = Duration::from_secs(5);
+/// At sign-in the network (Wi-Fi, VPN) is often not up yet: a sync that early fails, shows
+/// an error and then waits out the backoff. Editing a note or "sync now" still syncs sooner.
+const FIRST_SYNC_AT_SIGN_IN: Duration = Duration::from_secs(45);
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SyncSummary {
@@ -461,7 +464,12 @@ enum Trigger {
 /// The sync thread: started with the app, stops when the app quits.
 pub fn start_sync_loop(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut next_timer = Instant::now() + FIRST_SYNC;
+        let first = if crate::started_at_sign_in() {
+            FIRST_SYNC_AT_SIGN_IN
+        } else {
+            FIRST_SYNC
+        };
+        let mut next_timer = Instant::now() + first;
         let mut failures: u32 = 0;
         let mut retry_after: Option<Instant> = None;
         // A note change that came in during the wait after failures
