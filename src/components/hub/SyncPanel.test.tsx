@@ -50,6 +50,8 @@ describe("SyncPanel", () => {
     // Private repos come first
     const picker = (await screen.findByLabelText(t.syncPickRepo)) as HTMLSelectElement;
     expect(picker.value).toBe("stash-user/stash-notes");
+    // Its open list follows the light theme, not Windows' dark mode (dark text on black)
+    expect(picker.style.colorScheme).toBe("light");
     fireEvent.click(screen.getByText(t.syncConnect));
     expect(await screen.findByText("stash-user/stash-notes")).toBeInTheDocument();
     expect(screen.getByLabelText(t.syncEnabled)).toBeChecked();
