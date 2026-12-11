@@ -609,7 +609,15 @@ fn sync_rails(app: &AppHandle) {
                     set_click_area(&window, entry);
                 }
                 if tabs_changed {
-                    let _ = app.emit_to(label.clone(), "rail:updated", entry.snapshot());
+                    // Sent through the main thread's queue, after the click area above: a tab
+                    // removed from the page while its part of the rail still showed (the main
+                    // thread busy showing that tab's note) was a pale blue box for a frame
+                    let snapshot = entry.snapshot();
+                    let handle = app.clone();
+                    let target = label.clone();
+                    super::on_main_thread(&window, move || {
+                        let _ = handle.emit_to(target.as_str(), "rail:updated", snapshot);
+                    });
                 }
                 if !entry.unpainted.is_empty() {
                     reveal_painted_tabs_later(app, label);
