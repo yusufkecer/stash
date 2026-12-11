@@ -441,7 +441,9 @@
   outline-offset: 1px;
 }
 
-/* Docked note opening out of / tucking back into its screen-edge tab */
+/* Docked note opening out of / tucking back into its screen-edge tab. Tucking fades the note
+   out on a short move toward the edge: slid all the way into the edge, its last frames were a
+   pale empty strip along it (the note's empty lower part) */
 @keyframes dock-in-right {
   from { opacity: 0.6; transform: translateX(100%); }
   to { opacity: 1; transform: translateX(0); }
@@ -452,11 +454,11 @@
 }
 @keyframes dock-out-right {
   from { opacity: 1; transform: translateX(0); }
-  to { opacity: 0.6; transform: translateX(100%); }
+  to { opacity: 0; transform: translateX(24%); }
 }
 @keyframes dock-out-left {
   from { opacity: 1; transform: translateX(0); }
-  to { opacity: 0.6; transform: translateX(-100%); }
+  to { opacity: 0; transform: translateX(-24%); }
 }
 @keyframes dock-in-top {
   from { opacity: 0.6; transform: translateY(-100%); }
@@ -464,7 +466,7 @@
 }
 @keyframes dock-out-top {
   from { opacity: 1; transform: translateY(0); }
-  to { opacity: 0.6; transform: translateY(-100%); }
+  to { opacity: 0; transform: translateY(-24%); }
 }
 /* A tucked note's page stays invisible while its window is hidden, so showing the window
    again never flashes a stale frame before the slide-out starts */
@@ -472,9 +474,9 @@
 .dock-in-right { animation: dock-in-right 240ms cubic-bezier(0.16, 1, 0.3, 1) both; }
 .dock-in-left { animation: dock-in-left 240ms cubic-bezier(0.16, 1, 0.3, 1) both; }
 .dock-in-top { animation: dock-in-top 240ms cubic-bezier(0.16, 1, 0.3, 1) both; }
-.dock-out-right { animation: dock-out-right 170ms cubic-bezier(0.5, 0, 0.75, 0) both; }
-.dock-out-left { animation: dock-out-left 170ms cubic-bezier(0.5, 0, 0.75, 0) both; }
-.dock-out-top { animation: dock-out-top 170ms cubic-bezier(0.5, 0, 0.75, 0) both; }
+.dock-out-right { animation: dock-out-right 170ms cubic-bezier(0.4, 0, 0.6, 1) both; }
+.dock-out-left { animation: dock-out-left 170ms cubic-bezier(0.4, 0, 0.6, 1) both; }
+.dock-out-top { animation: dock-out-top 170ms cubic-bezier(0.4, 0, 0.6, 1) both; }
 
 /* An edge tab slides out of its edge each time it appears (its rail window has no
    animation of its own) */

@@ -259,6 +259,9 @@ export function SyncPanel({ theme, t, formatAgo, onToast }: SyncPanelProps) {
     backgroundColor: theme.isDark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.045)",
     color: theme.text,
     border: `1px solid ${theme.border}`,
+    // Native parts (a select's open list) follow the note theme, not Windows' dark mode:
+    // in a light theme a dark list showed the theme's dark text on black
+    colorScheme: theme.isDark ? "dark" : "light",
   };
   const primaryButton =
     "flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 text-[11px] font-semibold text-white transition-opacity disabled:cursor-default disabled:opacity-50";

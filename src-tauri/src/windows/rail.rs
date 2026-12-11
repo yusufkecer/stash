@@ -209,10 +209,16 @@ fn monitor_layout(monitors: &[Monitor]) -> Vec<(i32, i32, u32, u32, u64)> {
 #[derive(Default)]
 pub struct RailState {
     rails: Mutex<HashMap<String, RailEntry>>,
+    /// Rails just created, shown whole until they have been on screen once (see
+    /// `create_rail`), by label.
+    unprimed: Mutex<HashSet<String>>,
     /// Notes whose window the app is closing without closing the note (it stays `is_open`).
     parked: Mutex<HashSet<String>>,
     /// Tabs hidden by "hide all notes" until "show all" (or until that note is used again).
     hidden_tabs: Mutex<HashSet<String>>,
+    /// Tabs of free notes just docked, held back while their window fades out (see
+    /// `hold_tab`), with when the hold ends.
+    held_tabs: Mutex<HashMap<String, Instant>>,
     /// The tabs the rails were last built from (and whether each note was opened out):
     /// an unchanged list skips the rebuild.
     last_tabs: Mutex<Option<Vec<(DockedTab, bool)>>>,
@@ -271,6 +277,38 @@ impl RailState {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
+
+    /// The tabs still held back now; the holds that ran out are dropped.
+    fn held_snapshot(&self) -> HashSet<String> {
+        let now = Instant::now();
+        let mut held = self.held_tabs.lock().unwrap_or_else(|p| p.into_inner());
+        held.retain(|_, until| *until > now);
+        held.keys().cloned().collect()
+    }
+}
+
+/// How long the tab of a free note just docked waits before it slides out of its edge:
+/// as long as Windows takes to fade the note's window out.
+const TAB_AFTER_FADE_MS: u64 = 220;
+
+/// Holds back the tab of a free note just docked until its window has faded out. Slid out
+/// at once, the tab came out under the fading note, which showed only its tip past the
+/// note's corner: a pale dot at the edge.
+pub fn hold_tab(app: &AppHandle, note_id: &str) {
+    let Some(rails) = app.try_state::<RailState>() else {
+        return;
+    };
+    let wait = Duration::from_millis(TAB_AFTER_FADE_MS);
+    rails
+        .held_tabs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(note_id.to_string(), Instant::now() + wait);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        request_sync(&handle);
+    });
 }
 
 /// Asks the rail loop to rebuild the rails from the DB. Cheap: call it after any change.
@@ -388,20 +426,20 @@ fn sync_rails(app: &AppHandle) {
     // rail alive (so opening and tucking never recreate it) but draws no tab: its own
     // window stands in for the tab.
     let hidden = rails.hidden_snapshot();
+    let held = rails.held_snapshot();
     let tabs: Vec<(DockedTab, bool)> = state
         .db
         .list_docked_tabs()
         .unwrap_or_default()
         .into_iter()
-        .filter(|tab| !hidden.contains(&tab.id))
+        .filter(|tab| !hidden.contains(&tab.id) && !held.contains(&tab.id))
         .map(|tab| {
             // Opened out only once its window is actually showing: until then the tab stays,
             // so opening a note never leaves a moment with neither tab nor note. A note the
-            // user moved on from is behind other programs: its tab shows again, to bring it
-            // back even where that program covers it.
+            // user moved on from (behind another program) is still opened out: its tab does
+            // not come back beside it
             let label = super::note_window_label(&tab.id);
             let open = state.is_dock_open(&tab.id)
-                && !super::is_behind(&label)
                 && app
                     .get_webview_window(&label)
                     .and_then(|win| win.is_visible().ok())
@@ -428,21 +466,12 @@ fn sync_rails(app: &AppHandle) {
 
     // Screen rects (physical px) of the notes opened out beside an edge: a tab under one of
     // them is not drawn where it is (it would sit hidden under the note, which stays on top
-    // of the rail, out of reach). A note left behind another program still shows where that
-    // program does not cover it: its own tab and the others are kept clear of it too, so none
-    // is drawn over it.
+    // of the rail, out of reach)
     let open_rects: Vec<PhysRect> = tabs
         .iter()
-        .filter_map(|(tab, open)| {
-            let label = super::note_window_label(&tab.id);
-            let win = app.get_webview_window(&label)?;
-            let shows = *open
-                || (state.is_dock_open(&tab.id)
-                    && super::is_behind(&label)
-                    && win.is_visible().unwrap_or(false));
-            if !shows {
-                return None;
-            }
+        .filter(|(_, open)| *open)
+        .filter_map(|(tab, _)| {
+            let win = app.get_webview_window(&super::note_window_label(&tab.id))?;
             let pos = win.outer_position().ok()?;
             let size = win.outer_size().ok()?;
             Some(PhysRect {
@@ -565,7 +594,7 @@ fn sync_rails(app: &AppHandle) {
                 // A tab that just arrived while the user is in Stash (a note docked or tucked)
                 // must be in sight: the rail, which other windows may cover, comes to the
                 // front once, without taking the focus. Never over another program the user
-                // is in (a note left behind it, a sync): that is the program's place.
+                // is in (a tab from a sync, say): that is the program's place.
                 let gained_tab = super::other_program_in_front().is_none()
                     && old.map_or(false, |o| {
                         entry
@@ -650,7 +679,18 @@ fn create_rail(app: &AppHandle, label: &str, entry: &RailEntry) {
         // clicks: everywhere else along the edge, clicks reach the program underneath.
         place_rail(&window, entry);
         remove_frame(&window);
-        set_click_area(&window, entry);
+        keep_frame_unpainted(&window);
+        // Shown whole the first time and shaped to its tabs only once it has been on screen
+        // (`rail_shown`): a rail shaped from the start never drew the rest of its strip, and
+        // the first press on a tab, which uncovers the whole rail, showed whatever that
+        // undrawn part held (a blue strip along the whole edge)
+        if let Some(rails) = app.try_state::<RailState>() {
+            rails
+                .unprimed
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(label.to_string());
+        }
         // Windows' own show animation zoomed the whole edge-long strip from the screen's
         // middle, so a first tab grew and slid sideways; tabs slide out of the edge instead
         super::set_window_transitions(&window, false);
@@ -737,9 +777,157 @@ fn remove_frame(window: &WebviewWindow) {
     });
 }
 
+/// Subclass id of `keep_frame_unpainted` on a rail window.
+#[cfg(target_os = "windows")]
+const UNPAINTED_FRAME_SUBCLASS: usize = 0x5241_494c;
+
+/// Keeps Windows from painting a title bar over a rail when the rail becomes active or
+/// inactive. A rail is activated when it is clicked and when the note that had the focus is
+/// tucked away (Windows passes the activation on to the next window, the rail). On each
+/// change Windows painted an old-style title bar ("Stash", in the system's title bar
+/// colors) across the top of the rail, under its page: wherever the page drew nothing for
+/// a moment, such as a tab just added or just removed, it showed as a pale box. The
+/// activation still happens, only its repaint is skipped (`WM_NCACTIVATE` with an lParam
+/// of -1 tells Windows not to redraw the frame); a rail has no frame to show anyway.
+fn keep_frame_unpainted(window: &WebviewWindow) {
+    let win = window.clone();
+    super::on_main_thread(window, move || {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+            use windows_sys::Win32::UI::Shell::{
+                DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass,
+            };
+            use windows_sys::Win32::UI::WindowsAndMessaging::{WM_NCACTIVATE, WM_NCDESTROY};
+
+            unsafe extern "system" fn frame_unpainted(
+                hwnd: HWND,
+                msg: u32,
+                wparam: WPARAM,
+                lparam: LPARAM,
+                id: usize,
+                _data: usize,
+            ) -> LRESULT {
+                match msg {
+                    WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wparam, -1),
+                    WM_NCDESTROY => {
+                        RemoveWindowSubclass(hwnd, Some(frame_unpainted), id);
+                        DefSubclassProc(hwnd, msg, wparam, lparam)
+                    }
+                    _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+                }
+            }
+
+            let Ok(hwnd) = win.hwnd() else {
+                return;
+            };
+            // SAFETY: a live window handle, subclassed on its own (the main) thread; the
+            // subclass only changes how its activation repaints and removes itself when the
+            // window goes away
+            unsafe {
+                SetWindowSubclass(
+                    hwnd.0 as _,
+                    Some(frame_unpainted),
+                    UNPAINTED_FRAME_SUBCLASS,
+                    0,
+                );
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = win;
+        }
+    });
+}
+
+/// How long a new rail stays whole after it is shown, so its page is on screen over all of
+/// it at least once.
+const PRIME_AFTER_SHOW_MS: u64 = 300;
+
+/// A rail window was just shown: shortly after, the whole of it is redrawn and it is shaped
+/// to its tabs (a new rail is shown whole until then, see `create_rail`).
+pub fn rail_shown(app: &AppHandle, label: &str) {
+    let handle = app.clone();
+    let label = label.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(PRIME_AFTER_SHOW_MS));
+        prime(&handle, &label);
+    });
+}
+
+/// Redraws a new rail over all of its strip, then shapes it to its tabs. Drawing is clipped
+/// to a window's shape, so this is the one time the parts of the rail between its tabs are
+/// drawn: from then on they hold its transparent page, whenever a press uncovers them.
+fn prime(app: &AppHandle, label: &str) {
+    let Some(rails) = app.try_state::<RailState>() else {
+        return;
+    };
+    let was_unprimed = rails
+        .unprimed
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(label);
+    if !was_unprimed {
+        return;
+    }
+    let Some(window) = app.get_webview_window(label) else {
+        return;
+    };
+    redraw_whole(&window);
+    let entry = rails
+        .rails
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(label)
+        .cloned();
+    if let Some(entry) = entry {
+        set_click_area(&window, &entry);
+    }
+}
+
+/// Repaints a window and every window inside it, frame included, at once.
+fn redraw_whole(window: &WebviewWindow) {
+    let win = window.clone();
+    super::on_main_thread(window, move || {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::Graphics::Gdi::{
+                RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
+                RDW_UPDATENOW,
+            };
+            if let Ok(hwnd) = win.hwnd() {
+                // SAFETY: a live window handle; it is only repainted
+                unsafe {
+                    RedrawWindow(
+                        hwnd.0 as _,
+                        std::ptr::null(),
+                        std::ptr::null_mut(),
+                        RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                    );
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = win;
+        }
+    });
+}
+
 /// Shapes a rail window to its click area (`RailEntry::click_area`): outside it the rail
-/// neither draws nor takes the mouse, so Windows itself passes those clicks through.
+/// neither draws nor takes the mouse, so Windows itself passes those clicks through. A new
+/// rail stays whole until it has been on screen (`rail_shown`).
 fn set_click_area(window: &WebviewWindow, entry: &RailEntry) {
+    let unprimed = window.app_handle().try_state::<RailState>().is_some_and(|rails| {
+        rails
+            .unprimed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(window.label())
+    });
+    if unprimed {
+        return;
+    }
     let area = entry.click_area();
     let win = window.clone();
     super::on_main_thread(window, move || set_window_region(&win, area.as_deref()));
