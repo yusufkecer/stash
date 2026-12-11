@@ -194,4 +194,14 @@ mod tests {
         assert!(index.contains("[Yemek](yemek-abc-123.md)"));
         assert!(!index.contains("gone"));
     }
+
+    #[test]
+    fn secret_values_stay_masked_in_the_markdown_copy() {
+        let mut secret = note("Wi-Fi");
+        secret.tabs[0].content =
+            "<p>Şifre: <span data-type=\"copyable\" data-secret=\"true\">hunter2</span></p>".to_string();
+        let text = note_markdown(&secret);
+        assert!(!text.contains("hunter2"));
+        assert!(text.contains(crate::markdown::SECRET_MASK));
+    }
 }

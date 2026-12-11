@@ -4,8 +4,8 @@ import { getNoteTemplates, NOTE_TEMPLATES } from "./templates";
 import { NOTE_THEMES } from "./themes";
 
 describe("note templates", () => {
-  it("offers the same four templates in both languages", () => {
-    const ids = ["daily-plan", "meeting-notes", "code-snippet", "quick-checklist"];
+  it("offers the same five templates in both languages", () => {
+    const ids = ["daily-plan", "meeting-notes", "code-snippet", "quick-checklist", "account-details"];
     expect(getNoteTemplates("tr").map((t) => t.id)).toEqual(ids);
     expect(getNoteTemplates("en").map((t) => t.id)).toEqual(ids);
     expect(NOTE_TEMPLATES.map((t) => t.id)).toEqual(ids);

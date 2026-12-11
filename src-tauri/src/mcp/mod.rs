@@ -21,7 +21,8 @@ use crate::state::AppState;
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Stash is the user's sticky-notes app. Notes have a title, tags, a color, up to 5 tabs and an optional reminder. \
-Read and write note content as Markdown. Underline and colors appear as <u>, <span style=\"color: …\"> and <mark data-color=\"…\"> tags, and a picture stored in a note as a short stash-image: reference: keep them when you rewrite a note and they stay as they were. To delete a note, use trash_note (the user can restore it); delete_permanently only works on notes already in the trash. \
+Read and write note content as Markdown. Underline and colors appear as <u>, <span style=\"color: …\"> and <mark data-color=\"…\"> tags, and a picture stored in a note as a short stash-image: reference: keep them when you rewrite a note and they stay as they were. A value the user copies with one click appears as <span data-type=\"copyable\">; a secret one (a password) as <span data-type=\"copyable\" data-secret=\"true\" data-ref=\"…\">••••••</span>: you never see its value, and it is kept only if you write that span back exactly as it is, data-ref included; a ref works only in the tab it was read from. \
+To delete a note, use trash_note (the user can restore it); delete_permanently only works on notes already in the trash. \
 Notes the user hid in Stash are matched by title and tags only and their content is left out unless you pass include_hidden_content: do that only when the user asks for that note's content. \
 If a change is refused because the user is typing in the note, wait a few seconds and try again. \
 An automatic backup is taken before permanent deletes, bulk changes and restores; restore_backup brings notes back from any backup.";

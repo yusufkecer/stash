@@ -340,6 +340,17 @@ fn cut_preview_line(mut text: String) -> String {
     text
 }
 
+/// True for the attributes of a `<span data-type="copyable" data-secret="true">` tag.
+fn preview_is_secret(attrs: &str) -> bool {
+    let compact: String = attrs
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .replace('\'', "\"");
+    compact.contains("data-type=\"copyable\"") && compact.contains("data-secret=\"true\"")
+}
+
 /// `Some(checked)` for a TipTap task item's opening-tag attributes, `None` for other list items.
 fn preview_task_checked(attrs: &str) -> Option<bool> {
     let compact: String = attrs
@@ -419,12 +430,14 @@ pub fn build_note_preview(html: &str) -> Vec<PreviewLine> {
     let bytes = html.as_bytes();
     let len = bytes.len();
     let mut code: Option<String> = None;
+    // Inside a secret value: how many spans are open, its own included. Its text is left out
+    let mut secret_depth = 0usize;
     let mut i = 0usize;
 
     while i < len && !b.full() {
         let lt = html[i..].find('<').map(|p| p + i);
         let text_end = lt.unwrap_or(len);
-        if text_end > i {
+        if text_end > i && secret_depth == 0 {
             let text = decode_html_entities(&html[i..text_end]);
             match code.as_mut() {
                 Some(c) => c.push_str(&text),
@@ -465,6 +478,17 @@ pub fn build_note_preview(html: &str) -> Vec<PreviewLine> {
         }
         let name = rest[..name_len].to_ascii_lowercase();
         let attrs = &rest[name_len..];
+
+        if name == "span" {
+            if closing {
+                secret_depth = secret_depth.saturating_sub(1);
+            } else if secret_depth > 0 {
+                secret_depth += 1;
+            } else if preview_is_secret(attrs) {
+                b.buf.push_str(crate::markdown::SECRET_MASK);
+                secret_depth = 1;
+            }
+        }
 
         if code.is_some() {
             if closing && name == "pre" {
@@ -876,5 +900,16 @@ mod tests {
         assert_eq!(DockSide::from_str("top"), Some(DockSide::Top));
         assert_eq!(DockSide::from_str("bottom"), None);
         assert_eq!(DockSide::from_str(""), None);
+    }
+
+    #[test]
+    fn secret_values_are_masked_in_the_preview() {
+        let html = concat!(
+            "<p>Pin: <span data-type=\"copyable\" data-secret=\"true\">",
+            "<span style=\"color: red\">12</span>34</span> ok ",
+            "<span data-type=\"copyable\">open</span></p>"
+        );
+        let mask = crate::markdown::SECRET_MASK;
+        assert_eq!(texts(&build_note_preview(html)), vec![format!("Pin: {mask} ok open").as_str()]);
     }
 }

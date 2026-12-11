@@ -17,7 +17,10 @@ use chrono::{DateTime, Local, NaiveDateTime, SecondsFormat, TimeZone, Utc};
 use serde_json::{json, Value};
 
 use crate::backups::{self, BackupKind};
-use crate::markdown::{html_to_markdown, markdown_to_html_in_note, plain_text_from_html, NoteAssets};
+use crate::markdown::{
+    html_to_markdown_with, markdown_to_html_in_note, plain_text_from_html, restore_secret_refs,
+    NoteAssets, SecretMode,
+};
 use crate::models::{
     count_checklist_progress, fold_for_match, normalize_iso, utc_now_iso, CreateNoteInput,
     NoteRecord, NoteSummary, NoteTab,
@@ -590,7 +593,20 @@ fn assets_of(note: &NoteRecord) -> NoteAssets {
     assets
 }
 
-fn convert(markdown: &str, assets: &NoteAssets) -> Result<(String, String), String> {
+/// What a secret value's `data-ref` is tied to: one tab of one note.
+fn secret_scope(note: &NoteRecord, tab: &NoteTab) -> String {
+    format!("{}/{}", note.id, tab.id)
+}
+
+/// Markdown to the editor's HTML and its plain text. Secret values written back with the
+/// `data-ref` get_note gave them get their values from `old_html`, the content of the tab
+/// `scope` (see [`secret_scope`]) they came from; new content passes "" for both.
+fn convert(
+    markdown: &str,
+    assets: &NoteAssets,
+    old_html: &str,
+    scope: &str,
+) -> Result<(String, String), String> {
     if markdown.len() > MAX_MARKDOWN_BYTES {
         return Err(format!(
             "The content is too long ({} KB); a note takes at most {} KB.",
@@ -598,7 +614,7 @@ fn convert(markdown: &str, assets: &NoteAssets) -> Result<(String, String), Stri
             MAX_MARKDOWN_BYTES / 1024
         ));
     }
-    let html = markdown_to_html_in_note(markdown, assets);
+    let html = restore_secret_refs(&markdown_to_html_in_note(markdown, assets), old_html, scope)?;
     let plain = plain_text_from_html(&html);
     Ok((html, plain))
 }
@@ -704,7 +720,9 @@ fn get_note(ctx: &Context, args: &Value) -> ToolResult {
             });
             if !withhold {
                 v["title"] = json!(tab.title);
-                v["markdown"] = json!(html_to_markdown(&tab.content));
+                // Secret values are masked and named with a ref, so writing them back keeps them
+                let scope = secret_scope(&note, tab);
+                v["markdown"] = json!(html_to_markdown_with(&tab.content, SecretMode::Ref { scope: &scope }));
             }
             v
         })
@@ -729,7 +747,7 @@ fn create_note(ctx: &Context, args: &Value) -> ToolResult {
     let tags = opt_tags(args)?;
     let color = opt_color(args)?;
     let open = opt_bool(args, "open_window")?.unwrap_or(false);
-    let (html, plain) = convert(content, &NoteAssets::default())?;
+    let (html, plain) = convert(content, &NoteAssets::default(), "", "")?;
 
     let created = ctx.state.create_note(CreateNoteInput {
         title: Some(title),
@@ -764,13 +782,18 @@ fn update_note(ctx: &Context, args: &Value) -> ToolResult {
     let note = load_note(ctx, id)?;
     let changes_text = title.is_some() || content.is_some();
     ensure_writable(&note, changes_text)?;
-    let tab_id = if changes_text {
-        Some(pick_tab(&note, opt_str(args, "tab")?)?.id.clone())
+    let tab = if changes_text {
+        Some(pick_tab(&note, opt_str(args, "tab")?)?)
     } else {
         None
     };
+    let tab_id = tab.map(|tab| tab.id.clone());
+    let old_html = tab.map(|tab| tab.content.as_str()).unwrap_or("");
     let assets = assets_of(&note);
-    let converted = content.map(|md| convert(md, &assets)).transpose()?;
+    let scope = tab.map(|tab| secret_scope(&note, tab)).unwrap_or_default();
+    let converted = content
+        .map(|md| convert(md, &assets, old_html, &scope))
+        .transpose()?;
     ensure_not_busy(ctx, &[note.id.clone()])?;
 
     let now = utc_now_iso();
@@ -823,7 +846,7 @@ fn append_to_note(ctx: &Context, args: &Value) -> ToolResult {
     let note = load_note(ctx, id)?;
     ensure_writable(&note, true)?;
     let tab = pick_tab(&note, opt_str(args, "tab")?)?;
-    let (added, _) = convert(content, &assets_of(&note))?;
+    let (added, _) = convert(content, &assets_of(&note), &tab.content, &secret_scope(&note, tab))?;
     ensure_not_busy(ctx, &[note.id.clone()])?;
 
     let combined = if has_no_content(&tab.content) {
@@ -855,7 +878,7 @@ fn add_tab(ctx: &Context, args: &Value) -> ToolResult {
     let title = opt_str(args, "title")?.map(|t| t.trim().to_string());
     let assets = assets_of(&note);
     let converted = opt_str(args, "content")?
-        .map(|md| convert(md, &assets))
+        .map(|md| convert(md, &assets, "", ""))
         .transpose()?;
     ensure_not_busy(ctx, &[note.id.clone()])?;
 

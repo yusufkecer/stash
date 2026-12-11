@@ -1,3 +1,4 @@
+import { SECRET_MASK } from "./copyable";
 import type { AppLocale } from "./i18n";
 import type { CreateNoteInput, ThemeId } from "./types";
 
@@ -15,6 +16,10 @@ function todayDateLabel(locale: AppLocale): string {
     day: "numeric",
     month: "long",
   });
+}
+
+function copyable(text: string, secret = false): string {
+  return `<span data-type="copyable"${secret ? ' data-secret="true"' : ""}>${text}</span>`;
 }
 
 function taskItem(text: string, checked = false): string {
@@ -90,6 +95,23 @@ export function getNoteTemplates(locale: AppLocale = "tr"): NoteTemplate[] {
           plain_text: "Item 1\nItem 2\nItem 3",
         }),
       },
+      {
+        id: "account-details",
+        name: "Account Details",
+        description: "A user name and a password, each copied with one click",
+        color: "lavender",
+        tags: ["account"],
+        build: () => ({
+          title: "Account",
+          color: "lavender",
+          tags: ["account"],
+          content:
+            "<p><strong>Site:</strong> </p>" +
+            `<p><strong>User name:</strong> ${copyable("user name")}</p>` +
+            `<p><strong>Password:</strong> ${copyable("password", true)}</p>`,
+          plain_text: `Site:\nUser name: user name\nPassword: ${SECRET_MASK}`,
+        }),
+      },
     ];
   }
 
@@ -158,6 +180,23 @@ export function getNoteTemplates(locale: AppLocale = "tr"): NoteTemplate[] {
         tags: ["liste"],
         content: `<ul data-type="taskList">${taskItem("Madde 1")}${taskItem("Madde 2")}${taskItem("Madde 3")}</ul>`,
         plain_text: "Madde 1\nMadde 2\nMadde 3",
+      }),
+    },
+    {
+      id: "account-details",
+      name: "Hesap Bilgileri",
+      description: "Tek tıkla kopyalanan kullanıcı adı ve şifre",
+      color: "lavender",
+      tags: ["hesap"],
+      build: () => ({
+        title: "Hesap",
+        color: "lavender",
+        tags: ["hesap"],
+        content:
+          "<p><strong>Site:</strong> </p>" +
+          `<p><strong>Kullanıcı:</strong> ${copyable("kullanıcı adı")}</p>` +
+          `<p><strong>Şifre:</strong> ${copyable("şifre", true)}</p>`,
+        plain_text: `Site:\nKullanıcı: kullanıcı adı\nŞifre: ${SECRET_MASK}`,
       }),
     },
   ];

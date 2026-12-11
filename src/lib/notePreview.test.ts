@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { SECRET_MASK } from "./copyable";
 import { buildNotePreview, PREVIEW_MAX_LINE_CHARS, PREVIEW_MAX_LINES } from "./notePreview";
 
 const task = (text: string, checked: boolean) =>
@@ -79,5 +80,12 @@ describe("buildNotePreview", () => {
     const html =
       '<p>See <a href="https://x.dev">docs</a>, <span data-file-chip="" data-path="C:\\a.pdf">a.pdf</span> and <mark>this</mark></p>';
     expect(buildNotePreview(html)[0].text).toBe("See docs, a.pdf and this");
+  });
+
+  it("masks a secret value, also with a colored span inside it", () => {
+    const html =
+      '<p>Pin: <span data-type="copyable" data-secret="true"><span style="color: red">12</span>34</span> ok ' +
+      '<span data-type="copyable">open</span></p>';
+    expect(buildNotePreview(html)[0].text).toBe(`Pin: ${SECRET_MASK} ok open`);
   });
 });

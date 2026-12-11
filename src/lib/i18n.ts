@@ -138,6 +138,11 @@ export interface Messages {
   italic: string;
   strike: string;
   inlineCode: string;
+  copyableValue: string;
+  secretValue: string;
+  copyValue: string;
+  revealValue: string;
+  hideValue: string;
   titleColor: string;
   textColor: string;
   highlightColor: string;
@@ -369,6 +374,11 @@ const MESSAGES: Record<AppLocale, Messages> = {
     italic: "İtalik (Ctrl+I)",
     strike: "Üstü Çizili",
     inlineCode: "Satır İçi Kod",
+    copyableValue: "Kopyalanabilir Değer (Ctrl+Alt+C)",
+    secretValue: "Gizli Değer (Ctrl+Alt+S)",
+    copyValue: "Değeri Kopyala",
+    revealValue: "Göster",
+    hideValue: "Gizle",
     titleColor: "Başlık Rengi",
     textColor: "Yazı Rengi",
     highlightColor: "Vurgu Rengi",
@@ -597,6 +607,11 @@ const MESSAGES: Record<AppLocale, Messages> = {
     italic: "Italic (Ctrl+I)",
     strike: "Strikethrough",
     inlineCode: "Inline Code",
+    copyableValue: "Copyable Value (Ctrl+Alt+C)",
+    secretValue: "Secret Value (Ctrl+Alt+S)",
+    copyValue: "Copy Value",
+    revealValue: "Show",
+    hideValue: "Hide",
     titleColor: "Title Color",
     textColor: "Text Color",
     highlightColor: "Highlight Color",

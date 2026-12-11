@@ -16,10 +16,39 @@
 //! plant shortcuts to local files through an assistant); others stay as text.
 
 use std::cell::RefCell;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
+use std::sync::OnceLock;
 
 use crate::models::decode_html_entities;
 
 const LINK_ATTRS: &str = r#"target="_blank" rel="noopener noreferrer nofollow""#;
+
+/// What a secret value turns into wherever it is shown or derived outside the editor: plain
+/// text (and so search, previews and export), Markdown for GitHub and for MCP clients. Always
+/// the same length, so it does not give away how long the value is. Mirrors `SECRET_MASK` in
+/// `src/lib/copyable.ts`.
+pub const SECRET_MASK: &str = "••••••";
+/// The opening tag of a value copied with one click, as the editor writes it.
+const COPYABLE_OPEN: &str = r#"<span data-type="copyable">"#;
+/// The start of a secret value's opening tag, before an optional ` data-ref="…"` and `>`.
+const SECRET_OPEN_PREFIX: &str = r#"<span data-type="copyable" data-secret="true""#;
+
+/// A secret value's `data-ref` in Markdown read through [`SecretMode::Ref`]: a hash of the
+/// value (its inner HTML) and of `scope`, the tab it is in, keyed afresh each time Stash
+/// starts. It names the value without giving it away (a short PIN cannot be worked back from
+/// it, and the same password in two tabs gets two different refs), and it still finds the
+/// right value when other secrets were added or removed since it was read. A value changed
+/// since, or one from another tab, has no match.
+fn secret_ref(scope: &str, value: &str) -> String {
+    static KEYS: OnceLock<RandomState> = OnceLock::new();
+    format!("{:016x}", KEYS.get_or_init(RandomState::new).hash_one((scope, value)))
+}
+
+/// True for a ref [`secret_ref`] can make: 16 lowercase hex digits.
+fn is_secret_ref(r: &str) -> bool {
+    r.len() == 16 && r.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 /// Escapes text for HTML element content and double-quoted attribute values.
 pub fn escape_html(text: &str) -> String {
@@ -956,6 +985,15 @@ fn parse_style_tag(src: &str, i: usize) -> Option<(String, &'static str, usize, 
     } else if let Some(style) = attr(tag, "<span style=\"") {
         let color = style_color(style)?;
         ("span", format!("<span style=\"color: {color}\">"))
+    } else if tag == COPYABLE_OPEN {
+        ("span", COPYABLE_OPEN.to_string())
+    } else if let Some(rest) = tag.strip_prefix(SECRET_OPEN_PREFIX) {
+        if rest == ">" {
+            ("span", format!("{SECRET_OPEN_PREFIX}>"))
+        } else {
+            let r = attr(rest, " data-ref=\"").filter(|r| is_secret_ref(r))?;
+            ("span", format!("{SECRET_OPEN_PREFIX} data-ref=\"{r}\">"))
+        }
     } else if let Some(value) = attr(tag, "<mark data-color=\"") {
         let color = safe_css_color(value)?;
         (
@@ -1242,6 +1280,11 @@ impl Element {
     fn attr_is(&self, key: &str, value: &str) -> bool {
         self.attr(key).is_some_and(|v| v.eq_ignore_ascii_case(value))
     }
+
+    /// A `<span data-type="copyable" data-secret="true">`: a value drawn as dots in the editor.
+    fn is_secret_value(&self) -> bool {
+        self.name == "span" && self.attr_is("data-type", "copyable") && self.attr_is("data-secret", "true")
+    }
 }
 
 const VOID_ELEMENTS: &[&str] = &[
@@ -1465,6 +1508,11 @@ fn plain_walk(nodes: &[Node], parent: &str, in_pre: bool, first: &mut bool, out:
                     out.push('\n');
                     continue;
                 }
+                // Plain text is searched and shown in previews, so a secret value is masked
+                if el.is_secret_value() {
+                    out.push_str(SECRET_MASK);
+                    continue;
+                }
                 if is_editor_block(name) {
                     if !*first {
                         out.push('\n');
@@ -1496,9 +1544,153 @@ struct MdBlock {
     is_list: bool,
 }
 
-/// Converts a note's stored HTML to Markdown.
+/// What becomes of a secret value (`<span data-type="copyable" data-secret="true">`) in Markdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretMode<'a> {
+    /// The value is written as it is: only for a Markdown round trip that stays on this computer.
+    #[allow(dead_code)]
+    Keep,
+    /// The value is replaced by the mask: for anything that is read outside the editor.
+    Mask,
+    /// The value is masked and named with a `data-ref` for the tab `scope` (see
+    /// [`secret_ref`]), so content written back to that tab with the same span gets the value
+    /// back through [`restore_secret_refs`].
+    Ref { scope: &'a str },
+}
+
+/// Swaps each secret value's content for the mask, naming each with its `data-ref` for the
+/// tab `scope` when one is given.
+fn mask_secret_values(nodes: &mut [Node], scope: Option<&str>) {
+    for node in nodes {
+        if let Node::Element(el) = node {
+            if el.is_secret_value() {
+                let mut inner = String::new();
+                write_html(&el.children, &mut inner);
+                el.children = vec![Node::Text(SECRET_MASK.to_string())];
+                el.attrs.retain(|(k, _)| k != "data-ref");
+                if let Some(scope) = scope {
+                    el.attrs.push(("data-ref".to_string(), secret_ref(scope, &inner)));
+                }
+            } else {
+                mask_secret_values(&mut el.children, scope);
+            }
+        }
+    }
+}
+
+/// Writes parsed nodes back as HTML: a secret value's content, line breaks and marks kept.
+fn write_html(nodes: &[Node], out: &mut String) {
+    for node in nodes {
+        match node {
+            Node::Text(text) => out.push_str(&escape_html(text)),
+            Node::Element(el) => {
+                out.push('<');
+                out.push_str(&el.name);
+                for (key, value) in &el.attrs {
+                    out.push(' ');
+                    out.push_str(key);
+                    out.push_str("=\"");
+                    out.push_str(&escape_html(value));
+                    out.push('"');
+                }
+                out.push('>');
+                if !VOID_ELEMENTS.contains(&el.name.as_str()) {
+                    write_html(&el.children, out);
+                    out.push_str("</");
+                    out.push_str(&el.name);
+                    out.push('>');
+                }
+            }
+        }
+    }
+}
+
+/// The inner HTML of each secret value, in order.
+fn collect_secret_values(nodes: &[Node], out: &mut Vec<String>) {
+    for node in nodes {
+        if let Node::Element(el) = node {
+            if el.is_secret_value() {
+                let mut inner = String::new();
+                write_html(&el.children, &mut inner);
+                out.push(inner);
+            } else {
+                collect_secret_values(&el.children, out);
+            }
+        }
+    }
+}
+
+/// Where the `</span>` that closes a span opened just before `s` starts in `s`.
+fn matching_span_close(s: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut i = 0;
+    loop {
+        let close = i + s[i..].find("</span>")?;
+        depth += s[i..close].matches("<span").count();
+        depth -= 1;
+        if depth == 0 {
+            return Some(close);
+        }
+        i = close + "</span>".len();
+    }
+}
+
+/// Puts the values back into the secret values of `new_html` that carry the `data-ref` get_note
+/// gave them (see [`SecretMode::Ref`]), taking them from `old_html`, the content of the tab
+/// `scope` being written. A value comes back whole, with its line breaks and marks.
+/// Nothing is saved when a value would be lost or made up: a ref with no value behind it, or
+/// a secret value written back as the mask without its ref.
+pub fn restore_secret_refs(new_html: &str, old_html: &str, scope: &str) -> Result<String, String> {
+    let dots = format!("{SECRET_OPEN_PREFIX}>{SECRET_MASK}</span>");
+    if new_html.contains(&dots) {
+        return Err(format!(
+            "Nothing was changed: a secret value was written as {SECRET_MASK} without the data-ref get_note gave it, so its value would be lost. Write each secret value's span back exactly as get_note gave it, data-ref included."
+        ));
+    }
+    let prefix = format!("{SECRET_OPEN_PREFIX} data-ref=\"");
+    if !new_html.contains(&prefix) {
+        return Ok(new_html.to_string());
+    }
+    let mut values = Vec::new();
+    collect_secret_values(&parse_html(old_html), &mut values);
+
+    let mut out = String::with_capacity(new_html.len());
+    let mut rest = new_html;
+    while let Some(at) = rest.find(&prefix) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + prefix.len()..];
+        let end = after.find("\">").ok_or("A secret value's tag is cut off.")?;
+        let r = &after[..end];
+        let value = values.iter().find(|v| secret_ref(scope, v) == r).ok_or_else(|| {
+            format!(
+                "Nothing was changed: this tab has no secret value with data-ref \"{r}\". It was changed since you read it, it belongs to another tab, or Stash restarted since: read the tab again with get_note and keep each secret value's span exactly as it gave it."
+            )
+        })?;
+        let inner = &after[end + 2..];
+        let close = matching_span_close(inner).ok_or("A secret value's tag is not closed.")?;
+        out.push_str(SECRET_OPEN_PREFIX);
+        out.push('>');
+        out.push_str(value);
+        out.push_str("</span>");
+        rest = &inner[close + "</span>".len()..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// Converts a note's stored HTML to Markdown, with secret values masked.
 pub fn html_to_markdown(html: &str) -> String {
-    let nodes = parse_html(html);
+    html_to_markdown_with(html, SecretMode::Mask)
+}
+
+/// Converts a note's stored HTML to Markdown, treating secret values as `mode` says.
+pub fn html_to_markdown_with(html: &str, mode: SecretMode) -> String {
+    let mut nodes = parse_html(html);
+    match mode {
+        SecretMode::Keep => {}
+        SecretMode::Mask => mask_secret_values(&mut nodes, None),
+        SecretMode::Ref { scope } => mask_secret_values(&mut nodes, Some(scope)),
+    }
     let blocks = md_blocks(&nodes);
     blocks
         .iter()
@@ -1943,6 +2135,18 @@ fn md_inline(node: &Node, out: &mut String) {
                     sep
                 ));
             }
+            "span" if el.attr_is("data-type", "copyable") => {
+                let inner = md_inline_children(&el.children);
+                let open = if el.attr_is("data-secret", "true") {
+                    match el.attr("data-ref").filter(|r| is_secret_ref(r)) {
+                        Some(r) => format!("{SECRET_OPEN_PREFIX} data-ref=\"{r}\">"),
+                        None => format!("{SECRET_OPEN_PREFIX}>"),
+                    }
+                } else {
+                    COPYABLE_OPEN.to_string()
+                };
+                wrap_tag(&inner, &open, "</span>", out);
+            }
             "span" => {
                 let inner = md_inline_children(&el.children);
                 match el.attr("style").and_then(style_color) {
@@ -2284,5 +2488,111 @@ mod tests {
         assert_eq!(html_to_markdown("<p>unclosed <strong>bold"), "unclosed **bold**");
         assert_eq!(html_to_markdown("<div><span>a</span> <i>b</i></div>"), "a *b*");
         assert_eq!(html_to_markdown("<p>x <!-- note --> y</p>"), "x y");
+    }
+
+    #[test]
+    fn copyable_values_survive_a_round_trip_on_this_computer() {
+        let html = concat!(
+            "<p>Wi-Fi: <span data-type=\"copyable\">EvAgi5G</span> ",
+            "<span data-type=\"copyable\" data-secret=\"true\">hunter2</span></p>"
+        );
+        let md = html_to_markdown_with(html, SecretMode::Keep);
+        assert_eq!(
+            md,
+            "Wi-Fi: <span data-type=\"copyable\">EvAgi5G</span> <span data-type=\"copyable\" data-secret=\"true\">hunter2</span>"
+        );
+        assert_eq!(markdown_to_html(&md), html);
+    }
+
+    #[test]
+    fn secret_values_are_masked_outside_the_editor() {
+        let html = "<p>Pin <span data-type=\"copyable\" data-secret=\"true\">1234</span> <span data-type=\"copyable\">open</span></p>";
+        let md = html_to_markdown(html);
+        assert_eq!(
+            md,
+            format!("Pin <span data-type=\"copyable\" data-secret=\"true\">{SECRET_MASK}</span> <span data-type=\"copyable\">open</span>")
+        );
+        assert_eq!(plain_text_from_html(html), format!("Pin {SECRET_MASK} open"));
+
+        // A secret value with marks inside is masked whole, everywhere
+        let marked = "<p><span data-type=\"copyable\" data-secret=\"true\">12<strong>34</strong></span></p>";
+        assert!(!html_to_markdown(marked).contains("34"));
+        assert_eq!(plain_text_from_html(marked), SECRET_MASK);
+        assert_eq!(build_note_preview(marked)[0].text, SECRET_MASK);
+
+        // A number already in the stored HTML is not passed on
+        let stored = "<p><span data-type=\"copyable\" data-secret=\"true\" data-ref=\"7\">x</span></p>";
+        assert!(!html_to_markdown(stored).contains("data-ref"));
+    }
+
+    #[test]
+    fn secret_values_read_with_a_ref_get_their_values_back() {
+        const TAB: &str = "note-1/tab-1";
+        let read = |html: &str| html_to_markdown_with(html, SecretMode::Ref { scope: TAB });
+        let back = |md: &str, old: &str| restore_secret_refs(&markdown_to_html(md), old, TAB);
+        let old = concat!(
+            "<p><span data-type=\"copyable\" data-secret=\"true\">first&amp;1</span> and ",
+            "<span data-type=\"copyable\" data-secret=\"true\">second</span></p>"
+        );
+        let md = read(old);
+        assert!(!md.contains("first") && !md.contains("second"));
+        // A ref names a value's inner HTML in its tab
+        let (first, second) = (secret_ref(TAB, "first&amp;1"), secret_ref(TAB, "second"));
+        assert_ne!(first, second);
+        assert!(md.contains(&format!("data-ref=\"{first}\"")));
+        assert!(md.contains(&format!("data-ref=\"{second}\"")));
+
+        // The text around them is rewritten; the values come back from the old content
+        let edited = md.replace(" and ", " then ");
+        let expected = concat!(
+            "<p><span data-type=\"copyable\" data-secret=\"true\">first&amp;1</span> then ",
+            "<span data-type=\"copyable\" data-secret=\"true\">second</span></p>"
+        );
+        assert_eq!(back(&edited, old).unwrap(), expected);
+
+        // A secret added above them since they were read does not shift them
+        let now = format!("<p><span data-type=\"copyable\" data-secret=\"true\">pin</span></p>{old}");
+        assert_eq!(back(&edited, &now).unwrap(), expected);
+
+        // The same password in another tab gets another ref, and a ref read there is refused here
+        let other = html_to_markdown_with(old, SecretMode::Ref { scope: "note-2/tab-1" });
+        assert!(!other.contains(&first));
+        assert!(back(&other, old).is_err());
+
+        // A ref with no value behind it (changed since, made up) is refused
+        let forged = format!(
+            "<span data-type=\"copyable\" data-secret=\"true\" data-ref=\"{}\">{SECRET_MASK}</span>",
+            secret_ref(TAB, "third")
+        );
+        assert!(back(&forged, old).is_err());
+
+        // Dots written back without their ref would replace the value: refused, also for the
+        // masked Markdown copy
+        let dropped = md.replace(&format!(" data-ref=\"{first}\""), "");
+        assert!(back(&dropped, old).is_err());
+        assert!(back(&html_to_markdown(old), old).is_err());
+
+        // A secret written without a ref is a new value, kept as written
+        let fresh = "<span data-type=\"copyable\" data-secret=\"true\">new</span>";
+        assert_eq!(back(fresh, old).unwrap(), format!("<p>{fresh}</p>"));
+
+        // Only a ref secret_ref can make is read as a tag
+        for odd in ["x", "7", "ABCDEF0123456789"] {
+            let md = format!("<span data-type=\"copyable\" data-secret=\"true\" data-ref=\"{odd}\">a</span>");
+            assert!(!markdown_to_html(&md).contains("<span"), "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_secret_value_comes_back_with_its_line_breaks_and_marks() {
+        const TAB: &str = "note-1/tab-1";
+        let old = "<p>Code <span data-type=\"copyable\" data-secret=\"true\">line1<br>li<strong>ne2</strong></span></p>";
+        let md = html_to_markdown_with(old, SecretMode::Ref { scope: TAB });
+        assert!(!md.contains("line1"));
+        let edited = md.replace("Code", "Recovery code");
+        assert_eq!(
+            restore_secret_refs(&markdown_to_html(&edited), old, TAB).unwrap(),
+            "<p>Recovery code <span data-type=\"copyable\" data-secret=\"true\">line1<br>li<strong>ne2</strong></span></p>"
+        );
     }
 }

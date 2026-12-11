@@ -67,10 +67,10 @@ describe("checklist, templates, Turkish tags, and asset hydration helpers", () =
     expect(afterBadImg).not.toContain("share");
   });
 
-  it("provides 4 valid ready-made note templates in both Turkish and English", () => {
+  it("provides 5 valid ready-made note templates in both Turkish and English", () => {
     for (const loc of ["tr", "en"] as const) {
       const templates = getNoteTemplates(loc);
-      expect(templates.length).toBe(4);
+      expect(templates.length).toBe(5);
       for (const tpl of templates) {
         const built = tpl.build();
         expect(built.title).toBeTruthy();

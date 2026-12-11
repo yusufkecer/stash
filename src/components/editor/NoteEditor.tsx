@@ -26,6 +26,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronUp,
+  ClipboardCopy,
   Code,
   Copy,
   Eraser,
@@ -34,6 +35,7 @@ import {
   Heading2,
   Highlighter,
   Italic,
+  KeyRound,
   List,
   RotateCcw,
   Search,
@@ -42,9 +44,16 @@ import {
   X,
 } from "lucide-react";
 
+import { copyText } from "@/lib/clipboard";
 import { foldForMatch, getMessages, type AppLocale } from "@/lib/i18n";
 import { stashApi } from "@/lib/tauri";
 import type { NoteTheme } from "@/lib/themes";
+import {
+  CopyableExtension,
+  copyableKey,
+  isSecretText,
+  maskedPlainText,
+} from "./CopyableExtension";
 import { FileChipExtension } from "./FileChipExtension";
 import { blobToDataUrl, isImageFilename, looksLikeCode } from "./smartPaste";
 
@@ -185,6 +194,12 @@ function findEditorMatches(editor: Editor, rawQuery: string): TextMatchRange[] {
     node.descendants((child, childOffset) => {
       if (child.isText && child.text) {
         const basePos = pos + 1 + childOffset;
+        if (isSecretText(child)) {
+          // A secret value is never found, and a match cannot run across it
+          chars.push("\0");
+          positions.push(basePos);
+          return true;
+        }
         for (let i = 0; i < child.text.length; i++) {
           const folded = foldForMatch(child.text[i]);
           for (let j = 0; j < folded.length; j++) {
@@ -328,6 +343,7 @@ export function NoteEditor({
         placeholder: () => getMessages(localeRef.current).editorPlaceholder,
       }),
       FileChipExtension,
+      CopyableExtension,
       SearchHighlightExtension,
     ],
     content: initialContent,
@@ -407,7 +423,8 @@ export function NoteEditor({
     },
     onUpdate({ editor: ed }) {
       if (suppressEmitRef.current) return;
-      onChangeRef.current(ed.getHTML(), ed.getText({ blockSeparator: "\n" }));
+      // The plain text is searched and previewed, so secret values are masked in it
+      onChangeRef.current(ed.getHTML(), maskedPlainText(ed));
     },
   });
 
@@ -608,6 +625,8 @@ export function NoteEditor({
           italic: false,
           strike: false,
           code: false,
+          copyable: false,
+          secret: false,
           textColor: null as string | null,
           highlightColor: null as string | null,
         };
@@ -621,6 +640,13 @@ export function NoteEditor({
         italic: ed.isActive("italic"),
         strike: ed.isActive("strike"),
         code: ed.isActive("code"),
+        // A value being typed counts too: its mark is not active once the caret is at its end
+        copyable:
+          ed.isActive("copyable", { secret: false }) ||
+          copyableKey.getState(ed.state)?.typing?.secret === false,
+        secret:
+          ed.isActive("copyable", { secret: true }) ||
+          copyableKey.getState(ed.state)?.typing?.secret === true,
         textColor:
           (ed.getAttributes("textStyle").color as string | undefined) ?? null,
         highlightColor:
@@ -700,6 +726,18 @@ export function NoteEditor({
         chain.toggleCode().run();
       },
     },
+    {
+      label: t.copyableValue,
+      icon: ClipboardCopy,
+      active: editorState?.copyable ?? false,
+      run: () => editor?.chain().focus().toggleCopyable().run(),
+    },
+    {
+      label: t.secretValue,
+      icon: KeyRound,
+      active: editorState?.secret ?? false,
+      run: () => editor?.chain().focus().toggleSecret().run(),
+    },
   ];
 
   const textPalette = theme.isDark ? TEXT_COLORS_DARK : TEXT_COLORS_LIGHT;
@@ -741,7 +779,8 @@ export function NoteEditor({
   };
 
   const handleCopyContent = async () => {
-    const bodyText = editor?.getText({ blockSeparator: "\n" }).trim() ?? "";
+    // Secret values stay masked: each has its own copy button
+    const bodyText = editor ? maskedPlainText(editor).trim() : "";
     const trimmedTitle = noteTitle.trim();
     const payload =
       trimmedTitle && bodyText
@@ -751,18 +790,7 @@ export function NoteEditor({
     if (!payload) return;
 
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(payload);
-      } else {
-        const ta = document.createElement("textarea");
-        ta.value = payload;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-      }
+      await copyText(payload);
       setCopied(true);
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopied(false), 1400);

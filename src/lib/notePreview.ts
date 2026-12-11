@@ -1,3 +1,4 @@
+import { isSecretSpanAttrs, SECRET_MASK } from "./copyable";
 import type { PreviewLine, PreviewLineKind } from "./types";
 
 /** At most this many lines are kept: a Hub card shows only the start of a note. */
@@ -77,11 +78,14 @@ export function buildNotePreview(html: string): PreviewLine[] {
     }
   };
 
+  // Inside a secret value: how many spans are open, its own included. Its text is left out
+  let secretDepth = 0;
+
   let i = 0;
   while (i < html.length && !full()) {
     const lt = html.indexOf("<", i);
     const textEnd = lt === -1 ? html.length : lt;
-    if (textEnd > i) {
+    if (textEnd > i && secretDepth === 0) {
       const text = decodeEntities(html.slice(i, textEnd));
       if (code !== null) code += text;
       else buf += text;
@@ -111,6 +115,17 @@ export function buildNotePreview(html: string): PreviewLine[] {
     if (!nameMatch) continue;
     const name = nameMatch[1].toLowerCase();
     const attrs = raw.slice(nameMatch[0].length);
+
+    if (name === "span") {
+      if (closing) {
+        if (secretDepth > 0) secretDepth--;
+      } else if (secretDepth > 0) {
+        secretDepth++;
+      } else if (isSecretSpanAttrs(attrs)) {
+        buf += SECRET_MASK;
+        secretDepth = 1;
+      }
+    }
 
     if (code !== null) {
       if (closing && name === "pre") {
