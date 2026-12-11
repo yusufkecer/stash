@@ -256,7 +256,6 @@ pub fn run() {
             commands::search_notes,
             commands::get_rail_tabs,
             commands::set_rail_interacting,
-            commands::rail_painted,
             commands::move_rail_tab,
             commands::list_tags,
             commands::create_note,
