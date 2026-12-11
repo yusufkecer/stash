@@ -268,6 +268,93 @@
   background-color: var(--stash-hover-bg);
 }
 
+/* Copyable values: a pill holding the value and its copy (and show/hide) buttons.
+   A ring instead of a border, so the pill never shifts the text around it */
+.stash-editor span[data-type="copyable"] {
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-size: 0.9em;
+  padding: 0.14em 0.2em 0.14em 0.55em;
+  margin: 0 0.12em;
+  border-radius: 7px;
+  background-color: var(--stash-code-bg);
+  box-shadow: inset 0 0 0 1px var(--stash-border);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  transition: box-shadow 140ms ease-out, background-color 140ms ease-out;
+}
+
+.stash-editor span[data-type="copyable"]:hover {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stash-accent) 45%, var(--stash-border));
+}
+
+/* A secret value is dots until it is shown or edited */
+.stash-editor span[data-type="copyable"][data-secret="true"] {
+  -webkit-text-security: disc;
+  letter-spacing: 0.06em;
+}
+
+.stash-editor .stash-secret-revealed {
+  -webkit-text-security: none;
+  letter-spacing: normal;
+}
+
+.stash-editor span[data-type="copyable"]:has(.stash-secret-revealed) {
+  background-color: color-mix(in srgb, var(--stash-accent) 9%, var(--stash-code-bg));
+}
+
+.stash-copyable-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: 0.35em;
+  vertical-align: -0.2em;
+  -webkit-text-security: none;
+  letter-spacing: normal;
+  user-select: none;
+}
+
+.stash-copyable-btn {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--stash-muted);
+  opacity: 0.7;
+  cursor: pointer;
+  transition: opacity 120ms ease-out, color 120ms ease-out, background-color 120ms ease-out;
+}
+
+.stash-copyable-btn:hover {
+  opacity: 1;
+  color: var(--stash-accent);
+  background-color: var(--stash-hover-bg);
+}
+
+.stash-copyable-btn:focus-visible {
+  opacity: 1;
+  outline: 1.5px solid var(--stash-accent);
+  outline-offset: 1px;
+}
+
+@keyframes copyable-copied {
+  from { transform: scale(0.6); }
+}
+
+.stash-copyable-btn.is-copied {
+  opacity: 1;
+  color: #10b981;
+  animation: copyable-copied 220ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stash-copyable-btn.is-copied { animation: none; }
+}
+
 .stash-editor pre {
   margin: 0.45em 0;
   padding: 0.65em 0.8em;
@@ -354,7 +441,9 @@
   outline-offset: 1px;
 }
 
-/* Docked note opening out of / tucking back into its screen-edge tab */
+/* Docked note opening out of / tucking back into its screen-edge tab. Tucking fades the note
+   out on a short move toward the edge: slid all the way into the edge, its last frames were a
+   pale empty strip along it (the note's empty lower part) */
 @keyframes dock-in-right {
   from { opacity: 0.6; transform: translateX(100%); }
   to { opacity: 1; transform: translateX(0); }
@@ -365,11 +454,11 @@
 }
 @keyframes dock-out-right {
   from { opacity: 1; transform: translateX(0); }
-  to { opacity: 0.6; transform: translateX(100%); }
+  to { opacity: 0; transform: translateX(24%); }
 }
 @keyframes dock-out-left {
   from { opacity: 1; transform: translateX(0); }
-  to { opacity: 0.6; transform: translateX(-100%); }
+  to { opacity: 0; transform: translateX(-24%); }
 }
 @keyframes dock-in-top {
   from { opacity: 0.6; transform: translateY(-100%); }
@@ -377,7 +466,7 @@
 }
 @keyframes dock-out-top {
   from { opacity: 1; transform: translateY(0); }
-  to { opacity: 0.6; transform: translateY(-100%); }
+  to { opacity: 0; transform: translateY(-24%); }
 }
 /* A tucked note's page stays invisible while its window is hidden, so showing the window
    again never flashes a stale frame before the slide-out starts */
@@ -385,9 +474,9 @@
 .dock-in-right { animation: dock-in-right 240ms cubic-bezier(0.16, 1, 0.3, 1) both; }
 .dock-in-left { animation: dock-in-left 240ms cubic-bezier(0.16, 1, 0.3, 1) both; }
 .dock-in-top { animation: dock-in-top 240ms cubic-bezier(0.16, 1, 0.3, 1) both; }
-.dock-out-right { animation: dock-out-right 170ms cubic-bezier(0.5, 0, 0.75, 0) both; }
-.dock-out-left { animation: dock-out-left 170ms cubic-bezier(0.5, 0, 0.75, 0) both; }
-.dock-out-top { animation: dock-out-top 170ms cubic-bezier(0.5, 0, 0.75, 0) both; }
+.dock-out-right { animation: dock-out-right 170ms cubic-bezier(0.4, 0, 0.6, 1) both; }
+.dock-out-left { animation: dock-out-left 170ms cubic-bezier(0.4, 0, 0.6, 1) both; }
+.dock-out-top { animation: dock-out-top 170ms cubic-bezier(0.4, 0, 0.6, 1) both; }
 
 /* An edge tab slides out of its edge each time it appears (its rail window has no
    animation of its own) */

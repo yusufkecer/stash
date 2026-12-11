@@ -213,6 +213,9 @@ pub struct RailState {
     parked: Mutex<HashSet<String>>,
     /// Tabs hidden by "hide all notes" until "show all" (or until that note is used again).
     hidden_tabs: Mutex<HashSet<String>>,
+    /// Tabs of free notes just docked, held back while their window fades out (see
+    /// `hold_tab`), with when the hold ends.
+    held_tabs: Mutex<HashMap<String, Instant>>,
     /// The tabs the rails were last built from (and whether each note was opened out):
     /// an unchanged list skips the rebuild.
     last_tabs: Mutex<Option<Vec<(DockedTab, bool)>>>,
@@ -271,6 +274,38 @@ impl RailState {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
+
+    /// The tabs still held back now; the holds that ran out are dropped.
+    fn held_snapshot(&self) -> HashSet<String> {
+        let now = Instant::now();
+        let mut held = self.held_tabs.lock().unwrap_or_else(|p| p.into_inner());
+        held.retain(|_, until| *until > now);
+        held.keys().cloned().collect()
+    }
+}
+
+/// How long the tab of a free note just docked waits before it slides out of its edge:
+/// as long as Windows takes to fade the note's window out.
+const TAB_AFTER_FADE_MS: u64 = 220;
+
+/// Holds back the tab of a free note just docked until its window has faded out. Slid out
+/// at once, the tab came out under the fading note, which showed only its tip past the
+/// note's corner: a pale dot at the edge.
+pub fn hold_tab(app: &AppHandle, note_id: &str) {
+    let Some(rails) = app.try_state::<RailState>() else {
+        return;
+    };
+    let wait = Duration::from_millis(TAB_AFTER_FADE_MS);
+    rails
+        .held_tabs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(note_id.to_string(), Instant::now() + wait);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        request_sync(&handle);
+    });
 }
 
 /// Asks the rail loop to rebuild the rails from the DB. Cheap: call it after any change.
@@ -388,12 +423,13 @@ fn sync_rails(app: &AppHandle) {
     // rail alive (so opening and tucking never recreate it) but draws no tab: its own
     // window stands in for the tab.
     let hidden = rails.hidden_snapshot();
+    let held = rails.held_snapshot();
     let tabs: Vec<(DockedTab, bool)> = state
         .db
         .list_docked_tabs()
         .unwrap_or_default()
         .into_iter()
-        .filter(|tab| !hidden.contains(&tab.id))
+        .filter(|tab| !hidden.contains(&tab.id) && !held.contains(&tab.id))
         .map(|tab| {
             // Opened out only once its window is actually showing: until then the tab stays,
             // so opening a note never leaves a moment with neither tab nor note. A note the

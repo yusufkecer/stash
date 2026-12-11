@@ -1859,7 +1859,11 @@ pub fn set_note_docked(
             record.window.y = tab_y;
             state.db.update_window_state(note_id, &record.window)?;
 
-            // The note becomes a tab on the shared edge rail: its own window is freed
+            // The note becomes a tab on the shared edge rail: its own window is freed. A
+            // free note's window fades out first, and only then does its tab come out
+            if win.as_ref().is_some_and(|w| w.is_visible().unwrap_or(false)) {
+                rail::hold_tab(app, note_id);
+            }
             park_note_window_soon(app, note_id);
         }
         None => {
