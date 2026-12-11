@@ -272,7 +272,6 @@ pub fn raise_without_focus(window: &WebviewWindow) {
     let edge_note = is_unpinned_edge_note(window);
     if edge_note {
         let _ = window.set_always_on_top(false);
-        set_behind(window, true);
     }
     let keep_on_top = !edge_note && window.is_always_on_top().unwrap_or(false);
     let win = window.clone();
@@ -295,40 +294,6 @@ fn is_unpinned_edge_note(window: &WebviewWindow) -> bool {
             .ok()
             .flatten()
             .is_some_and(|note| note.window.is_pinned)
-}
-
-/// Notes opened beside their edge that are not on top right now (the user moved on to another
-/// program): their tab shows on the rail again, so the note can be brought back even when
-/// that program covers it. By window label.
-fn behind_labels() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static BEHIND: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    BEHIND.get_or_init(Default::default)
-}
-
-/// Marks a note beside its edge as behind other programs (or back on top), and lets the rail
-/// show or hide its tab accordingly.
-fn set_behind(window: &WebviewWindow, behind: bool) {
-    let label = window.label().to_string();
-    let changed = {
-        let mut set = behind_labels().lock().unwrap_or_else(|p| p.into_inner());
-        if behind {
-            set.insert(label)
-        } else {
-            set.remove(&label)
-        }
-    };
-    if changed {
-        rail::request_sync(window.app_handle());
-    }
-}
-
-/// Whether the note window `label` beside its edge is behind other programs right now.
-pub fn is_behind(label: &str) -> bool {
-    behind_labels()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .contains(label)
 }
 
 /// Sends an always-on-top window behind the window `front` of another program: no longer
@@ -1216,8 +1181,6 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
         } else {
             let _ = existing.show();
             focus_window(&existing);
-            // Opened by the user: on top, its tab gone, even if Windows kept the focus away
-            set_behind(&existing, false);
         }
         if note.window.dock_side.is_some() {
             // On top already (set with its place above), unless a reminder brought it up
@@ -1370,7 +1333,6 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             }
             if *focused {
                 let _ = win.set_always_on_top(true);
-                set_behind(&win, false);
                 return;
             }
             std::thread::spawn(move || {
@@ -1384,7 +1346,6 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
                     }
                     if let Some(front) = other_program_in_front() {
                         step_behind(&target, front);
-                        set_behind(&target, true);
                     }
                 });
             });
@@ -1443,10 +1404,6 @@ pub fn open_note_window(app: &AppHandle, note: &NoteRecord) -> Result<(), String
             // this note later must not count as cloaked
             forget_cloak(&tracked_label);
             take_quiet(&tracked_label);
-            behind_labels()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(&tracked_label);
             state
                 .window_open_generation
                 .lock()

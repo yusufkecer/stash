@@ -440,11 +440,10 @@ fn sync_rails(app: &AppHandle) {
         .map(|tab| {
             // Opened out only once its window is actually showing: until then the tab stays,
             // so opening a note never leaves a moment with neither tab nor note. A note the
-            // user moved on from is behind other programs: its tab shows again, to bring it
-            // back even where that program covers it.
+            // user moved on from (behind another program) is still opened out: its tab does
+            // not come back beside it
             let label = super::note_window_label(&tab.id);
             let open = state.is_dock_open(&tab.id)
-                && !super::is_behind(&label)
                 && app
                     .get_webview_window(&label)
                     .and_then(|win| win.is_visible().ok())
@@ -471,21 +470,12 @@ fn sync_rails(app: &AppHandle) {
 
     // Screen rects (physical px) of the notes opened out beside an edge: a tab under one of
     // them is not drawn where it is (it would sit hidden under the note, which stays on top
-    // of the rail, out of reach). A note left behind another program still shows where that
-    // program does not cover it: its own tab and the others are kept clear of it too, so none
-    // is drawn over it.
+    // of the rail, out of reach)
     let open_rects: Vec<PhysRect> = tabs
         .iter()
-        .filter_map(|(tab, open)| {
-            let label = super::note_window_label(&tab.id);
-            let win = app.get_webview_window(&label)?;
-            let shows = *open
-                || (state.is_dock_open(&tab.id)
-                    && super::is_behind(&label)
-                    && win.is_visible().unwrap_or(false));
-            if !shows {
-                return None;
-            }
+        .filter(|(_, open)| *open)
+        .filter_map(|(tab, _)| {
+            let win = app.get_webview_window(&super::note_window_label(&tab.id))?;
             let pos = win.outer_position().ok()?;
             let size = win.outer_size().ok()?;
             Some(PhysRect {
@@ -627,7 +617,7 @@ fn sync_rails(app: &AppHandle) {
                 // A tab that just arrived while the user is in Stash (a note docked or tucked)
                 // must be in sight: the rail, which other windows may cover, comes to the
                 // front once, without taking the focus. Never over another program the user
-                // is in (a note left behind it, a sync): that is the program's place.
+                // is in (a tab from a sync, say): that is the program's place.
                 let gained_tab = super::other_program_in_front().is_none()
                     && old.map_or(false, |o| {
                         entry
