@@ -308,10 +308,13 @@ fn prune_by_prefix(backups_dir: &Path, prefix: &str, keep: usize) {
     }
 }
 
-/// Runs automatic daily backups quietly in the background (shortly after launch and every 12h).
+/// Runs automatic daily backups quietly in the background (shortly after launch, a minute after sign-in, and every 12h).
 pub fn start_backup_loop(app: AppHandle) {
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(3));
+        // At sign-in the disk is busy with every other startup app: the daily backup and the
+        // attachment clean-up can wait a minute
+        let first = if crate::started_at_sign_in() { 60 } else { 3 };
+        std::thread::sleep(Duration::from_secs(first));
         loop {
             if let Some(state) = app.try_state::<AppState>() {
                 if let Err(err) = run_daily_backup(&state.db, &state.backups_dir) {
